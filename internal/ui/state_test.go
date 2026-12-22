@@ -546,3 +546,27 @@ func TestHistoryCannotBeWritten(t *testing.T) {
 		t.Error(a.msg)
 	}
 }
+
+// The commands of Init with a file argument can end after a switch.
+func TestLateInitWithFileArgument(t *testing.T) {
+	first := folder(t, map[string]string{"q.sql": "SELECT 1"})
+	second := folder(t, map[string]string{"new.sql": "SELECT 1"})
+	dir := t.TempDir()
+	if err := workspace.OpenStore(dir).Visit(second); err != nil {
+		t.Fatal(err)
+	}
+	a := New(load(t, first), filepath.Join(first, "q.sql"), "", workspace.OpenStore(dir))
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	held := a.Init()
+	send(a, "ctrl+o", "enter")
+	if a.w.Root != second {
+		t.Fatal(screen(a))
+	}
+	settle(a, held)
+	if len(a.tabs) != 0 {
+		t.Error("a tab of the old workspace:", tabNames(a))
+	}
+	if !slices.Equal(a.files.files, []string{"new.sql"}) {
+		t.Error("files", a.files.files)
+	}
+}
