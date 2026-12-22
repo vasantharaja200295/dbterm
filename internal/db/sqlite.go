@@ -60,18 +60,26 @@ func (sqliteDialect) open(ctx context.Context, c Config, _ string) (*sql.DB, err
 	return pool, nil
 }
 
+// sqliteHandle reads the SQLite handle of the connection. It returns 0 if the
+// connection is closed, or if a new driver version does not have the field.
+func sqliteHandle(conn *sql.Conn) (handle uintptr) {
+	conn.Raw(func(dc any) error {
+		if db := reflect.ValueOf(dc).Elem().FieldByName("db"); db.IsValid() {
+			handle = uintptr(db.Uint())
+		}
+		return nil
+	})
+	return handle
+}
+
 // cancel interrupts SQLite itself. The driver interrupts only the first step
 // of a query, so a long search for a later row does not stop without this.
 // The driver has no method for this, so the code reads the handle of its
-// connection. TestSQLite fails if a new driver version changes that field.
+// connection. TestSQLiteHandle fails if a new driver version changes that field.
 func (sqliteDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
 	query, stop := context.WithCancel(ctx)
-	var handle uintptr
-	err := conn.Raw(func(dc any) error {
-		handle = uintptr(reflect.ValueOf(dc).Elem().FieldByName("db").Uint())
-		return nil
-	})
-	if err != nil { // the connection is closed, and the statement will fail
+	handle := sqliteHandle(conn)
+	if handle == 0 { // only the interrupt of the driver is available
 		return query, stop, stop
 	}
 	interrupted := make(chan struct{})

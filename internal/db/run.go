@@ -61,6 +61,11 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 
 // run runs a statement in the session and records the transaction state.
 func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.life.Err() != nil { // Close was called
+		return Result{SQL: s.Text, Line: s.Line, Err: sql.ErrConnDone}
+	}
 	ctx, done := d.join(ctx)
 	defer done()
 	open := d.tx.Load()
@@ -71,8 +76,8 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
 	switch {
 	case r.Err != nil:
 		// The database can roll back a transaction by itself.
-		// A cancelled BEGIN can have started one.
-		if open || sqltext.Tx(dia, s.Text) == sqltext.TxBegin {
+		// A cancelled BEGIN or SAVEPOINT can have started one.
+		if open || kw == "SAVEPOINT" || sqltext.Tx(dia, s.Text) == sqltext.TxBegin {
 			d.tx.Store(d.dl.txOpen(d.conn))
 		}
 	case kw == "SAVEPOINT" || kw == "RELEASE":
@@ -192,16 +197,25 @@ func cell(v any, columnType string, binary bool) Cell {
 	case float32:
 		return Cell{Text: number(float64(v), 32)}
 	case time.Time:
-		layout := "2006-01-02 15:04:05.999999"
-		switch {
-		case columnType == "DATE":
-			layout = time.DateOnly
-		case strings.Contains(columnType, "TZ") || strings.Contains(columnType, "WITH TIME ZONE"):
-			layout += "-07:00"
-		}
-		return Cell{Text: v.Format(layout)}
+		return Cell{Text: timeText(v, columnType)}
 	}
 	return Cell{Text: fmt.Sprint(v)} // integers and booleans
+}
+
+// timeText shows all data of the value: a time of day and an offset that are
+// not zero stay, also in a type that does not have them.
+func timeText(t time.Time, columnType string) string {
+	_, offset := t.Zone()
+	zone := offset != 0 || strings.Contains(columnType, "TZ") || strings.Contains(columnType, "WITH TIME ZONE")
+	h, m, s := t.Clock()
+	layout := "2006-01-02 15:04:05.999999"
+	if columnType == "DATE" && !zone && h == 0 && m == 0 && s == 0 && t.Nanosecond() == 0 {
+		layout = time.DateOnly
+	}
+	if zone {
+		layout += "-07:00"
+	}
+	return t.Format(layout)
 }
 
 // number shows a number in full if it has no more than 15 digits.

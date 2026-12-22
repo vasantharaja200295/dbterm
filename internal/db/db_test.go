@@ -2,12 +2,14 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ type driverSQL struct {
 	slowWrite string // the same for an INSERT into slow_t (x)
 	blobType  string
 	blob      string             // the literal of the bytes 00 FF
+	readOnly  string             // a part of the error of a write on a read-only connection
 	numbers   func(n int) string // a SELECT of the integers 1 to n
 }
 
@@ -31,6 +34,7 @@ var testSQL = map[string]driverSQL{
 		slowWrite: "INSERT INTO slow_t (x) " + sqliteSeries + "SELECT x FROM c",
 		blobType:  "BLOB",
 		blob:      "X'00FF'",
+		readOnly:  "readonly database",
 		numbers: func(n int) string {
 			return "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < " +
 				strconv.Itoa(n) + ") SELECT x FROM c"
@@ -356,10 +360,12 @@ func testDriver(t *testing.T, c Config, password string) {
 		c := c
 		c.ReadOnly = true
 		ro := open(t, c, password)
-		if r := ro.Run(ctx, stmt("INSERT INTO ro VALUES (1)"), 0); r.Err == nil {
-			t.Error("INSERT has no error")
+		if r := ro.Run(ctx, stmt("INSERT INTO ro VALUES (1)"), 0); r.Err == nil || !strings.Contains(r.Err.Error(), q.readOnly) {
+			t.Errorf("INSERT: %v", r.Err)
 		}
-		mustRun(t, ro, "SELECT x FROM ro")
+		if got := count(t, ro, "ro"); got != "0" {
+			t.Errorf("count %s", got)
+		}
 	})
 }
 
@@ -446,6 +452,44 @@ func TestSQLiteSpecial(t *testing.T) {
 		}
 	})
 
+	t.Run("user SQL keeps the date data", func(t *testing.T) {
+		mustRun(t, d, "CREATE TABLE zones (at DATETIME, day DATE)")
+		mustRun(t, d, "INSERT INTO zones VALUES ('2026-01-05 07:00:00+02:00', '2026-01-05 07:08:09')")
+		got := texts(mustRun(t, d, "SELECT at, day FROM zones"))
+		if !reflect.DeepEqual(got, []string{"2026-01-05 07:00:00+02:00", "2026-01-05 07:08:09"}) {
+			t.Fatalf("got %q", got)
+		}
+	})
+
+	t.Run("browse tries again only without a rowid", func(t *testing.T) {
+		mustRun(t, d, "CREATE TABLE nr (k TEXT PRIMARY KEY) WITHOUT ROWID")
+		mustRun(t, d, "INSERT INTO nr VALUES ('a')")
+		spy := &spyDialect{dialect: d.dl}
+		d.dl = spy
+		defer func() { d.dl = spy.dialect }()
+		// Without the key, Browse orders by a rowid that does not exist.
+		r := d.Browse(ctx, Table{Name: "nr", Columns: []Column{{Name: "k"}}}, 0, 10)
+		if r.Err != nil || len(r.Rows) != 1 || spy.statements != 2 {
+			t.Fatalf("%d statements, %+v", spy.statements, r)
+		}
+		spy.statements = 0
+		r = d.Browse(ctx, Table{Name: "nr", Columns: []Column{{Name: "gone"}}}, 0, 10)
+		if r.Err == nil || spy.statements != 1 {
+			t.Fatalf("%d statements, %v", spy.statements, r.Err)
+		}
+	})
+
+	t.Run("probe after a cancelled SAVEPOINT", func(t *testing.T) {
+		spy := &spyDialect{dialect: d.dl}
+		d.dl = spy
+		defer func() { d.dl = spy.dialect }()
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if r := d.Run(cancelled, stmt("SAVEPOINT a"), 0); r.Err == nil || spy.probes != 1 {
+			t.Fatalf("%d probes, %v", spy.probes, r.Err)
+		}
+	})
+
 	t.Run("rowid, generated and virtual", func(t *testing.T) {
 		mustRun(t, d, "CREATE TABLE r (rowid TEXT, g TEXT GENERATED ALWAYS AS (rowid || '!'))")
 		mustRun(t, d, "INSERT INTO r (rowid) VALUES ('b')")
@@ -508,6 +552,94 @@ func TestSQLiteSpecial(t *testing.T) {
 	})
 }
 
+// spyDialect counts calls. end runs before the end of each statement.
+type spyDialect struct {
+	dialect
+	statements, probes int
+	end                func()
+}
+
+func (s *spyDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+	s.statements++
+	query, stop, done := s.dialect.cancel(ctx, conn)
+	return query, stop, func() {
+		if s.end != nil {
+			s.end()
+		}
+		done()
+	}
+}
+
+func (s *spyDialect) txOpen(conn *sql.Conn) bool {
+	s.probes++
+	return s.dialect.txOpen(conn)
+}
+
+// The interrupt uses the SQLite handle until done. Close must wait for that.
+func TestCloseWaitsForRun(t *testing.T) {
+	d := open(t, sqliteFile(t, "a.db"), "")
+	ending, release := make(chan struct{}), make(chan struct{})
+	d.dl = &spyDialect{dialect: d.dl, end: func() {
+		close(ending)
+		<-release
+	}}
+	ran := make(chan Result)
+	go func() { ran <- d.Run(context.Background(), stmt("SELECT 1"), 0) }()
+	<-ending
+	closed := make(chan error)
+	go func() { closed <- d.Close() }()
+	select {
+	case <-closed:
+		t.Error("Close did not wait for the run")
+		closed = nil
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-ran
+	if closed != nil {
+		if err := <-closed; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestRunAndClose(t *testing.T) {
+	c := sqliteFile(t, "a.db")
+	ctx := context.Background()
+	// The failure is rare, so the test closes many databases.
+	for range 20 {
+		var wg sync.WaitGroup
+		for range 64 {
+			d := open(t, c, "")
+			started := make(chan struct{})
+			wg.Go(func() {
+				close(started)
+				for d.Run(ctx, stmt("SELECT 1"), 0).Err == nil {
+				}
+			})
+			wg.Go(func() {
+				<-started
+				time.Sleep(time.Millisecond)
+				if err := errors.Join(d.Close(), d.Close()); err != nil {
+					t.Error(err)
+				}
+				if r := d.Run(ctx, stmt("SELECT 1"), 0); r.Err == nil {
+					t.Error("no error after Close")
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
+// A new driver version can change the field that cancel reads.
+func TestSQLiteHandle(t *testing.T) {
+	d := open(t, sqliteFile(t, "a.db"), "")
+	if h := sqliteHandle(d.conn); h == 0 {
+		t.Fatal("no handle: a long search for a later row will not stop")
+	}
+}
+
 func TestCell(t *testing.T) {
 	at := time.Date(2026, 1, 5, 7, 8, 9, 123456000, time.FixedZone("", 3600))
 	for _, c := range []struct {
@@ -521,10 +653,15 @@ func TestCell(t *testing.T) {
 		{1e20, "", false, "1e+20"},
 		{0.0, "", false, "0"},
 		{true, "BOOL", false, "true"},
-		{at, "DATE", false, "2026-01-05"},
-		{at, "DATETIME", false, "2026-01-05 07:08:09.123456"},
+		{at, "DATETIME", false, "2026-01-05 07:08:09.123456+01:00"},
 		{at, "TIMESTAMPTZ", false, "2026-01-05 07:08:09.123456+01:00"},
 		{at, "TIMESTAMP WITH TIME ZONE", false, "2026-01-05 07:08:09.123456+01:00"},
+		{at, "DATE", false, "2026-01-05 07:08:09.123456+01:00"},
+		{time.Date(2026, 1, 5, 7, 0, 0, 0, time.FixedZone("", 7200)), "DATETIME", false, "2026-01-05 07:00:00+02:00"},
+		{time.Date(2026, 1, 5, 7, 8, 9, 0, time.UTC), "DATE", false, "2026-01-05 07:08:09"},
+		{time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), "DATE", false, "2026-01-05"},
+		{time.Date(2026, 1, 5, 0, 0, 0, 0, time.FixedZone("", -5400)), "DATE", false, "2026-01-05 00:00:00-01:30"},
+		{time.Date(2026, 1, 5, 7, 0, 0, 0, time.UTC), "TIMESTAMPTZ", false, "2026-01-05 07:00:00+00:00"},
 		{[]byte("é"), "TEXT", false, "é"},
 		{[]byte{0xff}, "TEXT", false, "<binary 1 B>"},
 		{make([]byte, 1229), "BLOB", true, "<binary 1.2 KB>"},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"dbterm/internal/sqltext"
@@ -39,6 +40,9 @@ type DB struct {
 	tx   atomic.Bool
 	life context.Context // ends at Close
 	end  context.CancelFunc
+	// mu protects conn. A run holds it, so that Close does not free the
+	// session while a cancel can still use it.
+	mu sync.Mutex
 }
 
 // Open connects to the database.
@@ -68,7 +72,9 @@ func Open(ctx context.Context, c Config, password string) (*DB, error) {
 // back.
 func (d *DB) Close() error {
 	d.end()
-	// Close of the session waits until the active run stops.
+	// The lock waits until the active run stops.
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	err := d.conn.Close()
 	if errors.Is(err, sql.ErrConnDone) {
 		err = nil
@@ -192,7 +198,8 @@ func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
 		return d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, false, limit, offset)
 	}
 	r := page(order)
-	if r.Err != nil && hidden != "" {
+	if r.Err != nil && hidden != "" && strings.Contains(r.Err.Error(), "no such column") &&
+		strings.Contains(r.Err.Error(), "."+hidden) {
 		// Some virtual tables have no rowid.
 		r = page(nil)
 	}
