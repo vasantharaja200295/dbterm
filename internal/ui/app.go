@@ -1,0 +1,323 @@
+// Package ui is the screen of dbterm.
+package ui
+
+import (
+	"context"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"dbterm/internal/db"
+	"dbterm/internal/workspace"
+)
+
+const (
+	minWidth, minHeight = 80, 20
+	closeLimit          = 3 * time.Second
+
+	bold    = "\x1b[1m"
+	dim     = "\x1b[2m"
+	reverse = "\x1b[7m"
+	accent  = "\x1b[36m"
+	reset   = "\x1b[m"
+)
+
+type panelID int
+
+const (
+	filesID panelID = iota
+	schemaID
+	editorID
+	resultsID
+	panelCount
+)
+
+// connState is a connection that is open, or that opens now (db is nil).
+type connState struct {
+	db  *db.DB
+	req int
+}
+
+type connMsg struct {
+	name string
+	req  int
+	db   *db.DB
+	err  error
+}
+
+// App is the root model.
+type App struct {
+	w    *workspace.Workspace
+	temp *workspace.Connection // the SQLite argument; never saved
+	ctx  context.Context       // ends at quit
+	stop context.CancelFunc
+
+	width, height int
+	focus         panelID
+	conns         map[string]*connState
+	req           int // the last request number
+	quitting      bool
+
+	files  filesPanel
+	schema schemaPanel
+	grid   grid
+	table  tableView
+	dialog *dialog
+}
+
+// New makes the app. openFile and sqlitePath can be "".
+func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
+	a := &App{w: w, conns: map[string]*connState{}}
+	a.ctx, a.stop = context.WithCancel(context.Background())
+	if openFile != "" {
+		if rel, err := filepath.Rel(w.Root, openFile); err == nil {
+			a.files.want = filepath.ToSlash(rel)
+		}
+	}
+	if sqlitePath != "" {
+		base := filepath.Base(sqlitePath)
+		name := base
+		for i := 2; ; i++ {
+			if _, used := w.Find(name); !used {
+				break
+			}
+			name = base + " (" + strconv.Itoa(i) + ")"
+		}
+		a.temp = &workspace.Connection{Name: name, Driver: "sqlite", Path: sqlitePath}
+	}
+	return a
+}
+
+// Init reads the file list.
+func (a *App) Init() tea.Cmd { return a.loadFiles() }
+
+func (a *App) next() int {
+	a.req++
+	return a.req
+}
+
+// current returns the name of the current connection, or "".
+func (a *App) current() string {
+	if a.temp != nil {
+		return a.temp.Name
+	}
+	return a.w.Default
+}
+
+func (a *App) lookup(name string) (workspace.Connection, bool) {
+	if a.temp != nil && a.temp.Name == name {
+		return *a.temp, true
+	}
+	return a.w.Find(name)
+}
+
+// conn returns the open database. On first use it returns nil and the command
+// that opens it. It returns nil, nil while the connection opens.
+func (a *App) conn(name string) (*db.DB, tea.Cmd) {
+	if s := a.conns[name]; s != nil {
+		return s.db, nil
+	}
+	c, ok := a.lookup(name)
+	if !ok {
+		return nil, nil
+	}
+	cfg := db.Config{Driver: c.Driver, Host: c.Host, Port: c.Port, User: c.User,
+		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly}
+	if c.Driver == "sqlite" && c.Path != "" && !filepath.IsAbs(c.Path) {
+		cfg.Path = filepath.Join(a.w.Root, filepath.FromSlash(c.Path))
+	}
+	req, ctx := a.next(), a.ctx
+	a.conns[name] = &connState{req: req}
+	return nil, func() tea.Msg {
+		d, err := db.Open(ctx, cfg, "")
+		if err == nil && ctx.Err() != nil { // the app quits
+			d.Close()
+			d, err = nil, ctx.Err()
+		}
+		return connMsg{name, req, d, err}
+	}
+}
+
+func (a *App) connected(m connMsg) tea.Cmd {
+	s := a.conns[m.name]
+	if a.quitting || s == nil || s.req != m.req {
+		if m.db == nil {
+			return nil
+		}
+		return func() tea.Msg { m.db.Close(); return nil }
+	}
+	if m.err != nil {
+		delete(a.conns, m.name) // the next use tries again
+	} else {
+		s.db = m.db
+	}
+	return a.schemaConnected(m.name, m.err)
+}
+
+// quit closes the databases and then ends the program. A second ctrl+q ends it
+// immediately.
+func (a *App) quit() tea.Cmd {
+	if a.quitting {
+		return tea.Quit
+	}
+	a.quitting = true
+	a.stop()
+	var open []*db.DB
+	for _, s := range a.conns {
+		if s.db != nil {
+			open = append(open, s.db)
+		}
+	}
+	return func() tea.Msg {
+		closed := make(chan struct{})
+		go func() {
+			for _, d := range open {
+				d.Close()
+			}
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(closeLimit):
+		}
+		return tea.QuitMsg{}
+	}
+}
+
+// Update handles one message.
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m := msg.(type) {
+	case tea.WindowSizeMsg:
+		a.width, a.height = m.Width, m.Height
+	case tea.KeyPressMsg:
+		cmd = a.key(m.String())
+	case connMsg:
+		cmd = a.connected(m)
+	case filesMsg:
+		a.filesLoaded(m)
+	case tablesMsg:
+		a.tablesLoaded(m)
+	case detailMsg:
+		a.detailLoaded(m)
+	case pageMsg:
+		a.pageLoaded(m)
+	}
+	return a, cmd
+}
+
+func (a *App) small() bool { return a.width < minWidth || a.height < minHeight }
+
+// key handles all keys. The order is: dialog, app keys, keys of the panel.
+func (a *App) key(k string) tea.Cmd {
+	// A small window shows no panel and no dialog, so only quit works.
+	if k != "ctrl+q" && (a.quitting || a.width > 0 && a.small()) {
+		return nil
+	}
+	if a.dialog != nil {
+		return a.dialogKey(k)
+	}
+	switch k {
+	case "ctrl+q":
+		return a.quit()
+	case "f6":
+		a.focus = (a.focus + 1) % panelCount
+	case "alt+1", "alt+2", "alt+3", "alt+4":
+		a.focus = panelID(k[len(k)-1] - '1')
+	default:
+		switch a.focus {
+		case filesID:
+			return a.filesKey(k)
+		case schemaID:
+			return a.schemaKey(k)
+		case resultsID:
+			return a.resultsKey(k)
+		}
+	}
+	return nil
+}
+
+// layout returns the outer sizes of the panels.
+func (a *App) layout() (leftW, filesH, schemaH, rightW, editorH, resultsH int) {
+	body := a.height - 1 // the status bar
+	leftW = min(max(a.width/4, 24), 40)
+	filesH = body / 2
+	editorH = body * 2 / 5
+	return leftW, filesH, body - filesH, a.width - leftW, editorH, body - editorH
+}
+
+// View draws the screen.
+func (a *App) View() tea.View {
+	v := tea.NewView(a.render())
+	v.AltScreen = true
+	return v
+}
+
+func (a *App) render() string {
+	switch {
+	case a.width == 0:
+		return ""
+	case a.small():
+		return fit("Make the window larger (80 x 20 or more). ctrl+q quits.", a.width)
+	case a.dialog != nil:
+		return a.dialog.view(a.width, a.height)
+	}
+	leftW, filesH, schemaH, rightW, editorH, resultsH := a.layout()
+	box := func(id panelID, title string, w, h int, lines []string) []string {
+		return frame(title, w, h, a.focus == id, lines)
+	}
+	left := append(
+		box(filesID, "Files", leftW, filesH, a.filesView(leftW-2, filesH-2)),
+		box(schemaID, a.schemaTitle(), leftW, schemaH, a.schemaView(leftW-2, schemaH-2))...)
+	right := append(
+		box(editorID, "Editor", rightW, editorH, []string{fit("Open a file with enter", rightW-2)}),
+		box(resultsID, a.resultsTitle(), rightW, resultsH, a.resultsView(rightW-2, resultsH-2))...)
+	var b strings.Builder
+	for i := range left {
+		b.WriteString(left[i])
+		b.WriteString(right[i])
+		b.WriteByte('\n')
+	}
+	b.WriteString(a.status())
+	return b.String()
+}
+
+// frame draws a border around the lines. Each line must have the width w-2.
+// It adds empty lines, or removes lines, to get the height h.
+func frame(title string, w, h int, focused bool, lines []string) []string {
+	color, titleStyle := "", ""
+	if focused {
+		color, titleStyle = accent, accent+bold+reverse
+	}
+	title = ansi.Truncate(cleanCell(head(title, w)), w-4, "…")
+	out := make([]string, 0, h)
+	out = append(out, color+"┌ "+reset+titleStyle+title+reset+color+" "+
+		strings.Repeat("─", max(w-4-ansi.StringWidth(title), 0))+"┐"+reset)
+	side := color + "│" + reset
+	for i := range h - 2 {
+		line := strings.Repeat(" ", w-2)
+		if i < len(lines) {
+			line = lines[i]
+		}
+		out = append(out, side+line+side)
+	}
+	return append(out, color+"└"+strings.Repeat("─", w-2)+"┘"+reset)
+}
+
+func (a *App) status() string {
+	const hint = "  alt+1-4 panel  f6 next  ctrl+q quit "
+	text := " " + head(filepath.Base(a.w.Root), 30) + " │ "
+	if c, ok := a.lookup(a.current()); ok {
+		text += head(c.Name, 30) + " (" + c.Driver + ")"
+		if c.ReadOnly {
+			text += " │ READ-ONLY"
+		}
+	} else {
+		text += "no connection"
+	}
+	return reverse + fit(text, a.width-len(hint)) + hint + reset
+}
