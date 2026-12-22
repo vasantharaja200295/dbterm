@@ -219,13 +219,13 @@ func (g *grid) View(w, h int) string {
 
 // tableView is the table that the Results panel shows in pages.
 type tableView struct {
-	conn, schema, name string
-	t                  db.Table // empty before the first page
-	req                int
-	loading, done      bool
-	err                string
-	ctx                context.Context
-	cancel             context.CancelFunc
+	schema, name  string
+	t             db.Table // empty before the first page
+	req           int
+	loading, done bool
+	err           string
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 type pageMsg struct {
@@ -237,29 +237,30 @@ type pageMsg struct {
 
 // openTable shows the first page of a table. The connection must be open.
 func (a *App) openTable(conn, schema, name string) tea.Cmd {
-	v := &a.table
-	if v.loading && v.conn == conn && v.schema == schema && v.name == name {
+	s := a.conns[conn]
+	v := &s.table
+	if v.loading && v.schema == schema && v.name == name {
 		return nil
 	}
 	if v.cancel != nil {
 		v.cancel() // the old table is not wanted
 	}
-	*v = tableView{conn: conn, schema: schema, name: name}
+	*v = tableView{schema: schema, name: name}
 	v.ctx, v.cancel = context.WithCancel(a.ctx)
-	a.grid.SetResult(db.Result{})
-	return a.loadPage()
+	s.grid.SetResult(db.Result{})
+	return a.loadPage(conn)
 }
 
 // loadPage reads the page after the rows of the grid.
-func (a *App) loadPage() tea.Cmd {
-	v := &a.table
-	s := a.conns[v.conn]
-	if s == nil || s.db == nil || v.loading {
+func (a *App) loadPage(conn string) tea.Cmd {
+	s := a.conns[conn]
+	v := &s.table
+	if s.db == nil || v.loading {
 		return nil
 	}
 	v.req, v.loading, v.err = a.next(), true, ""
-	d, ctx, t, offset := s.db, v.ctx, v.t, len(a.grid.res.Rows)
-	conn, schema, name, req := v.conn, v.schema, v.name, v.req
+	d, ctx, t, offset := s.db, v.ctx, v.t, len(s.grid.res.Rows)
+	schema, name, req := v.schema, v.name, v.req
 	return func() tea.Msg {
 		if len(t.Columns) == 0 {
 			var err error
@@ -272,10 +273,11 @@ func (a *App) loadPage() tea.Cmd {
 }
 
 func (a *App) pageLoaded(m pageMsg) {
-	v := &a.table
-	if m.conn != v.conn || m.req != v.req {
-		return
+	s := a.conns[m.conn]
+	if s == nil || m.req != s.table.req {
+		return // a newer table or a run took its place
 	}
+	v := &s.table
 	v.loading = false
 	if m.result.Err != nil {
 		v.err = m.result.Err.Error() // the rows stay
@@ -283,48 +285,66 @@ func (a *App) pageLoaded(m pageMsg) {
 	}
 	v.t = m.table
 	v.done = len(m.result.Rows) < pageSize
-	if len(a.grid.res.Columns) == 0 {
-		a.grid.SetResult(m.result)
+	if len(s.grid.res.Columns) == 0 {
+		s.grid.SetResult(m.result)
 	} else {
-		a.grid.add(m.result.Rows)
+		s.grid.add(m.result.Rows)
 	}
 }
 
 // resultsKey moves in the grid. A move to the last row loads the next page.
-// enter loads again after an error.
+// enter loads again after an error. "[" and "]" go to another result, and esc
+// cancels the run.
 func (a *App) resultsKey(k string) tea.Cmd {
-	v := &a.table
+	s := a.view()
+	v := &s.table
+	switch k {
+	case "esc":
+		return a.cancelRun()
+	case "[":
+		a.step(s, -1)
+	case "]":
+		a.step(s, 1)
+	}
 	_, _, _, _, _, resultsH := a.layout()
-	a.grid.key(k, resultsH-3)
+	page := resultsH - 3
+	if v.name == "" {
+		page-- // the line with the SQL
+	}
+	s.grid.key(k, page)
 	if v.name == "" {
 		return nil
 	}
-	last := a.grid.row >= len(a.grid.res.Rows)-1
+	last := s.grid.row >= len(s.grid.res.Rows)-1
 	switch k {
 	case "down", "pgdown", "ctrl+end":
-		if last && !v.done && len(a.grid.res.Rows) > 0 {
-			return a.loadPage()
+		if last && !v.done && len(s.grid.res.Rows) > 0 {
+			return a.loadPage(a.current())
 		}
 	case "enter":
 		if v.err != "" {
-			return a.loadPage()
+			return a.loadPage(a.current())
 		}
 	}
 	return nil
 }
 
 func (a *App) resultsTitle() string {
-	v := &a.table
-	title := "Results"
-	if v.name != "" {
-		title += "  " + head(v.name, 30)
+	s := a.view()
+	v := &s.table
+	if v.name == "" {
+		if s.run != nil {
+			return s.runTitle()
+		}
+		return "Results"
 	}
-	if n := len(a.grid.res.Columns); n > 0 {
+	title := "Results  " + head(v.name, 30)
+	if len(s.grid.res.Columns) > 0 {
 		more := ""
-		if v.name != "" && !v.done {
+		if !v.done {
 			more = "+"
 		}
-		title += fmt.Sprintf("  %d%s rows  %d ms", len(a.grid.res.Rows), more, a.grid.res.Elapsed.Milliseconds())
+		title += fmt.Sprintf("  %d%s rows  %d ms", len(s.grid.res.Rows), more, s.grid.res.Elapsed.Milliseconds())
 	}
 	if v.loading {
 		title += "  loading…"
@@ -333,23 +353,27 @@ func (a *App) resultsTitle() string {
 }
 
 func (a *App) resultsView(w, h int) []string {
-	v := &a.table
+	s := a.view()
+	v := &s.table
+	if v.name == "" {
+		if c, ok := a.lookup(a.current()); ok && s.run != nil {
+			return s.runView(dialectOf(c), w, h)
+		}
+		return wrap("Press enter on a table to see its rows", w, h)
+	}
 	var message []string
 	if v.err != "" {
 		message = wrap(v.err+"\nPress enter to try again", w, min(h, 4))
 	}
-	if len(a.grid.res.Columns) == 0 {
-		switch {
-		case message != nil:
+	if len(s.grid.res.Columns) == 0 {
+		if message != nil {
 			return message
-		case v.loading:
-			return wrap("Loading…", w, h)
 		}
-		return wrap("Press enter on a table to see its rows", w, h)
+		return wrap("Loading…", w, h)
 	}
 	var out []string
 	if h > len(message) {
-		out = strings.Split(a.grid.View(w, h-len(message)), "\n")
+		out = strings.Split(s.grid.View(w, h-len(message)), "\n")
 	}
 	return append(out, message...)
 }

@@ -37,10 +37,20 @@ const (
 	panelCount
 )
 
-// connState is a connection that is open, or that opens now (db is nil).
+// connState is all that the app knows about one connection. It stays until
+// the end of the app, also after a failed connect.
 type connState struct {
-	db  *db.DB
-	req int
+	db      *db.DB // nil if the connection is not open
+	opening bool
+	req     int
+
+	schema    schemaPanel
+	schemaOld bool // the open transaction changes the schema
+
+	// The Results panel shows the table if table.name is set, or else the run.
+	grid  grid
+	table tableView
+	run   *run // the last run, or nil
 }
 
 type connMsg struct {
@@ -64,10 +74,10 @@ type App struct {
 	quitting      bool
 
 	files  filesPanel
-	schema schemaPanel
-	grid   grid
-	table  tableView
 	dialog *dialog
+
+	choices map[string]string // the ctrl+t choice for each file, by choiceKey
+	picked  string            // the last ctrl+t choice
 
 	tabs   []*tab
 	active int
@@ -115,10 +125,17 @@ func (a *App) next() int {
 
 // current returns the name of the current connection, or "".
 func (a *App) current() string {
-	if a.temp != nil {
-		return a.temp.Name
+	name, _ := a.connFor(a.tab())
+	return name
+}
+
+// view returns the state of the current connection. The state is empty before
+// the first use of the connection.
+func (a *App) view() *connState {
+	if s := a.conns[a.current()]; s != nil {
+		return s
 	}
-	return a.w.Default
+	return &connState{}
 }
 
 func (a *App) lookup(name string) (workspace.Connection, bool) {
@@ -131,12 +148,17 @@ func (a *App) lookup(name string) (workspace.Connection, bool) {
 // conn returns the open database. On first use it returns nil and the command
 // that opens it. It returns nil, nil while the connection opens.
 func (a *App) conn(name string) (*db.DB, tea.Cmd) {
-	if s := a.conns[name]; s != nil {
+	s := a.conns[name]
+	if s != nil && (s.db != nil || s.opening) {
 		return s.db, nil
 	}
 	c, ok := a.lookup(name)
 	if !ok {
 		return nil, nil
+	}
+	if s == nil {
+		s = &connState{}
+		a.conns[name] = s
 	}
 	cfg := db.Config{Driver: c.Driver, Host: c.Host, Port: c.Port, User: c.User,
 		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly}
@@ -144,7 +166,8 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 		cfg.Path = filepath.Join(a.w.Root, filepath.FromSlash(c.Path))
 	}
 	req, ctx := a.next(), a.ctx
-	a.conns[name] = &connState{req: req}
+	s.req, s.opening = req, true
+	s.schema.loading, s.schema.err = true, ""
 	return nil, func() tea.Msg {
 		d, err := db.Open(ctx, cfg, "")
 		if err == nil && ctx.Err() != nil { // the app quits
@@ -163,12 +186,21 @@ func (a *App) connected(m connMsg) tea.Cmd {
 		}
 		return func() tea.Msg { m.db.Close(); return nil }
 	}
-	if m.err != nil {
-		delete(a.conns, m.name) // the next use tries again
-	} else {
-		s.db = m.db
+	s.opening = false
+	waits := s.running() && !s.run.started
+	if m.err != nil { // the next use tries again
+		s.schema.loading, s.schema.err = false, m.err.Error()
+		if waits {
+			s.run.end(m.err)
+			return a.runNews(s.run)
+		}
+		return nil
 	}
-	return a.schemaConnected(m.name, m.err)
+	s.db = m.db
+	if waits {
+		return tea.Batch(s.run.start(s.db, a.w.MaxRows), a.loadTables(m.name))
+	}
+	return a.loadTables(m.name)
 }
 
 // quit closes the databases and then ends the program. A second ctrl+q ends it
@@ -231,10 +263,16 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.quit()
 	case connMsg:
 		cmd = a.connected(m)
+	case diskMsg:
+		a.runFile(m)
+	case startMsg:
+		cmd = a.startRun(m.r)
+	case runMsg:
+		cmd = a.runNews(m.r)
 	case filesMsg:
 		a.filesLoaded(m)
 	case tablesMsg:
-		a.tablesLoaded(m)
+		cmd = a.tablesLoaded(m)
 	case detailMsg:
 		a.detailLoaded(m)
 	case pageMsg:
@@ -272,6 +310,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		}
 	case "alt+w":
 		a.askClose()
+	case "alt+x":
+		return a.cancelRun()
+	case "ctrl+t":
+		a.askConn()
 	case "ctrl+pgup", "ctrl+pgdown":
 		if n := len(a.tabs); n > 0 {
 			step := 1
@@ -330,8 +372,8 @@ func (a *App) render() string {
 	case a.width == 0:
 		return ""
 	case a.small():
-		if len(a.unsaved()) > 0 {
-			return fit("Make the window larger (80 x 20 or more). Unsaved text.", a.width)
+		if reasons := a.quitReasons(); len(reasons) > 0 {
+			return fit("Make the window larger (80 x 20 or more). "+reasons[0], a.width)
 		}
 		return fit("Make the window larger (80 x 20 or more). ctrl+q quits.", a.width)
 	case a.dialog != nil:
@@ -381,20 +423,40 @@ func frame(title string, w, h int, focused bool, lines []string) []string {
 
 func (a *App) status() string {
 	const hint = "  alt+1-4 panel  f6 next  ctrl+q quit "
-	text := " " + head(filepath.Base(a.w.Root), 30) + " │ "
-	if c, ok := a.lookup(a.current()); ok {
-		text += head(c.Name, 30) + " (" + c.Driver + ")"
+	name, err := a.connFor(a.tab())
+	text, state := "no connection", ""
+	if err != nil {
+		text = err.Error()
+	} else if c, ok := a.lookup(name); ok {
+		text = head(c.Name, 30) + " (" + c.Driver + ")"
 		if c.ReadOnly {
-			text += " │ READ-ONLY"
+			state += " │ READ-ONLY"
 		}
-	} else {
-		text += "no connection"
-	}
-	if a.msg != "" { // the message takes the place of the key hints
-		if line := text + " │ " + a.msg; widths.StringWidth(line) <= a.width {
-			return reverse + fit(line, a.width) + reset
+		s := a.view()
+		if s.db != nil && s.db.TxOpen() {
+			state += " │ TX open"
 		}
-		return reverse + fit(" "+a.msg, a.width) + reset
+		if s.running() {
+			state += " │ running"
+		}
 	}
-	return reverse + fit(text, a.width-len(hint)) + hint + reset
+	// The state is always visible. The names and the message can be cut.
+	root := cut(cleanCell(head(filepath.Base(a.w.Root), 20)), 20)
+	text = cut(cleanCell(" "+root+" │ "+text), a.width-widths.StringWidth(state)) + state
+	free := a.width - widths.StringWidth(text)
+	switch {
+	case a.msg != "": // the message takes the place of the key hints
+		msg := " │ " + a.msg
+		if widths.StringWidth(cleanCell(msg)) > free { // and of the names
+			text = strings.TrimPrefix(state, " │")
+			msg = strings.TrimPrefix(msg, " │")
+			if state != "" {
+				msg = " │" + msg
+			}
+		}
+		text += msg
+	case free >= len(hint):
+		text += strings.Repeat(" ", free-len(hint)) + hint
+	}
+	return reverse + fit(text, a.width) + reset
 }

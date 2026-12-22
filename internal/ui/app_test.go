@@ -34,7 +34,7 @@ func keyMsg(s string) tea.KeyPressMsg {
 	}
 	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab,
 		"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight,
-		"delete": tea.KeyDelete, "backspace": tea.KeyBackspace, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f6": tea.KeyF6}
+		"delete": tea.KeyDelete, "backspace": tea.KeyBackspace, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f5": tea.KeyF5, "f6": tea.KeyF6}
 	if code, ok := codes[s]; ok {
 		k.Code = code
 	} else {
@@ -81,7 +81,12 @@ func start(t *testing.T, w *workspace.Workspace, openFile, sqlitePath string) *A
 	a := New(w, openFile, sqlitePath)
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	settle(a, a.Init())
-	t.Cleanup(func() { send(a, "ctrl+q") })
+	t.Cleanup(func() {
+		a.dialog = nil
+		if send(a, "ctrl+q"); a.dialog != nil {
+			send(a, "y")
+		}
+	})
 	return a
 }
 
@@ -193,11 +198,11 @@ func TestBrowse(t *testing.T) {
 		}
 	}
 	send(a, "down", "left") // to the parent
-	if a.schema.cursor != 1 {
-		t.Error("cursor", a.schema.cursor)
+	if a.view().schema.cursor != 1 {
+		t.Error("cursor", a.view().schema.cursor)
 	}
 	send(a, "enter")
-	if n := len(a.grid.res.Rows); n != 200 || !strings.Contains(screen(a), "customer 1 ") {
+	if n := len(a.view().grid.res.Rows); n != 200 || !strings.Contains(screen(a), "customer 1 ") {
 		t.Fatal(n, screen(a))
 	}
 
@@ -206,7 +211,7 @@ func TestBrowse(t *testing.T) {
 	for range 198 {
 		a.Update(keyMsg("down"))
 	}
-	if a.table.loading {
+	if a.view().table.loading {
 		t.Fatal("load before the last row")
 	}
 	_, first := a.Update(keyMsg("down"))
@@ -215,12 +220,12 @@ func TestBrowse(t *testing.T) {
 		t.Fatal("want exactly one load")
 	}
 	settle(a, first)
-	if len(a.grid.res.Rows) != 400 || a.table.done {
-		t.Fatal(len(a.grid.res.Rows))
+	if len(a.view().grid.res.Rows) != 400 || a.view().table.done {
+		t.Fatal(len(a.view().grid.res.Rows))
 	}
 	send(a, "ctrl+end")
-	if len(a.grid.res.Rows) != 450 || !a.table.done {
-		t.Fatal(len(a.grid.res.Rows))
+	if len(a.view().grid.res.Rows) != 450 || !a.view().table.done {
+		t.Fatal(len(a.view().grid.res.Rows))
 	}
 	if _, cmd := a.Update(keyMsg("ctrl+end")); cmd != nil {
 		t.Error("load after the last page")
@@ -247,13 +252,13 @@ func TestPageError(t *testing.T) {
 	}
 	makeDB2("ALTER TABLE orders RENAME TO gone")
 	send(a, "ctrl+end")
-	if len(a.grid.res.Rows) != 200 || a.table.err == "" || !strings.Contains(screen(a), "no such table") {
-		t.Fatal(len(a.grid.res.Rows), screen(a))
+	if len(a.view().grid.res.Rows) != 200 || a.view().table.err == "" || !strings.Contains(screen(a), "no such table") {
+		t.Fatal(len(a.view().grid.res.Rows), screen(a))
 	}
 	makeDB2("ALTER TABLE gone RENAME TO orders")
 	send(a, "enter")
-	if len(a.grid.res.Rows) != 400 || a.table.err != "" {
-		t.Fatal(len(a.grid.res.Rows), a.table.err)
+	if len(a.view().grid.res.Rows) != 400 || a.view().table.err != "" {
+		t.Fatal(len(a.view().grid.res.Rows), a.view().table.err)
 	}
 }
 
@@ -296,7 +301,7 @@ path = "late.db"
 `)
 	a := start(t, load(t, root), "", "")
 	send(a, "alt+2", "enter")
-	if !strings.Contains(a.schema.err, "open database") || !strings.Contains(screen(a), "Press enter to try") {
+	if !strings.Contains(a.view().schema.err, "open database") || !strings.Contains(screen(a), "Press enter to try") {
 		t.Fatal(screen(a))
 	}
 	makeDB(t, filepath.Join(root, "late.db"), `CREATE TABLE later (id INTEGER)`)
@@ -423,11 +428,11 @@ func TestWidthModes(t *testing.T) {
 	check("not recognized", ansi.WcWidth)
 	report(ansi.ModePermanentlyReset)
 	check("permanently reset", ansi.WcWidth)
-	wide := a.grid.widths[0]
+	wide := a.view().grid.widths[0]
 	report(ansi.ModeReset)
 	check("grapheme", ansi.GraphemeWidth)
-	if a.grid.widths[0] >= wide {
-		t.Error("the columns are not measured again:", wide, a.grid.widths[0])
+	if a.view().grid.widths[0] >= wide {
+		t.Error("the columns are not measured again:", wide, a.view().grid.widths[0])
 	}
 }
 
@@ -447,20 +452,20 @@ func TestStalePage(t *testing.T) {
 	first := a.openTable(name, "", "alpha")()
 	settle(a, a.openTable(name, "", "beta"))
 	a.Update(first)
-	if got := a.grid.res.Columns; len(got) != 1 || got[0] != "z" || len(a.grid.res.Rows) != 1 {
-		t.Error("the old page is on the screen:", got, a.grid.res.Rows)
+	if got := a.view().grid.res.Columns; len(got) != 1 || got[0] != "z" || len(a.view().grid.res.Rows) != 1 {
+		t.Error("the old page is on the screen:", got, a.view().grid.res.Rows)
 	}
 
 	first = a.openTable(name, "", "alpha")()
 	a.openTable(name, "", "beta")
 	second := a.openTable(name, "", "alpha")
 	a.Update(first)
-	if len(a.grid.res.Columns) != 0 || !a.table.loading {
-		t.Error("the first request of alpha is accepted:", a.grid.res.Columns)
+	if len(a.view().grid.res.Columns) != 0 || !a.view().table.loading {
+		t.Error("the first request of alpha is accepted:", a.view().grid.res.Columns)
 	}
 	settle(a, second)
-	if len(a.grid.res.Rows) != 1 {
-		t.Error("no rows", a.table.err)
+	if len(a.view().grid.res.Rows) != 1 {
+		t.Error("no rows", a.view().table.err)
 	}
 }
 
@@ -487,33 +492,33 @@ func TestSameTableLoadsOnce(t *testing.T) {
 func TestStaleTableList(t *testing.T) {
 	a := twoTables(t)
 	name := a.current()
-	a.schema = schemaPanel{conn: name}
-	first := a.loadTables()().(tablesMsg)
+	a.view().schema = schemaPanel{}
+	first := a.loadTables(name)().(tablesMsg)
 	first.tables = []db.Table{{Name: "old"}}
-	a.schema = schemaPanel{conn: name}
-	second := a.loadTables()
+	a.view().schema = schemaPanel{}
+	second := a.loadTables(name)
 	a.Update(first)
-	if a.schema.loaded || len(a.schema.tables) != 0 {
-		t.Error("the old table list is accepted:", a.schema.tables)
+	if a.view().schema.loaded || len(a.view().schema.tables) != 0 {
+		t.Error("the old table list is accepted:", a.view().schema.tables)
 	}
 	settle(a, second)
-	if len(a.schema.tables) != 2 {
-		t.Error(a.schema.tables)
+	if len(a.view().schema.tables) != 2 {
+		t.Error(a.view().schema.tables)
 	}
 }
 
 func TestStaleDetail(t *testing.T) {
 	a := twoTables(t)
-	key := a.schema.rows()[1].key
-	first := a.loadDetail(key, "", "alpha")().(detailMsg)
-	a.schema.details = nil // a new tree asks again
-	second := a.loadDetail(key, "", "alpha")
+	key := a.view().schema.rows()[1].key
+	first := a.loadDetail(a.current(), key, "", "alpha")().(detailMsg)
+	a.view().schema.details = nil // a new tree asks again
+	second := a.loadDetail(a.current(), key, "", "alpha")
 	a.Update(first)
-	if !a.schema.details[key].loading {
+	if !a.view().schema.details[key].loading {
 		t.Error("the old columns are accepted")
 	}
 	settle(a, second)
-	if d := a.schema.details[key]; d.loading || len(d.table.Columns) != 3 {
+	if d := a.view().schema.details[key]; d.loading || len(d.table.Columns) != 3 {
 		t.Error("no columns")
 	}
 }
@@ -523,7 +528,7 @@ func TestCursorStaysOnNode(t *testing.T) {
 	send(a, "down")
 	_, columns := a.Update(keyMsg("right")) // alpha; the columns are not there yet
 	send(a, "down", "down")                 // beta
-	node := func() string { return a.schema.rows()[a.schema.cursor].text }
+	node := func() string { return a.view().schema.rows()[a.view().schema.cursor].text }
 	if node() != "beta" {
 		t.Fatal(node())
 	}

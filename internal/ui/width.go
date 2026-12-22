@@ -15,7 +15,9 @@ func (a *App) followRenderer(mode ansi.Mode, value ansi.ModeSetting) {
 	if mode == ansi.ModeUnicodeCore && (value == ansi.ModeReset ||
 		value == ansi.ModeSet || value == ansi.ModePermanentlySet) {
 		widths = ansi.GraphemeWidth
-		a.grid.measureAll()
+		for _, s := range a.conns {
+			s.grid.measureAll()
+		}
 	}
 }
 

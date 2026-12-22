@@ -52,6 +52,19 @@ func FirstKeyword(d Dialect, stmt string) string {
 	return word(tokens(d, stmt), 0)
 }
 
+// TrimComments returns stmt without the spaces and comments before its first
+// token.
+func TrimComments(d Dialect, stmt string) string {
+	for i := 0; i < len(stmt); {
+		end, blank := scan(d, stmt, i)
+		if !blank {
+			return stmt[i:]
+		}
+		i = end
+	}
+	return ""
+}
+
 // ReturnsRows tells if the statement can return rows.
 func ReturnsRows(d Dialect, stmt string) bool {
 	t := tokens(d, stmt)

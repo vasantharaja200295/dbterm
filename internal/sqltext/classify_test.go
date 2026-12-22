@@ -138,3 +138,13 @@ func TestEditableTable(t *testing.T) {
 		}
 	}
 }
+
+func TestTrimComments(t *testing.T) {
+	for in, want := range map[string]string{
+		"-- a\n/* b */ SELECT 1 -- c": "SELECT 1 -- c", "SELECT 1": "SELECT 1", "-- a": "", "": "",
+	} {
+		if got := TrimComments(SQLite, in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}

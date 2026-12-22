@@ -42,6 +42,7 @@ type snapshot struct {
 type tab struct {
 	ta         textarea.Model
 	file       *workspace.File
+	connKey    string // the key in App.choices
 	undo, redo []snapshot
 
 	// The text area draws all lines, which is slow for a large file. Keep the
@@ -538,6 +539,7 @@ func (a *App) opened(m openedMsg) {
 			a.msg = "No edit: " + block + ". Press r in Files to run it."
 			return
 		}
+		t.connKey = a.choiceKey(t.file.Path)
 		a.tabs = append(a.tabs, t)
 		i = len(a.tabs) - 1
 		a.resize()
@@ -652,6 +654,10 @@ func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
 	if t == nil {
 		return nil
 	}
+	switch k := m.String(); k {
+	case "ctrl+r", "ctrl+enter", "ctrl+l", "f5":
+		return a.runEditor(k)
+	}
 	cmd, note := t.key(m)
 	a.msg = note
 	return cmd
@@ -712,19 +718,43 @@ func (a *App) unsaved() []string {
 	return names
 }
 
+// quitReasons tells what a quit loses.
+func (a *App) quitReasons() []string {
+	var out []string
+	if names := a.unsaved(); len(names) == 1 {
+		out = append(out, "Unsaved text in "+names[0]+" will be lost.")
+	} else if len(names) > 1 {
+		out = append(out, fmt.Sprintf("Unsaved text in %d files will be lost.", len(names)))
+	}
+	var open, active []string
+	for name, s := range a.conns {
+		if s.db != nil && s.db.TxOpen() {
+			open = append(open, name)
+		}
+		if s.running() {
+			active = append(active, name)
+		}
+	}
+	slices.Sort(open)
+	slices.Sort(active)
+	if len(open) > 0 {
+		out = append(out, "The open transaction on "+strings.Join(open, ", ")+" will roll back.")
+	}
+	if len(active) > 0 {
+		out = append(out, "The active query on "+strings.Join(active, ", ")+" will stop.")
+	}
+	return out
+}
+
 func (a *App) askQuit() tea.Cmd {
-	names := a.unsaved()
+	reasons := a.quitReasons()
 	switch {
-	case a.quitting || len(names) == 0:
+	case a.quitting || len(reasons) == 0:
 		return a.quit()
 	case a.width > 0 && a.small(): // the question is not visible
 		return nil
 	}
-	what := names[0]
-	if len(names) > 1 {
-		what = fmt.Sprintf("%d files", len(names))
-	}
-	a.ask("Quit? Unsaved text in "+what+" will be lost.", func() tea.Msg { return quitMsg{} })
+	a.ask("Quit? "+strings.Join(reasons, " "), func() tea.Msg { return quitMsg{} })
 	return nil
 }
 
@@ -790,7 +820,9 @@ func (a *App) newFile(value string) {
 		a.askName(value, note)
 		return
 	}
-	a.tabs = append(a.tabs, newTab(workspace.NewFile(path)))
+	t := newTab(workspace.NewFile(path))
+	t.connKey = a.choiceKey(path)
+	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, editorID
 	a.resize()
 }

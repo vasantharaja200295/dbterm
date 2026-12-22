@@ -7,7 +7,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// dialog asks a yes or no question, or for a line of text if done is set.
+// dialog asks a yes or no question, or for a line of text if done is set, or
+// for one of the items if pick is set.
 type dialog struct {
 	question string
 	yes      tea.Cmd
@@ -15,6 +16,10 @@ type dialog struct {
 
 	value string
 	done  func(value string) // runs in Update
+
+	list
+	items []string
+	pick  func(i int) // runs in Update
 }
 
 // ask shows the question. yes runs only if the user answers yes.
@@ -36,6 +41,18 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 			d.value = d.value[:len(d.value)-size]
 		default:
 			d.value += m.Text
+		}
+		return nil
+	}
+	if d.pick != nil {
+		switch k {
+		case "enter":
+			a.dialog = nil
+			d.pick(d.cursor)
+		case "esc", "ctrl+q", "ctrl+t":
+			a.dialog = nil
+		default:
+			d.key(k, len(d.items), a.height-8)
 		}
 		return nil
 	}
@@ -71,12 +88,18 @@ func (d *dialog) view(width, height int) string {
 		value := cutLeft(cleanCell(d.value), w-1)
 		answer = value + reverse + " " + reset + strings.Repeat(" ", max(w-1-widths.StringWidth(value), 0))
 	}
-	lines = append(lines, answer)
-	indent := strings.Repeat(" ", (width-w-2)/2)
 	title := "Confirm"
-	if d.done != nil {
+	switch {
+	case d.pick != nil:
+		title = "Connections"
+		lines = append(lines, d.list.view(len(d.items), w, height-8, true, func(i int) string { return d.items[i] })...)
+	case d.done != nil:
 		title = "New file"
+		fallthrough
+	default:
+		lines = append(lines, answer)
 	}
+	indent := strings.Repeat(" ", (width-w-2)/2)
 	box := frame(title, w+2, len(lines)+2, true, lines)
 	return strings.Repeat("\n", max((height-len(box))/2, 0)) + indent + strings.Join(box, "\n"+indent)
 }

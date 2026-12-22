@@ -12,7 +12,6 @@ import (
 // schemaPanel is the tree of one connection.
 type schemaPanel struct {
 	list
-	conn            string
 	req             int
 	loading, loaded bool
 	err             string
@@ -88,7 +87,7 @@ func (s *schemaPanel) rows() []node {
 			}
 			for _, i := range group {
 				t := &s.tables[i]
-				key := "t\x00" + schema + "\x00" + t.Name
+				key := tableKey(*t)
 				open := s.toggled[key]
 				rows = append(rows, node{depth + 1, t.Name, key, open, t})
 				if open {
@@ -142,51 +141,76 @@ func (s *schemaPanel) detailRows(depth int, key string) []node {
 	return rows
 }
 
-func (a *App) schemaConnected(name string, err error) tea.Cmd {
-	if a.schema.conn != name {
-		return nil
-	}
-	a.schema.loading = false
-	if err != nil {
-		a.schema.err = err.Error()
-		return nil
-	}
-	return a.loadTables()
-}
-
-// loadTables reads the table names. The connection must be open.
-func (a *App) loadTables() tea.Cmd {
-	s := &a.schema
-	d, ctx, name, req := a.conns[s.conn].db, a.ctx, s.conn, a.next()
+// loadTables reads the table names. The connection must be open. An old tree
+// stays on the screen until the new one is there.
+func (a *App) loadTables(conn string) tea.Cmd {
+	s := &a.conns[conn].schema
+	d, ctx, req := a.conns[conn].db, a.ctx, a.next()
 	s.req, s.loading, s.err = req, true, ""
 	return func() tea.Msg {
 		tables, err := d.Tables(ctx)
-		return tablesMsg{name, req, tables, err}
+		return tablesMsg{conn, req, tables, err}
 	}
 }
 
-func (a *App) tablesLoaded(m tablesMsg) {
-	s := &a.schema
-	if m.conn != s.conn || m.req != s.req {
-		return
+func (a *App) tablesLoaded(m tablesMsg) tea.Cmd {
+	c := a.conns[m.conn]
+	if c == nil || m.req != c.schema.req {
+		return nil
 	}
+	s := &c.schema
 	s.loading = false
 	if m.err != nil {
-		s.err = m.err.Error()
-		return
+		s.err, s.loaded = m.err.Error(), false
+		return nil
+	}
+	// The cursor stays at its distance from the node with a key above it.
+	before, at := s.rows(), 0
+	for i := range min(s.cursor+1, len(before)) {
+		if before[i].key != "" {
+			at = i
+		}
 	}
 	s.tables, s.loaded = m.tables, true
+	rows := s.rows()
+	if at < len(before) {
+		if i := indexKey(rows, before[at].key); i >= 0 {
+			s.cursor += i - at
+		}
+	}
+	// The columns of the open tables can be old. Closed tables load again when
+	// the user opens them.
+	old := s.details
+	s.details = map[string]*tableDetail{}
+	var cmds []tea.Cmd
+	for _, t := range s.tables {
+		key := tableKey(t)
+		if !s.toggled[key] {
+			continue
+		}
+		cmds = append(cmds, a.loadDetail(m.conn, key, t.Schema, t.Name))
+		if d := old[key]; d != nil && !d.loading && d.err == "" {
+			s.details[key].table, s.details[key].loading = d.table, false
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
-func (a *App) loadDetail(key, schema, name string) tea.Cmd {
-	s := &a.schema
+func tableKey(t db.Table) string { return "t\x00" + t.Schema + "\x00" + t.Name }
+
+func indexKey(rows []node, key string) int {
+	return slices.IndexFunc(rows, func(n node) bool { return n.key == key })
+}
+
+func (a *App) loadDetail(conn, key, schema, name string) tea.Cmd {
+	s := &a.conns[conn].schema
 	if d := s.details[key]; d != nil && (d.loading || d.err == "") {
 		return nil
 	}
 	if s.details == nil {
 		s.details = map[string]*tableDetail{}
 	}
-	d, ctx, conn, req := a.conns[s.conn].db, a.ctx, s.conn, a.next()
+	d, ctx, req := a.conns[conn].db, a.ctx, a.next()
 	s.details[key] = &tableDetail{req: req, loading: true}
 	return func() tea.Msg {
 		t, err := d.Table(ctx, schema, name)
@@ -195,21 +219,40 @@ func (a *App) loadDetail(key, schema, name string) tea.Cmd {
 }
 
 func (a *App) detailLoaded(m detailMsg) {
-	d := a.schema.details[m.key]
-	if m.conn != a.schema.conn || d == nil || d.req != m.req {
+	c := a.conns[m.conn]
+	if c == nil {
 		return
 	}
-	// The new rows replace one row. The cursor stays on its node.
-	s := &a.schema
+	s := &c.schema
+	d := s.details[m.key]
+	if d == nil || d.req != m.req {
+		return
+	}
 	before := s.rows()
-	at := slices.IndexFunc(before, func(n node) bool { return n.key == m.key })
 	d.loading, d.table = false, m.table
 	if m.err != nil {
 		d.err = m.err.Error()
 	}
-	if at >= 0 && s.cursor > at+1 {
-		s.cursor += len(s.rows()) - len(before)
+	after := s.rows()
+	at := indexKey(before, m.key)
+	if at < 0 || s.cursor <= at {
+		return
 	}
+	// The new rows replace the old rows. The cursor stays on its node.
+	end := at + 1
+	for end < len(before) && before[end].depth > before[at].depth {
+		end++
+	}
+	more := len(after) - len(before)
+	if s.cursor >= end {
+		s.cursor += more
+		return
+	}
+	text := before[s.cursor].text
+	if i := slices.IndexFunc(after[at+1:end+more], func(n node) bool { return n.text == text }); i >= 0 {
+		s.cursor = at + 1 + i
+	}
+	s.cursor = min(s.cursor, end+more-1)
 }
 
 // schemaKey handles the keys of the panel. enter connects, opens a group or
@@ -219,20 +262,15 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	if name == "" {
 		return nil
 	}
-	s := &a.schema
-	if s.conn != name {
-		*s = schemaPanel{conn: name}
-	}
+	s := &a.view().schema
 	if !s.loaded {
 		if k != "enter" || s.loading {
 			return nil
 		}
-		s.err = ""
 		d, cmd := a.conn(name)
 		if d != nil {
-			return a.loadTables()
+			return a.loadTables(name)
 		}
-		s.loading = true
 		return cmd
 	}
 	rows := s.rows()
@@ -258,7 +296,7 @@ func (a *App) schemaKey(k string) tea.Cmd {
 			toggle()
 		}
 		if n.table != nil {
-			return a.loadDetail(n.key, n.table.Schema, n.table.Name)
+			return a.loadDetail(name, n.key, n.table.Schema, n.table.Name)
 		}
 	case k == "left" && n.open:
 		toggle()
@@ -282,18 +320,19 @@ func (a *App) schemaTitle() string {
 }
 
 func (a *App) schemaView(w, h int) []string {
-	s := &a.schema
-	name := a.current()
+	name, err := a.connFor(a.tab())
+	c := a.view()
+	s := &c.schema
 	switch {
+	case err != nil:
+		return wrap(err.Error(), w, h)
 	case name == "":
 		return wrap("No connection", w, h)
-	case s.conn != name:
-		return wrap("Press enter to connect", w, h)
 	case s.err != "":
 		return wrap(s.err+"\nPress enter to try again", w, h)
-	case s.loading && a.conns[name] != nil && a.conns[name].db == nil:
+	case c.opening:
 		return wrap("Connecting…", w, h)
-	case s.loading:
+	case s.loading && !s.loaded:
 		return wrap("Loading…", w, h)
 	case !s.loaded:
 		return wrap("Press enter to connect", w, h)
