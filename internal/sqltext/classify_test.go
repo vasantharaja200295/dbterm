@@ -148,3 +148,27 @@ func TestTrimComments(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedsClientData(t *testing.T) {
+	for _, c := range []struct {
+		d    Dialect
+		sql  string
+		want bool
+	}{
+		{Postgres, "COPY t FROM STDIN", true},
+		{Postgres, `/* a */ copy "a".t (b, c) from /* b */ stdin WITH (FORMAT csv)`, true},
+		{Postgres, "COPY t FROM '/a/stdin'", false},
+		{Postgres, "COPY t TO STDOUT", false},
+		{Postgres, "COPY (SELECT * FROM stdin) TO '/a'", false},
+		{Postgres, "SELECT * FROM stdin", false},
+		{MySQL, "LOAD DATA LOCAL INFILE 'a' INTO TABLE t", true},
+		{MySQL, "load xml concurrent local infile 'a' INTO TABLE t", true},
+		{MySQL, "LOAD DATA INFILE 'LOCAL' INTO TABLE t", false},
+		{MySQL, "SELECT local FROM load_t", false},
+		{SQLite, "COPY t FROM STDIN", false},
+	} {
+		if got := NeedsClientData(c.d, c.sql); got != c.want {
+			t.Errorf("%q: got %v", c.sql, got)
+		}
+	}
+}

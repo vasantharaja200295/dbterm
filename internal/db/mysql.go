@@ -1,0 +1,209 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	"github.com/go-sql-driver/mysql"
+
+	"dbterm/internal/sqltext"
+)
+
+type mysqlDialect struct {
+	server driver.Connector // makes the connections for KILL QUERY; set by open
+}
+
+func (*mysqlDialect) sql() sqltext.Dialect                   { return sqltext.MySQL }
+func (*mysqlDialect) placeholder(int) string                 { return "?" }
+func (*mysqlDialect) quoteIdent(s string) string             { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
+func (*mysqlDialect) selectColumn(_ Column, r string) string { return r }
+func (*mysqlDialect) rowOrder(Table) string                  { return "" }
+func (*mysqlDialect) lost(conn *sql.Conn) bool               { return serverLost(conn) }
+
+func (*mysqlDialect) binary(columnType string) bool {
+	return strings.Contains(columnType, "BLOB") || strings.Contains(columnType, "BINARY") ||
+		columnType == "GEOMETRY" || columnType == "VECTOR"
+}
+
+func mysqlConfig(c Config, password string) (*mysql.Config, error) {
+	c, err := serverConfig(c, 3306)
+	if err != nil {
+		return nil, err
+	}
+	m := mysql.NewConfig()
+	m.User, m.Passwd, m.DBName = c.User, password, c.Database
+	m.Net, m.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	m.TLSConfig = map[string]string{"disable": "false", "prefer": "preferred", "require": "skip-verify"}[c.TLS]
+	m.ClientFoundRows = true
+	m.InterpolateParams = true    // all results are text, as the server sends them
+	m.MaxAllowedPacket = 0        // ask the server, because a larger statement costs the session
+	m.Logger = &mysql.NopLogger{} // the default writes on the screen
+	return m, m.Apply(mysql.Charset("utf8mb4", ""))
+}
+
+func (m *mysqlDialect) open(_ context.Context, c Config, password string) (*sql.DB, error) {
+	config, err := mysqlConfig(c, password)
+	if err != nil {
+		return nil, err
+	}
+	if m.server, err = mysql.NewConnector(config); err != nil {
+		return nil, err
+	}
+	return openServer(connector{m.server, func(ctx context.Context, dc driver.Conn) (driver.Conn, error) {
+		my := &mysqlConn{mysqlDriverConn: dc.(mysqlDriverConn)}
+		if c.ReadOnly {
+			if _, err := my.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY", nil); err != nil {
+				return nil, err
+			}
+		}
+		rows, err := my.QueryContext(ctx, "SELECT CONNECTION_ID()", nil)
+		if err != nil {
+			return nil, err
+		}
+		id := make([]driver.Value, 1)
+		if err := errors.Join(rows.Next(id), rows.Close()); err != nil {
+			return nil, err
+		}
+		my.id = fmt.Sprint(id[0])
+		return my, nil
+	}}), nil
+}
+
+// mysqlDriverConn has the methods of the driver connection.
+type mysqlDriverConn interface {
+	driver.Conn
+	driver.Pinger
+	driver.ExecerContext
+	driver.QueryerContext
+	driver.ConnPrepareContext
+	driver.ConnBeginTx
+	driver.NamedValueChecker
+	driver.SessionResetter
+	driver.Validator
+}
+
+type mysqlConn struct {
+	mysqlDriverConn
+	id string
+}
+
+// ResetSession finds a dead connection before a schema read uses it. The check
+// of the driver does nothing on Windows.
+func (c *mysqlConn) ResetSession(ctx context.Context) error {
+	if err := c.mysqlDriverConn.ResetSession(ctx); err != nil {
+		return err
+	}
+	if c.Ping(ctx) != nil {
+		return driver.ErrBadConn
+	}
+	return nil
+}
+
+// cancel sends KILL QUERY on a new connection, because the pool can be busy.
+func (m *mysqlDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+	var id string
+	conn.Raw(func(dc any) error {
+		id = dc.(*mysqlConn).id
+		return nil
+	})
+	return serverCancel(ctx, conn, func(ctx context.Context) error {
+		dc, err := m.server.Connect(ctx)
+		if err != nil {
+			return err
+		}
+		defer dc.Close()
+		_, err = dc.(driver.ExecerContext).ExecContext(ctx, "KILL QUERY "+id, nil)
+		return err
+	})
+}
+
+// txUnsure is false for the statements that cannot change the state. The server
+// has the true state, also after a commit inside a stored procedure.
+//
+// ponytail: txOpen clears the warnings of the last statement, so SHOW WARNINGS
+// is empty after a CALL. Read the status flag of the server if the driver
+// shows it one day.
+func (*mysqlDialect) txUnsure(keyword string, open bool) bool {
+	switch keyword {
+	case "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH", "(", "TABLE", "VALUES",
+		"SHOW", "EXPLAIN", "DESCRIBE", "DESC":
+		return false
+	case "SET", "CALL", "EXECUTE", "XA", "COMMIT", "ROLLBACK":
+		return true
+	}
+	// Many other statements commit an open transaction, also if they fail.
+	// A "/*!" comment can contain each statement.
+	return open || strings.HasPrefix(keyword, "/*")
+}
+
+// txOpen tests if a savepoint stays. Without a transaction, and with
+// autocommit, the server forgets it immediately. The test changes nothing in
+// the transaction. A BEGIN here would commit it.
+func (*mysqlDialect) txOpen(conn *sql.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), connectLimit)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, "SAVEPOINT dbterm_probe"); err != nil {
+		return true // for example, after XA END
+	}
+	_, err := conn.ExecContext(ctx, "RELEASE SAVEPOINT dbterm_probe")
+	return !errors.Is(err, &mysql.MySQLError{Number: 1305}) // it does not exist
+}
+
+func (*mysqlDialect) withAffected(ctx context.Context, conn *sql.Conn) (n int64, err error) {
+	err = conn.QueryRowContext(ctx, "SELECT ROW_COUNT()").Scan(&n)
+	return n, err
+}
+
+// tables and table read the configured database. The connections of the pool
+// never change it.
+func (*mysqlDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error) {
+	var out []Table
+	err := scanRows(ctx, pool, `SELECT table_name, table_type <> 'BASE TABLE' FROM information_schema.tables
+		WHERE table_schema = DATABASE() ORDER BY table_name`,
+		func(rows *sql.Rows) error {
+			var t Table
+			err := rows.Scan(&t.Name, &t.View)
+			out = append(out, t)
+			return err
+		})
+	return out, err
+}
+
+func (*mysqlDialect) table(ctx context.Context, pool *sql.DB, _, name string) (Table, error) {
+	t := Table{Name: name}
+	err := pool.QueryRowContext(ctx, `SELECT table_type <> 'BASE TABLE' FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND table_name = ?`, name).Scan(&t.View)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, fmt.Errorf("table %q does not exist", name)
+	}
+	if err != nil {
+		return t, err
+	}
+	err = scanRows(ctx, pool, `SELECT c.column_name, c.column_type, COALESCE(c.column_default, ''), c.is_nullable = 'YES', COALESCE(k.seq_in_index, 0)
+		FROM information_schema.columns c
+		LEFT JOIN information_schema.statistics k ON k.table_schema = c.table_schema AND k.table_name = c.table_name
+			AND k.column_name = c.column_name AND k.index_name = 'PRIMARY'
+		WHERE c.table_schema = DATABASE() AND c.table_name = ? ORDER BY c.ordinal_position`, scanColumn(&t), name)
+	if err != nil {
+		return t, err
+	}
+	err = scanRows(ctx, pool, `SELECT index_name, non_unique = 0, COALESCE(column_name, '<expression>')
+		FROM information_schema.statistics
+		WHERE table_schema = DATABASE() AND table_name = ? ORDER BY index_name, seq_in_index`, scanIndex(&t), name)
+	if err != nil {
+		return t, err
+	}
+	err = scanRows(ctx, pool, `SELECT constraint_name, column_name,
+			IF(referenced_table_schema = DATABASE(), referenced_table_name, CONCAT(referenced_table_schema, '.', referenced_table_name)),
+			referenced_column_name
+		FROM information_schema.key_column_usage
+		WHERE table_schema = DATABASE() AND table_name = ? AND referenced_table_name IS NOT NULL
+		ORDER BY constraint_name, ordinal_position`, scanForeignKey(&t), name)
+	return t, err
+}

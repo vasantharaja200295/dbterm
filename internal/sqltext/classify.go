@@ -82,6 +82,21 @@ func ReturnsRows(d Dialect, stmt string) bool {
 	})
 }
 
+// NeedsClientData tells if the server waits for data from the client during the
+// statement.
+func NeedsClientData(d Dialect, stmt string) bool {
+	t := tokens(d, stmt)
+	for i := 1; i < len(t); i++ {
+		switch {
+		case t[i].depth > 0:
+		case d == Postgres && word(t, 0) == "COPY" && word(t, i) == "STDIN" && word(t, i-1) == "FROM",
+			d == MySQL && word(t, 0) == "LOAD" && word(t, i) == "INFILE" && word(t, i-1) == "LOCAL":
+			return true
+		}
+	}
+	return false
+}
+
 // Tx returns the effect of the statement on the transaction state.
 func Tx(d Dialect, stmt string) TxEffect {
 	t := tokens(d, stmt)

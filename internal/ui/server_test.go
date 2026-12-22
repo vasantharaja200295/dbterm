@@ -1,0 +1,112 @@
+package ui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"dbterm/internal/db"
+	"dbterm/internal/sqltext"
+)
+
+// This test uses the PostgreSQL server of compose.yaml.
+func TestPostgresApp(t *testing.T) {
+	if os.Getenv("DBTERM_TEST_DOCKER") != "1" {
+		t.Skip("DBTERM_TEST_DOCKER is not 1")
+	}
+	ctx := context.Background()
+	open := func(database string) *db.DB {
+		t.Helper()
+		d, err := db.Open(ctx, db.Config{Driver: "postgres", Host: "127.0.0.1", Port: 55432, User: "dbterm", Database: database}, "te st:/?#@%&=;")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	admin := open("dbterm")
+	defer admin.Close()
+	exec := func(sql string) {
+		t.Helper()
+		if r := admin.Run(ctx, sqltext.Statement{Text: sql}, 0); r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	}
+	exec("DROP DATABASE IF EXISTS ui_test WITH (FORCE)")
+	exec("CREATE DATABASE ui_test")
+
+	root := t.TempDir()
+	write(t, filepath.Join(root, ".dbterm", "workspace.toml"), `default = "shop"
+[[connection]]
+name = "shop"
+driver = "postgres"
+host = "127.0.0.1"
+port = 55432
+user = "dbterm"
+database = "ui_test"
+`)
+	write(t, filepath.Join(root, "q.sql"), "")
+	a := start(t, load(t, root), filepath.Join(root, "q.sql"), "")
+	// The app has no password yet, so the test opens the connection.
+	a.conn("shop")
+	_, cmd := a.Update(connMsg{name: "shop", req: a.conns["shop"].req, db: open("ui_test")})
+	settle(a, cmd)
+	shows(t, a, "shop (postgres)", "No tables")
+
+	run := func(sql string) {
+		a.tab().SetText(sql)
+		send(a, "alt+3", "f5")
+	}
+	run("SELECT 40 + 2 AS answer, '2026-01-05'::date AS day")
+	shows(t, a, "answer", "42", "2026-01-05", "1/1  1 row")
+
+	run("BEGIN")
+	shows(t, a, "TX open")
+	a.tab().SetText("SELECT pg_sleep(60)")
+	_, cmd = a.Update(keyMsg("f5"))
+	c := background(cmd)
+	time.Sleep(200 * time.Millisecond)
+	shows(t, a, "running")
+	start := time.Now()
+	send(a, "alt+x")
+	finish(t, a, c)
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("the cancel took %v", time.Since(start))
+	}
+	shows(t, a, "Cancelled", "TX open") // the failed transaction needs a ROLLBACK
+	run("ROLLBACK")
+	hides(t, a, "TX open")
+
+	run("CREATE TABLE made_here (id int PRIMARY KEY, name text)")
+	shows(t, a, "public", "made_here", "Done")
+	run("INSERT INTO made_here VALUES (1, 'Asha')")
+	shows(t, a, "1 row changed")
+	run("CREATE TABLE nothing (); INSERT INTO nothing DEFAULT VALUES")
+	send(a, "alt+2", "home", "down", "down", "enter")
+	shows(t, a, "Asha")
+	send(a, "down", "enter")
+	if s := a.view(); s.table.name != "nothing" || s.table.err != "" || len(s.grid.res.Rows) != 1 {
+		t.Errorf("table without columns: %+v\n%s", s.table, screen(a))
+	}
+	shows(t, a, "The table has no columns")
+
+	kill := func() {
+		exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'ui_test'")
+		time.Sleep(100 * time.Millisecond)
+	}
+	run("BEGIN; INSERT INTO made_here VALUES (2, 'Ravi')")
+	shows(t, a, "TX open")
+	kill()
+	run("INSERT INTO made_here VALUES (3, 'Mei'); SELECT 1")
+	shows(t, a, "Open transaction is lost.", "1/1")
+	hides(t, a, "TX open")
+	run("SELECT string_agg(name, '+') || '.' FROM made_here")
+	shows(t, a, "Asha.")
+	kill()
+	run("SELECT 1")
+	if got := strings.Join(a.shown().resultsView(90, 10), "\n"); !strings.Contains(got, "Session restarted. Run the SQL again.") {
+		t.Error(got)
+	}
+}

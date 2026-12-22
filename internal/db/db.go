@@ -35,7 +35,7 @@ var (
 type DB struct {
 	dl   dialect
 	pool *sql.DB
-	conn *sql.Conn
+	conn *sql.Conn // nil after a lost session, until the next run
 	busy atomic.Bool
 	tx   atomic.Bool
 	life context.Context // ends at Close
@@ -51,6 +51,10 @@ func Open(ctx context.Context, c Config, password string) (*DB, error) {
 	switch c.Driver {
 	case "sqlite":
 		dl = sqliteDialect{}
+	case "postgres":
+		dl = postgresDialect{}
+	case "mysql":
+		dl = &mysqlDialect{}
 	default:
 		return nil, fmt.Errorf("unknown driver %q", c.Driver)
 	}
@@ -75,9 +79,11 @@ func (d *DB) Close() error {
 	// The lock waits until the active run stops.
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	err := d.conn.Close()
-	if errors.Is(err, sql.ErrConnDone) {
-		err = nil
+	var err error
+	if d.conn != nil {
+		if err = d.conn.Close(); errors.Is(err, sql.ErrConnDone) {
+			err = nil
+		}
 	}
 	return errors.Join(err, d.pool.Close())
 }

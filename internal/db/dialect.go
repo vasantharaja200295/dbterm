@@ -21,6 +21,11 @@ type dialect interface {
 	cancel(ctx context.Context, conn *sql.Conn) (query context.Context, stop context.CancelFunc, done func())
 	// txOpen reads the true transaction state of the session.
 	txOpen(conn *sql.Conn) bool
+	// txUnsure tells if only txOpen knows the state after a statement with
+	// this first keyword. open is the state before it.
+	txUnsure(keyword string, open bool) bool
+	// lost tells if the server closed the session, or does not answer.
+	lost(conn *sql.Conn) bool
 	// withAffected returns the row count of a WITH statement that writes.
 	withAffected(ctx context.Context, conn *sql.Conn) (int64, error)
 	// binary tells if a []byte value of this column type is binary data.
@@ -31,4 +36,65 @@ type dialect interface {
 	// rowOrder returns the hidden column that orders a table without a
 	// primary key, or "".
 	rowOrder(t Table) string
+}
+
+// scanRows calls scan for each row of the query.
+func scanRows(ctx context.Context, pool *sql.DB, query string, scan func(*sql.Rows) error, args ...any) error {
+	rows, err := pool.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// scanColumn adds a row of name, type, default, nullable and key position.
+func scanColumn(t *Table) func(*sql.Rows) error {
+	return func(rows *sql.Rows) error {
+		var c Column
+		err := rows.Scan(&c.Name, &c.Type, &c.Default, &c.Nullable, &c.PK)
+		t.Columns = append(t.Columns, c)
+		return err
+	}
+}
+
+// scanIndex adds a row of index name, unique and column. The rows of one index
+// come together.
+func scanIndex(t *Table) func(*sql.Rows) error {
+	return func(rows *sql.Rows) error {
+		var index, column string
+		var unique bool
+		if err := rows.Scan(&index, &unique, &column); err != nil {
+			return err
+		}
+		if n := len(t.Indexes); n == 0 || t.Indexes[n-1].Name != index {
+			t.Indexes = append(t.Indexes, Index{Name: index, Unique: unique})
+		}
+		last := &t.Indexes[len(t.Indexes)-1]
+		last.Columns = append(last.Columns, column)
+		return nil
+	}
+}
+
+// scanForeignKey adds a row of key name, column, other table and other column.
+// The rows of one key come together.
+func scanForeignKey(t *Table) func(*sql.Rows) error {
+	return func(rows *sql.Rows) error {
+		var key, from, table, to string
+		if err := rows.Scan(&key, &from, &table, &to); err != nil {
+			return err
+		}
+		if n := len(t.ForeignKeys); n == 0 || t.ForeignKeys[n-1].Name != key {
+			t.ForeignKeys = append(t.ForeignKeys, ForeignKey{Name: key, RefTable: table})
+		}
+		last := &t.ForeignKeys[len(t.ForeignKeys)-1]
+		last.Columns = append(last.Columns, from)
+		last.RefColumns = append(last.RefColumns, to)
+		return nil
+	}
 }

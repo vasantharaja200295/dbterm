@@ -1,0 +1,31 @@
+# The databases for the tests. The data is in memory.
+# Start: docker compose up -d --wait
+# Test:  DBTERM_TEST_DOCKER=1 go test ./...
+# Stop:  docker compose down
+name: dbterm-test
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: dbterm
+      POSTGRES_PASSWORD: &password "te st:/?#@%&=;"
+      POSTGRES_DB: dbterm
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck: # TCP, because the setup server has only a socket
+      test: pg_isready -h 127.0.0.1 -U dbterm -d dbterm
+      interval: 1s
+      retries: 60
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: *password
+      MYSQL_USER: dbterm
+      MYSQL_PASSWORD: *password
+      MYSQL_DATABASE: dbterm
+    ports: ["127.0.0.1:53306:3306"]
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: mysqladmin ping -h 127.0.0.1 --protocol=tcp
+      interval: 1s
+      retries: 120

@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +41,7 @@ func (d *DB) Run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
 		return Result{SQL: s.Text, Line: s.Line, Err: ErrBusy}
 	}
 	defer d.busy.Store(false)
-	return d.run(ctx, s, maxRows)
+	return d.run(ctx, s, maxRows, true)
 }
 
 // RunAll runs the statements in order and stops at the first error. each gets
@@ -50,7 +52,7 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 	}
 	defer d.busy.Store(false)
 	for i, s := range ss {
-		r := d.run(ctx, s, maxRows)
+		r := d.run(ctx, s, maxRows, i == 0)
 		each(i, r)
 		if r.Err != nil {
 			return r.Err
@@ -60,38 +62,68 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 }
 
 // run runs a statement in the session and records the transaction state.
-func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
+// check tests the session first.
+func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, check bool) Result {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	failed := func(err error) Result { return Result{SQL: s.Text, Line: s.Line, Err: err} }
 	if d.life.Err() != nil { // Close was called
-		return Result{SQL: s.Text, Line: s.Line, Err: sql.ErrConnDone}
+		return failed(sql.ErrConnDone)
 	}
 	ctx, done := d.join(ctx)
 	defer done()
+	dia := d.dl.sql()
+	if sqltext.NeedsClientData(dia, s.Text) {
+		return failed(errors.New("The app cannot send the data that this statement reads"))
+	}
+	// The check comes before the statement, so that the user knows if the
+	// statement ran. It changes ROW_COUNT() in MySQL.
+	if check && d.conn != nil && !strings.Contains(strings.ToUpper(s.Text), "ROW_COUNT") && d.dl.lost(d.conn) {
+		return failed(d.drop())
+	}
+	if d.conn == nil {
+		conn, err := d.pool.Conn(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			return failed(err)
+		}
+		d.conn = conn
+	}
+
 	open := d.tx.Load()
 	r := d.exec(ctx, d.conn, s, maxRows, !open)
+	if r.Err != nil && d.life.Err() == nil && d.dl.lost(d.conn) {
+		lost := d.drop()
+		if ctx.Err() == nil { // else it is a cancel for the user
+			r.Err = lostError(fmt.Sprintf("%s The statement may have changed data. Check it first. (%v)", lost, r.Err))
+		}
+		return r
+	}
 
-	dia := d.dl.sql()
-	kw := sqltext.FirstKeyword(dia, s.Text)
+	kw, effect := sqltext.FirstKeyword(dia, s.Text), sqltext.Tx(dia, s.Text)
 	switch {
-	case r.Err != nil:
-		// The database can roll back a transaction by itself.
-		// A cancelled BEGIN or SAVEPOINT can have started one.
-		if open || kw == "SAVEPOINT" || sqltext.Tx(dia, s.Text) == sqltext.TxBegin {
-			d.tx.Store(d.dl.txOpen(d.conn))
-		}
-	case kw == "SAVEPOINT" || kw == "RELEASE":
-		// These can start and end a transaction. The keyword does not tell.
+	// After an error, the database can roll back a transaction by itself.
+	// A cancelled BEGIN can have started one.
+	case d.dl.txUnsure(kw, open), r.Err != nil && (open || effect == sqltext.TxBegin):
 		d.tx.Store(d.dl.txOpen(d.conn))
-	default:
-		switch sqltext.Tx(dia, s.Text) {
-		case sqltext.TxBegin:
-			d.tx.Store(true)
-		case sqltext.TxEnd:
-			d.tx.Store(false)
-		}
+	case effect == sqltext.TxBegin:
+		d.tx.Store(true)
+	case effect == sqltext.TxEnd:
+		d.tx.Store(false)
 	}
 	return r
+}
+
+// drop closes a lost session. The next run opens a new one.
+func (d *DB) drop() lostError {
+	discard(d.conn)
+	d.conn = nil
+	if d.tx.Swap(false) {
+		return "Session restarted. Open transaction is lost."
+	}
+	return "Session restarted. Run the SQL again."
 }
 
 // exec runs a statement on conn. mayCancel permits the cancel of a SELECT
@@ -102,8 +134,9 @@ func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxR
 	query, stop, done := d.dl.cancel(ctx, conn)
 	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, args)
 	done()
-	// The driver can report a cancel as its own error.
-	if r.Err != nil && ctx.Err() != nil {
+	// The driver can report a cancel as its own error. A cancel can also end
+	// the rows without an error, for example with SLEEP in MySQL.
+	if ctx.Err() != nil && (r.Err != nil || r.HasRows) {
 		r.Err = ctx.Err()
 	}
 	r.Elapsed = time.Since(start)
@@ -186,6 +219,9 @@ func cell(v any, columnType string, binary bool) Cell {
 	case nil:
 		return Cell{Null: true}
 	case []byte:
+		if !binary && columnType == "BIT" {
+			return Cell{Text: new(big.Int).SetBytes(v).String()}
+		}
 		if !binary && utf8.Valid(v) {
 			return Cell{Text: string(v)}
 		}

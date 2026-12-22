@@ -24,6 +24,9 @@ type driverSQL struct {
 	blob      string             // the literal of the bytes 00 FF
 	readOnly  string             // a part of the error of a write on a read-only connection
 	numbers   func(n int) string // a SELECT of the integers 1 to n
+	returning bool               // the database has RETURNING
+	// inTx asks the database if the session has an open transaction.
+	inTx func(d *DB) bool
 }
 
 const sqliteSeries = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 1000000000) "
@@ -39,8 +42,41 @@ var testSQL = map[string]driverSQL{
 			return "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < " +
 				strconv.Itoa(n) + ") SELECT x FROM c"
 		},
+		returning: true,
+		inTx:      func(d *DB) bool { return d.dl.txOpen(d.conn) },
+	},
+	"postgres": {
+		slow:      "SELECT pg_sleep(60)",
+		slowWrite: "INSERT INTO slow_t (x) SELECT generate_series(1, 1000000000)",
+		blobType:  "BYTEA",
+		blob:      `'\x00ff'`,
+		readOnly:  "read-only transaction",
+		numbers:   func(n int) string { return "SELECT generate_series(1, " + strconv.Itoa(n) + ") AS x" },
+		returning: true,
+		inTx: func(d *DB) bool {
+			_, err := d.conn.ExecContext(context.Background(), "SAVEPOINT oracle")
+			return err == nil || !strings.Contains(err.Error(), "25P01") // no active transaction
+		},
+	},
+	"mysql": {
+		slow:      "SELECT SLEEP(60)", // KILL QUERY ends it without an error
+		slowWrite: "INSERT INTO slow_t (x) SELECT 1 FROM " + mysqlManyRows,
+		blobType:  "BLOB",
+		blob:      "X'00FF'",
+		readOnly:  "READ ONLY transaction",
+		numbers: func(n int) string {
+			return "SELECT x FROM JSON_TABLE(CONCAT('[0', REPEAT(',0', " + strconv.Itoa(n-1) +
+				"), ']'), '$[*]' COLUMNS (x FOR ORDINALITY)) j"
+		},
+		inTx: func(d *DB) bool {
+			// The server refuses this statement in a transaction.
+			_, err := d.conn.ExecContext(context.Background(), "SET TRANSACTION READ WRITE")
+			return err != nil
+		},
 	},
 }
+
+const mysqlManyRows = "information_schema.columns a, information_schema.columns b, information_schema.columns c"
 
 func stmt(sql string) sqltext.Statement { return sqltext.Statement{Text: sql, Line: 1} }
 
@@ -118,9 +154,13 @@ func testDriver(t *testing.T, c Config, password string) {
 			t.Fatalf("no limit: %d rows, %v", len(r.Rows), r.Err)
 		}
 		// A write with more rows than the limit must not stop.
-		r = mustRun(t, d, "UPDATE many SET x = x + 1 RETURNING x")
-		if len(r.Rows) != 1000 || !r.More {
-			t.Fatalf("returning: %d rows, more %v", len(r.Rows), r.More)
+		if q.returning {
+			r = mustRun(t, d, "UPDATE many SET x = x + 1 RETURNING x")
+			if len(r.Rows) != 1000 || !r.More {
+				t.Fatalf("returning: %d rows, more %v", len(r.Rows), r.More)
+			}
+		} else if r = mustRun(t, d, "UPDATE many SET x = x + 1"); r.Affected != 1500 {
+			t.Fatalf("update: %+v", r)
 		}
 		if got := mustRun(t, d, "SELECT max(x) FROM many").Rows[0][0].Text; got != "1501" {
 			t.Fatalf("max %s", got)
@@ -169,16 +209,27 @@ func testDriver(t *testing.T, c Config, password string) {
 		if d.TxOpen() || count(t, d, "txn") != "0" {
 			t.Fatal("open, or a row after ROLLBACK")
 		}
-		mustRun(t, d, "SAVEPOINT a")
+		// Only SQLite starts a transaction with SAVEPOINT.
+		r := d.Run(ctx, stmt("SAVEPOINT a"), 0)
+		if want := c.Driver == "sqlite"; d.TxOpen() != want || want && r.Err != nil {
+			t.Fatalf("after SAVEPOINT: open %v, %v", d.TxOpen(), r.Err)
+		}
 		if !d.TxOpen() {
-			t.Fatal("not open after SAVEPOINT")
+			mustRun(t, d, "BEGIN")
+			mustRun(t, d, "SAVEPOINT a")
+			mustRun(t, d, "RELEASE SAVEPOINT a")
+			mustRun(t, d, "SAVEPOINT b")
+			mustRun(t, d, "ROLLBACK TO SAVEPOINT b")
+			if !d.TxOpen() {
+				t.Fatal("not open after SAVEPOINT in a transaction")
+			}
 		}
 		mustRun(t, d, "ROLLBACK")
-		// An error keeps the transaction of SQLite and MySQL open.
+		// An error keeps the transaction open.
 		mustRun(t, d, "BEGIN")
 		d.Run(ctx, stmt("bad"), 0)
-		if got, want := d.TxOpen(), inTx(d); got != want {
-			t.Fatalf("after an error: TxOpen %v, real %v", got, want)
+		if !d.TxOpen() || !q.inTx(d) {
+			t.Fatalf("after an error: TxOpen %v, real %v", d.TxOpen(), q.inTx(d))
 		}
 		mustRun(t, d, "ROLLBACK")
 	})
@@ -192,7 +243,7 @@ func testDriver(t *testing.T, c Config, password string) {
 			t.Fatalf("err %v", r.Err)
 		}
 		open := d.TxOpen()
-		if want := inTx(d); open != want {
+		if want := q.inTx(d); open != want {
 			t.Fatalf("TxOpen %v, real %v", open, want)
 		}
 		if open {
@@ -259,7 +310,7 @@ func testDriver(t *testing.T, c Config, password string) {
 		mustRun(t, d, "CREATE TABLE "+id(parent)+" ("+id("Key A")+" INTEGER, "+id(`b"q`)+
 			" VARCHAR(20), PRIMARY KEY ("+id(`b"q`)+", "+id("Key A")+"))")
 		mustRun(t, d, "CREATE TABLE "+id(child)+" (id INTEGER PRIMARY KEY, a INTEGER, b VARCHAR(20), "+
-			"Note VARCHAR(20) NOT NULL DEFAULT 'none', FOREIGN KEY (b, a) REFERENCES "+id(parent)+
+			id("Note")+" VARCHAR(20) NOT NULL DEFAULT 'none', FOREIGN KEY (b, a) REFERENCES "+id(parent)+
 			" ("+id(`b"q`)+", "+id("Key A")+"))")
 		mustRun(t, d, "CREATE UNIQUE INDEX "+id("Child Index")+" ON "+id(child)+" (a, b)")
 		mustRun(t, d, "CREATE VIEW "+id(view)+" AS SELECT id FROM "+id(child))
@@ -368,9 +419,6 @@ func testDriver(t *testing.T, c Config, password string) {
 		}
 	})
 }
-
-// inTx asks the session if it has an open transaction.
-func inTx(d *DB) bool { return d.dl.txOpen(d.conn) }
 
 func sqliteFile(t *testing.T, name string) Config {
 	t.Helper()

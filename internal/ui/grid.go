@@ -285,7 +285,7 @@ func (a *App) pageLoaded(m pageMsg) {
 	}
 	v.t = m.table
 	v.done = len(m.result.Rows) < pageSize
-	if len(s.grid.res.Columns) == 0 {
+	if len(s.grid.res.Rows) == 0 {
 		s.grid.SetResult(m.result)
 	} else {
 		s.grid.add(m.result.Rows)
@@ -368,6 +368,9 @@ func (c shownConn) resultsView(w, h int) []string {
 	if len(s.grid.res.Columns) == 0 {
 		if message != nil {
 			return message
+		}
+		if !v.loading { // PostgreSQL permits this
+			return wrap("The table has no columns", w, h)
 		}
 		return wrap("Loading…", w, h)
 	}

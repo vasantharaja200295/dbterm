@@ -23,6 +23,14 @@ type sqliteDialect struct{}
 func (sqliteDialect) sql() sqltext.Dialect   { return sqltext.SQLite }
 func (sqliteDialect) placeholder(int) string { return "?" }
 func (sqliteDialect) binary(string) bool     { return true } // SQLite types each value
+func (sqliteDialect) lost(*sql.Conn) bool    { return false }
+
+// SAVEPOINT and RELEASE can start and end a transaction. The keyword does not
+// tell.
+func (sqliteDialect) txUnsure(keyword string, _ bool) bool {
+	return keyword == "SAVEPOINT" || keyword == "RELEASE"
+}
+
 func (sqliteDialect) quoteIdent(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
@@ -134,21 +142,6 @@ func (sqliteDialect) rowOrder(t Table) string {
 	return ""
 }
 
-// scanRows calls scan for each row of the query.
-func scanRows(ctx context.Context, pool *sql.DB, query string, scan func(*sql.Rows) error, args ...any) error {
-	rows, err := pool.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
 func (sqliteDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error) {
 	var out []Table
 	err := scanRows(ctx, pool, `SELECT name, type = 'view' FROM pragma_table_list
@@ -166,16 +159,8 @@ func (sqliteDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error) 
 // is not used.
 func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (Table, error) {
 	t := Table{Name: name}
-	err := scanRows(ctx, pool, `SELECT name, type, "notnull", COALESCE(dflt_value, ''), pk
-		FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid`,
-		func(rows *sql.Rows) error {
-			var c Column
-			var notNull bool
-			err := rows.Scan(&c.Name, &c.Type, &notNull, &c.Default, &c.PK)
-			c.Nullable = !notNull
-			t.Columns = append(t.Columns, c)
-			return err
-		}, name)
+	err := scanRows(ctx, pool, `SELECT name, type, COALESCE(dflt_value, ''), NOT "notnull", pk
+		FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid`, scanColumn(&t), name)
 	if err != nil {
 		return t, err
 	}
@@ -189,20 +174,7 @@ func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 	}
 	err = scanRows(ctx, pool, `SELECT l.name, l."unique", COALESCE(i.name, '<expression>')
 		FROM pragma_index_list(?, 'main') l, pragma_index_info(l.name, 'main') i
-		ORDER BY l.name, i.seqno`,
-		func(rows *sql.Rows) error {
-			var index, column string
-			var unique bool
-			if err := rows.Scan(&index, &unique, &column); err != nil {
-				return err
-			}
-			if n := len(t.Indexes); n == 0 || t.Indexes[n-1].Name != index {
-				t.Indexes = append(t.Indexes, Index{Name: index, Unique: unique})
-			}
-			last := &t.Indexes[len(t.Indexes)-1]
-			last.Columns = append(last.Columns, column)
-			return nil
-		}, name)
+		ORDER BY l.name, i.seqno`, scanIndex(&t), name)
 	if err != nil {
 		return t, err
 	}

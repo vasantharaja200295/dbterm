@@ -1,0 +1,149 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+)
+
+const (
+	// cancelLimit is the time that a server has to stop a statement.
+	cancelLimit = 5 * time.Second
+	// cancelRepeat is the time between two cancel requests.
+	cancelRepeat = 200 * time.Millisecond
+	// maxConns has space for the session and for a few schema reads.
+	maxConns = 4
+)
+
+// connectLimit is the time that a server has to accept a connection, or to
+// answer a ping. The tests change it.
+var connectLimit = 10 * time.Second
+
+// lostError is an ErrSessionLost with the text for the user.
+type lostError string
+
+func (e lostError) Error() string        { return string(e) }
+func (e lostError) Is(target error) bool { return target == ErrSessionLost }
+
+// serverConfig checks the settings of a server and fills in the defaults.
+func serverConfig(c Config, port int) (Config, error) {
+	if c.Database == "" {
+		return c, errors.New("Set a database name for this connection")
+	}
+	if c.User == "" {
+		return c, errors.New("Set a user name for this connection")
+	}
+	if c.Host == "" {
+		c.Host = "localhost"
+	}
+	if c.Port == 0 {
+		c.Port = port
+	}
+	if c.Port < 1 || c.Port > math.MaxUint16 {
+		return c, fmt.Errorf("The port %d is not valid", c.Port)
+	}
+	switch c.TLS {
+	case "":
+		c.TLS = "prefer"
+	case "disable", "prefer", "require":
+	default:
+		return c, fmt.Errorf("Unknown tls value %q. Use disable, prefer or require", c.TLS)
+	}
+	return c, nil
+}
+
+// connector limits the time of a connect. setup prepares each new connection.
+type connector struct {
+	driver.Connector
+	setup func(ctx context.Context, dc driver.Conn) (driver.Conn, error)
+}
+
+func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
+	limited, cancel := context.WithTimeout(ctx, connectLimit)
+	defer cancel()
+	dc, err := c.Connector.Connect(limited)
+	if err == nil {
+		var ready driver.Conn
+		if ready, err = c.setup(limited, dc); err == nil {
+			return ready, nil
+		}
+		dc.Close()
+	}
+	if ctx.Err() == nil && limited.Err() != nil {
+		return nil, fmt.Errorf("The server did not answer in %v: %w", connectLimit, context.DeadlineExceeded)
+	}
+	return nil, err
+}
+
+func openServer(c connector) *sql.DB {
+	pool := sql.OpenDB(c)
+	pool.SetMaxOpenConns(maxConns)
+	return pool
+}
+
+// serverLost tells if the session does not answer. A cancel of the user does
+// not stop the ping, because that costs a MySQL session.
+func serverLost(conn *sql.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), connectLimit)
+	defer cancel()
+	return conn.PingContext(ctx) != nil
+}
+
+// discard closes the connection. It does not go back to the pool.
+func discard(conn *sql.Conn) {
+	conn.Raw(func(any) error { return driver.ErrBadConn })
+	conn.Close()
+}
+
+// serverCancel is dialect.cancel for a server. send asks the server to stop
+// the statement, and returns after the server did so. The session stays open.
+// If send fails, or the statement does not stop, the session closes.
+func serverCancel(ctx context.Context, conn *sql.Conn, send func(context.Context) error) (context.Context, context.CancelFunc, func()) {
+	if ctx.Err() != nil { // the driver sends nothing
+		return ctx, func() {}, func() {}
+	}
+	// The end of the context of a query closes the session in both drivers.
+	query, kill := context.WithCancel(context.WithoutCancel(ctx))
+	wanted, stop := context.WithCancel(ctx)
+	ended, sent := make(chan struct{}), make(chan struct{})
+	failed := false
+	unregister := context.AfterFunc(wanted, func() {
+		defer close(sent)
+		limit, cancel := context.WithTimeout(context.Background(), cancelLimit)
+		defer cancel()
+		for {
+			select {
+			case <-ended:
+				return
+			default:
+			}
+			if send(limit) != nil || limit.Err() != nil {
+				failed = true
+				kill()
+				return
+			}
+			// The server ignores a request that comes before the statement,
+			// so send it again.
+			select {
+			case <-ended:
+				return
+			case <-time.After(cancelRepeat):
+			}
+		}
+	})
+	return query, stop, func() {
+		close(ended)
+		// A late request must not reach the next statement.
+		if !unregister() {
+			if <-sent; failed {
+				discard(conn)
+			}
+		}
+		stop()
+		kill()
+	}
+}
