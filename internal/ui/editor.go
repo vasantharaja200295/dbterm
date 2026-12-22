@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -25,6 +26,7 @@ const (
 	maxUndo      = 200
 	maxUndoBytes = 32 << 20
 	limitText    = "No change: the limit is 10,000 lines"
+	badCharText  = "No change: the text has a character that the editor cannot keep"
 )
 
 func toView(s string) string { return strings.ReplaceAll(s, "\t", tabMark) }
@@ -66,6 +68,12 @@ func newTab(f *workspace.File) *tab {
 	ta.KeyMap.Paste.SetEnabled(false)                      // the app pastes, so it can check the text
 	ta.KeyMap.TransposeCharacterBackward.SetEnabled(false) // ctrl+t is an app key
 	ta.KeyMap.CopySelection.SetEnabled(false)              // it would copy ⇥ for each tab
+	// These edit text, and a user of a normal editor does not expect that.
+	for _, b := range []*key.Binding{&ta.KeyMap.UppercaseWordForward, &ta.KeyMap.LowercaseWordForward,
+		&ta.KeyMap.CapitalizeWordForward, &ta.KeyMap.DeleteAfterCursor, &ta.KeyMap.DeleteBeforeCursor} {
+		b.SetEnabled(false)
+	}
+	ta.KeyMap.DeleteCharacterForward.SetKeys("delete") // not ctrl+d
 	ta.Focus()
 	t := &tab{ta: ta, file: f}
 	t.set(snapshot{f.Text, 0})
@@ -164,12 +172,17 @@ func lf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
-// SetText replaces the whole text as one edit. It changes nothing if the editor
-// cannot keep s exact.
-func (t *tab) SetText(s string) {
+// SetText replaces the whole text as one edit. If the editor cannot keep s
+// exact, it changes nothing and returns a message for the user.
+func (t *tab) SetText(s string) (note string) {
 	s = lf(s)
-	if badText(s) || strings.Count(s, "\n") >= maxLines || s == t.Text() {
-		return
+	switch {
+	case badText(s):
+		return badCharText
+	case strings.Count(s, "\n") >= maxLines:
+		return limitText
+	case s == t.Text():
+		return ""
 	}
 	old := snapshot{t.Text(), t.Offset()}
 	t.push(old)
@@ -179,12 +192,19 @@ func (t *tab) SetText(s string) {
 		offset--
 	}
 	t.set(snapshot{s, offset})
+	return ""
 }
 
 // update gives the message to the text area and records the edit. It returns a
 // message for the user if the edit is refused.
 func (t *tab) update(msg tea.Msg) (tea.Cmd, string) {
-	old, row, col := t.ta.Value(), t.ta.Line(), t.ta.Column()
+	return t.updateFrom(t.ta.Line(), t.ta.Column(), msg)
+}
+
+// updateFrom is update for an edit that moved the cursor before msg. Undo goes
+// back to row and col.
+func (t *tab) updateFrom(row, col int, msg tea.Msg) (tea.Cmd, string) {
+	old := t.ta.Value()
 	t.shown = nil
 	var cmd tea.Cmd
 	t.ta, cmd = t.ta.Update(msg)
@@ -210,7 +230,7 @@ func (t *tab) paste(s string) string {
 	case s == "": // the text area would delete the selection
 		return ""
 	case badText(s):
-		return "No change: the text has a character that the editor cannot keep"
+		return badCharText
 	// The text area cuts text after the limit and gives no error.
 	case t.ta.LineCount()-strings.Count(t.ta.SelectedText(), "\n")+strings.Count(s, "\n") > maxLines:
 		return limitText
@@ -236,8 +256,119 @@ func readClipboard(t *tab) tea.Cmd {
 	}
 }
 
+// isSpace tells if r is between two words. ⇥ is a tab.
+func isSpace(r rune) bool { return unicode.IsSpace(r) || r == '⇥' }
+
+func blank(line []rune) bool {
+	return !slices.ContainsFunc(line, func(r rune) bool { return !isSpace(r) })
+}
+
+// wordEdge returns the column after the next word, or at the start of the
+// word before col.
+func wordEdge(line []rune, col int, forward bool) int {
+	if forward {
+		for col < len(line) && isSpace(line[col]) {
+			col++
+		}
+		for col < len(line) && !isSpace(line[col]) {
+			col++
+		}
+		return col
+	}
+	for col > 0 && isSpace(line[col-1]) {
+		col--
+	}
+	for col > 0 && !isSpace(line[col-1]) {
+		col--
+	}
+	return col
+}
+
+// The word functions of the text area do not see ⇥ as a space. The functions
+// below find the column, and the text area moves, selects and deletes.
+
+func (t *tab) line() []rune { return []rune(strings.Split(t.ta.Value(), "\n")[t.ta.Line()]) }
+
+// arrow presses the left or right arrow, with shift to select.
+func (t *tab) arrow(forward, shift bool) {
+	k := tea.KeyPressMsg{Code: tea.KeyLeft}
+	if forward {
+		k.Code = tea.KeyRight
+	}
+	if shift {
+		k.Mod = tea.ModShift
+	}
+	t.update(k)
+}
+
+// mark starts a selection at the cursor, or moves its end to the cursor.
+func (t *tab) mark() {
+	forward := t.ta.Column() < len(t.line()) || t.ta.Line() < t.ta.LineCount()-1
+	t.arrow(forward, true)
+	t.arrow(!forward, true)
+}
+
+// toWord moves the cursor over one word. It can cross lines.
+func (t *tab) toWord(forward, selecting bool) {
+	if !selecting || !t.ta.HasSelection() {
+		t.ta.ClearSelection()
+		if selecting {
+			t.mark()
+		}
+	}
+	for {
+		line, col := t.line(), t.ta.Column()
+		if forward && t.ta.Line() < t.ta.LineCount()-1 && blank(line[col:]) {
+			t.ta.SetCursorColumn(len(line))
+		} else if !forward && t.ta.Line() > 0 && blank(line[:col]) {
+			t.ta.SetCursorColumn(0)
+		} else {
+			t.ta.SetCursorColumn(wordEdge(line, col, forward))
+			break
+		}
+		t.arrow(forward, selecting) // to the next line
+	}
+	if selecting {
+		t.mark()
+	} else {
+		t.update(nil) // scroll to the cursor
+	}
+}
+
+// deleteWord deletes one word. At the end of a line, and with a selection, the
+// text area does the correct edit.
+func (t *tab) deleteWord(forward bool, m tea.KeyPressMsg) (tea.Cmd, string) {
+	line, row, col := t.line(), t.ta.Line(), t.ta.Column()
+	if t.ta.HasSelection() || forward && col >= len(line) || !forward && col == 0 {
+		return t.update(m)
+	}
+	from, to := col, wordEdge(line, col, forward)
+	if !forward {
+		from, to = to, col
+	}
+	t.ta.ClearSelection()
+	t.ta.SetCursorColumn(from)
+	t.arrow(true, true)
+	t.ta.SetCursorColumn(to - 1)
+	t.arrow(true, true)
+	return t.updateFrom(row, col, tea.KeyPressMsg{Code: tea.KeyBackspace})
+}
+
 // key handles one key in the editor.
 func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
+	km := t.ta.KeyMap
+	switch {
+	case key.Matches(m, km.DeleteWordBackward):
+		return t.deleteWord(false, m)
+	case key.Matches(m, km.DeleteWordForward):
+		return t.deleteWord(true, m)
+	case key.Matches(m, km.WordForward, km.WordBackward):
+		t.toWord(key.Matches(m, km.WordForward), false)
+		return nil, ""
+	case key.Matches(m, km.SelectWordForward, km.SelectWordBackward):
+		t.toWord(key.Matches(m, km.SelectWordForward), true)
+		return nil, ""
+	}
 	switch m.String() {
 	case "ctrl+z":
 		t.Undo()
@@ -247,15 +378,15 @@ func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
 		return readClipboard(t), ""
 	case "tab":
 		return nil, t.paste("\t")
-	case "delete", "ctrl+d":
+	case "delete":
 		// The text area also removes the line break if it deletes the last
 		// character of a line. It does not do that with a selection.
-		line := strings.Split(t.ta.Value(), "\n")[t.ta.Line()]
-		if !t.ta.HasSelection() && t.ta.Column() < utf8.RuneCountInString(line) {
+		row, col := t.ta.Line(), t.ta.Column()
+		if !t.ta.HasSelection() && col < len(t.line()) {
 			t.ta.ClearSelection()
-			t.update(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
+			t.arrow(true, true)
 		}
-		return t.update(m)
+		return t.updateFrom(row, col, m)
 	default:
 		if badText(m.Text) {
 			return nil, "No change: the editor cannot keep that character"
@@ -332,6 +463,7 @@ type openedMsg struct {
 	path  string
 	file  *workspace.File
 	focus bool
+	input int // App.inputs at the start of the read
 	err   error
 }
 
@@ -364,17 +496,19 @@ func (a *App) findTab(path string) int {
 
 // openFile shows the file in a tab and moves the focus to the editor.
 func (a *App) openFile(path string) tea.Cmd {
+	a.inputs++ // a read that started before must not take the focus
 	if i := a.findTab(path); i >= 0 {
 		a.active, a.focus = i, editorID
 		return nil
 	}
-	return readFile(path, true)
+	return a.readFile(path, true)
 }
 
-func readFile(path string, focus bool) tea.Cmd {
+func (a *App) readFile(path string, focus bool) tea.Cmd {
+	input := a.inputs
 	return func() tea.Msg {
 		f, err := workspace.ReadFile(path)
-		return openedMsg{filepath.Clean(path), f, focus, err}
+		return openedMsg{filepath.Clean(path), f, focus, input, err}
 	}
 }
 
@@ -407,6 +541,11 @@ func (a *App) opened(m openedMsg) {
 		a.tabs = append(a.tabs, t)
 		i = len(a.tabs) - 1
 		a.resize()
+	}
+	// After a key, a paste or a newer open, the user works on something else.
+	// The late file must not get the text.
+	if m.input != a.inputs {
+		return
 	}
 	a.active = i
 	if m.focus {
@@ -594,23 +733,47 @@ func (a *App) askName(value, note string) {
 	a.dialog = &dialog{question: "New file name\n" + note, value: value, done: a.newFile}
 }
 
+const hiddenFolder = "The Files panel does not show that folder."
+
+// checkFolders tells why a new file cannot be in the folders of name, or "".
+// name is a clean local path.
+func (a *App) checkFolders(name string) string {
+	parts := strings.Split(filepath.ToSlash(name), "/")
+	dir := a.w.Root // the root can be a link
+	for _, part := range parts[:len(parts)-1] {
+		if strings.HasPrefix(part, ".") || part == "node_modules" {
+			return hiddenFolder
+		}
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // the save makes it
+		case err != nil:
+			return reason(err)
+		// A link can go out of the workspace. A junction is irregular.
+		case info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			return hiddenFolder
+		case !info.IsDir():
+			return part + " is a file, not a folder."
+		}
+	}
+	return ""
+}
+
 // newFile opens a tab for a file that is not on disk yet.
 func (a *App) newFile(value string) {
 	name := strings.TrimSpace(value)
 	if name != "" && !strings.EqualFold(filepath.Ext(name), ".sql") {
 		name += ".sql"
 	}
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(name)), "/")
 	note := ""
 	switch {
 	case name == "" || strings.EqualFold(filepath.Base(name), ".sql") || cleanCell(name) != name:
 		note = "Give a file name."
 	case !filepath.IsLocal(name):
 		note = "The path is outside the workspace."
-	case slices.ContainsFunc(parts[:len(parts)-1], func(p string) bool {
-		return strings.HasPrefix(p, ".") || p == "node_modules"
-	}):
-		note = "The Files panel does not show that folder."
+	default:
+		note = a.checkFolders(filepath.Clean(name))
 	}
 	path := filepath.Join(a.w.Root, name)
 	if note == "" {

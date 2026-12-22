@@ -91,6 +91,10 @@ func (a *App) filesLoaded(m filesMsg) {
 		p.err = m.err.Error()
 		return
 	}
+	// Keep the cursor on its path, also if the list has new files.
+	if rows := p.rows(); p.want == "" && p.cursor < len(rows) {
+		p.want = rows[p.cursor].path
+	}
 	p.files = m.files
 	if p.want == "" {
 		return

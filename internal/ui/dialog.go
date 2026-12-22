@@ -73,6 +73,10 @@ func (d *dialog) view(width, height int) string {
 	}
 	lines = append(lines, answer)
 	indent := strings.Repeat(" ", (width-w-2)/2)
-	box := frame("Confirm", w+2, len(lines)+2, true, lines)
+	title := "Confirm"
+	if d.done != nil {
+		title = "New file"
+	}
+	box := frame(title, w+2, len(lines)+2, true, lines)
 	return strings.Repeat("\n", max((height-len(box))/2, 0)) + indent + strings.Join(box, "\n"+indent)
 }

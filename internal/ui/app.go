@@ -73,6 +73,7 @@ type App struct {
 	active int
 	open   string // the file argument
 	msg    string // a short message; the next key clears it
+	inputs int    // counts keys, pastes and opens, to find a late file read
 }
 
 // New makes the app. openFile and sqlitePath can be "".
@@ -104,7 +105,7 @@ func (a *App) Init() tea.Cmd {
 	if a.open == "" {
 		return a.loadFiles()
 	}
-	return tea.Batch(a.loadFiles(), readFile(a.open, false))
+	return tea.Batch(a.loadFiles(), a.readFile(a.open, false))
 }
 
 func (a *App) next() int {
@@ -252,6 +253,7 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	a.msg = ""
+	a.inputs++
 	if a.dialog != nil {
 		return a.dialogKey(m)
 	}
@@ -295,11 +297,12 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 
 // paste handles a paste from the terminal.
 func (a *App) paste(s string) {
+	a.inputs++
 	switch {
 	case a.quitting || a.width > 0 && a.small():
 	case a.dialog != nil:
 		if a.dialog.done != nil {
-			a.dialog.value += cleanCell(s)
+			a.dialog.value += cleanCell(strings.TrimSpace(s))
 		}
 	case a.focus == editorID && a.tab() != nil:
 		a.msg = a.tab().paste(s)

@@ -2,7 +2,9 @@ package ui
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,9 +80,13 @@ func TestTextHasTabs(t *testing.T) {
 	if tb.Text() != "\tz\ny" || tb.Selection() != "" || !tb.Dirty() {
 		t.Errorf("%q %q", tb.Text(), tb.Selection())
 	}
-	tb.SetText("bad\x00")
-	if tb.Text() != "\tz\ny" {
-		t.Errorf("%q", tb.Text())
+	for _, bad := range []string{"bad\x00", strings.Repeat("\n", maxLines)} {
+		if note := tb.SetText(bad); note == "" || tb.Text() != "\tz\ny" {
+			t.Errorf("%q: %q", note, tb.Text())
+		}
+	}
+	if note := tb.SetText("ok"); note != "" {
+		t.Error(note)
 	}
 }
 
@@ -229,17 +235,158 @@ func TestDeleteKeepsLineBreak(t *testing.T) {
 	if tb.Text() != "acd" {
 		t.Fatalf("%q", tb.Text())
 	}
-	send(a, "shift+right", "shift+right", "ctrl+d")
+	send(a, "shift+right", "shift+right", "delete")
 	if tb.Text() != "a" {
 		t.Fatalf("%q", tb.Text())
+	}
+}
+
+func TestDeleteUndoCursor(t *testing.T) {
+	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": "ab\ncd"})
+	send(a, "right", "delete", "ctrl+z")
+	if tb := a.tab(); tb.Text() != "ab\ncd" || tb.Offset() != 1 {
+		t.Fatalf("%q %d", tb.Text(), tb.Offset())
+	}
+}
+
+// A tab is a space for the word keys.
+func TestWordKeys(t *testing.T) {
+	const src = "\ta\tbb\n\tcc"
+	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": src})
+	tb := a.tab()
+	reset := func(end bool) {
+		send(a, "ctrl+home")
+		tb.set(snapshot{src, 0})
+		if end {
+			send(a, "ctrl+end")
+		}
+	}
+	steps := func(k string, end bool, got func() string, want ...string) {
+		t.Helper()
+		reset(end)
+		for i, w := range want {
+			send(a, k)
+			if g := got(); g != w {
+				t.Errorf("%s, press %d: got %q, want %q", k, i+1, g, w)
+				return
+			}
+		}
+	}
+	offset := func() string { return strconv.Itoa(tb.Offset()) }
+	for _, k := range []string{"alt+right", "ctrl+right", "alt+f"} {
+		steps(k, false, offset, "2", "5", "9", "9")
+	}
+	for _, k := range []string{"alt+left", "ctrl+left", "alt+b"} {
+		steps(k, true, offset, "7", "3", "1", "0", "0")
+	}
+	for _, k := range []string{"ctrl+shift+right", "alt+shift+right", "alt+shift+f"} {
+		steps(k, false, tb.Selection, "\ta", "\ta\tbb", src)
+	}
+	for _, k := range []string{"ctrl+shift+left", "alt+shift+left", "alt+shift+b"} {
+		steps(k, true, tb.Selection, "cc", "bb\n\tcc", "a\tbb\n\tcc", src)
+	}
+	for _, k := range []string{"alt+backspace", "ctrl+w", "ctrl+backspace"} {
+		steps(k, true, tb.Text, "\ta\tbb\n\t", "\ta\tbb\n", "\ta\tbb", "\ta\t", "\t", "")
+	}
+	for _, k := range []string{"alt+delete", "alt+d", "ctrl+delete"} {
+		steps(k, false, tb.Text, "\tbb\n\tcc", "\n\tcc", "\tcc", "")
+	}
+	reset(true)
+	send(a, "ctrl+w", "ctrl+z")
+	if tb.Text() != src || tb.Offset() != len(src) {
+		t.Errorf("undo: %q %d", tb.Text(), tb.Offset())
+	}
+	tb.SetText("\tSELECT\tid,\tname")
+	send(a, "ctrl+end", "ctrl+w")
+	if tb.Text() != "\tSELECT\tid,\t" {
+		t.Errorf("%q", tb.Text())
+	}
+}
+
+// A file that comes late must not take the text that the user types.
+func TestLateOpen(t *testing.T) {
+	a, root := editorApp(t, "a.sql", map[string]string{"a.sql": "", "b.sql": "", "c.sql": "", "d.sql": ""})
+	open := func(name string) tea.Cmd { return a.openFile(filepath.Join(root, name)) }
+	active := func(want string, tabs int) {
+		t.Helper()
+		if filepath.Base(a.tab().file.Path) != want || len(a.tabs) != tabs {
+			t.Fatal(a.tab().file.Path, len(a.tabs))
+		}
+	}
+	late := open("b.sql")
+	send(a, "x")
+	settle(a, late)
+	active("a.sql", 2)
+
+	late = open("c.sql")
+	paste(a, "y")
+	a.focus = filesID
+	settle(a, late)
+	active("a.sql", 3)
+	if a.focus != filesID {
+		t.Fatal("the late file took the focus")
+	}
+
+	a.closeTab(a.tabs[2])
+	first, second := open("c.sql"), open("d.sql")
+	settle(a, second)
+	settle(a, first)
+	active("d.sql", 4)
+}
+
+func TestFilesCursorStays(t *testing.T) {
+	a, _ := editorApp(t, "", map[string]string{"b.sql": "", "c.sql": ""})
+	send(a, "end", "ctrl+n")
+	typeText(a, "a")
+	send(a, "enter", "ctrl+s")
+	if r := a.files.rows()[a.files.cursor]; len(a.files.files) != 3 || r.path != "c.sql" {
+		t.Fatal(a.files.files, r.path)
+	}
+}
+
+func TestNewFileThroughLink(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	link := filepath.Join(root, "link")
+	if runtime.GOOS == "windows" { // a junction needs no special right
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	} else if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "q.sql"), "")
+	write(t, filepath.Join(root, "sub", "r.sql"), "")
+	a := start(t, load(t, root), "", "")
+	for name, want := range map[string]string{
+		"link/x": "Files panel", "link/deep/x": "Files panel", "sub/../link/x": "Files panel",
+		"q.sql/x": "is a file",
+	} {
+		send(a, "ctrl+n")
+		paste(a, name)
+		send(a, "enter")
+		if len(a.tabs) != 0 || a.dialog == nil || !strings.Contains(screen(a), want) {
+			t.Fatalf("%q: no %q in\n%s", name, want, screen(a))
+		}
+		send(a, "esc")
+	}
+	// The root itself can be a link.
+	a = start(t, load(t, link), "", "")
+	send(a, "ctrl+n")
+	paste(a, "new/x")
+	send(a, "enter")
+	if len(a.tabs) != 1 {
+		t.Fatal(screen(a))
 	}
 }
 
 // ctrl+t is for the connection list, not for the text area.
 func TestAppKeysDoNotEdit(t *testing.T) {
 	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": "ab"})
-	send(a, "right", "ctrl+t", "ctrl+o")
-	if a.tab().Text() != "ab" {
+	send(a, "right", "ctrl+t", "ctrl+o", "ctrl+k", "ctrl+u", "ctrl+d")
+	send(a, "ctrl+home", "alt+u", "ctrl+home", "alt+c", "ctrl+home", "alt+l", "ctrl+shift+c")
+	a.tab().SetText("Ab\nCd")
+	send(a, "ctrl+home", "alt+l", "alt+u", "alt+c")
+	if a.tab().Text() != "Ab\nCd" {
 		t.Fatalf("%q", a.tab().Text())
 	}
 }
@@ -345,10 +492,21 @@ func TestSaveError(t *testing.T) {
 
 func TestNewFile(t *testing.T) {
 	a, root := editorApp(t, "", map[string]string{"q.sql": "a"})
-	for name, want := range map[string]string{
-		"q": "exists", "Q.SQL": "exists", "../up": "outside", filepath.Join(root, "abs"): "outside",
+	cases := map[string]string{
+		"q": "exists", "../up": "outside", filepath.Join(root, "abs"): "outside",
 		"": "name", ".hide/x": "Files panel", "node_modules/x": "Files panel",
-	} {
+	}
+	// Only some file systems ignore the letter case.
+	if _, err := os.Stat(filepath.Join(root, "Q.SQL")); err == nil {
+		cases["Q.SQL"] = "exists"
+	}
+	send(a, "ctrl+n")
+	paste(a, " copied.sql\r\n")
+	if got := screen(a); a.dialog.value != "copied.sql" || !strings.Contains(got, "New file") || strings.Contains(got, "Confirm") {
+		t.Fatalf("%q\n%s", a.dialog.value, got)
+	}
+	send(a, "esc")
+	for name, want := range cases {
 		send(a, "ctrl+n")
 		paste(a, name)
 		send(a, "enter")
