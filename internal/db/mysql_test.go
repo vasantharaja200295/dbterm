@@ -110,7 +110,8 @@ func TestMySQLSchema(t *testing.T) {
 	}
 }
 
-// The server can have autocommit off for all new sessions.
+// The server can have autocommit off for all new sessions. This test must not
+// run in parallel, because it changes the new connections of all tests.
 func TestMySQLGlobalAutocommit(t *testing.T) {
 	root := rootDB(t)
 	t.Cleanup(func() { mustRun(t, root, "SET GLOBAL autocommit = 1") })
@@ -275,7 +276,7 @@ func TestMySQLTransaction(t *testing.T) {
 		{"ANALYZE TABLE t", false},
 		{"CHECK TABLE t", false},
 		{"OPTIMIZE TABLE t", false},
-		{"FLUSH TABLES", false},
+		{"FLUSH TABLES t", false}, // without a name, it waits for the tables of the other tests
 		{"LOCK TABLES t READ", false},
 		{"/*!40000 ALTER TABLE t COMMENT 'a' */", false},
 		// The commit comes before the error.
@@ -320,8 +321,10 @@ func TestMySQLDeadlock(t *testing.T) {
 	a, b, ctx := open(t, c, testPassword), open(t, c, testPassword), context.Background()
 	recreate(t, a, "dead", "x INTEGER PRIMARY KEY, y INTEGER")
 	mustRun(t, a, "INSERT INTO dead VALUES (1, 0), (2, 0)")
-	mustRun(t, a, "BEGIN")
-	mustRun(t, b, "BEGIN")
+	for _, d := range []*DB{a, b} {
+		mustRun(t, d, "SET innodb_lock_wait_timeout = 5") // a failure must not take 100 s
+		mustRun(t, d, "BEGIN")
+	}
 	mustRun(t, a, "UPDATE dead SET y = 1 WHERE x = 1")
 	mustRun(t, b, "UPDATE dead SET y = 1 WHERE x = 2")
 	first := make(chan Result)
