@@ -2,6 +2,7 @@ package sqltext
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func TestSplit(t *testing.T) {
 		{"pg dollar in name", Postgres, "SELECT a$$; SELECT $$;$$", []string{"SELECT a$$", "SELECT $$;$$"}},
 		{"pg array and hash", Postgres, "SELECT ARRAY[';'] # 1; SELECT 2", []string{"SELECT ARRAY[';'] # 1", "SELECT 2"}},
 		{"byte order mark", SQLite, "\ufeffSELECT 1;", []string{"SELECT 1"}},
+		{"pg rule parentheses", Postgres, "CREATE RULE r AS ON DELETE TO a DO (DELETE FROM a; DELETE FROM b; DELETE FROM c); SELECT 1", []string{"CREATE RULE r AS ON DELETE TO a DO (DELETE FROM a; DELETE FROM b; DELETE FROM c)", "SELECT 1"}},
+		{"pg extra close parenthesis", Postgres, "SELECT 1); SELECT (2; 3); SELECT '('; SELECT 4", []string{"SELECT 1)", "SELECT (2; 3)", "SELECT '('", "SELECT 4"}},
+		{"sqlite parenthesis", SQLite, "SELECT (1; SELECT 2", []string{"SELECT (1", "SELECT 2"}},
 		{"open comment", SQLite, "SELECT 1; /* ; SELECT 2", []string{"SELECT 1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -70,5 +74,40 @@ func TestAt(t *testing.T) {
 		if s.Text != want || ok != (want != "") {
 			t.Errorf("offset %d: %q %v", off, s.Text, ok)
 		}
+	}
+}
+
+// "|" in src is the cursor.
+func TestAtComments(t *testing.T) {
+	for _, c := range []struct{ name, src, want string }{
+		{"comment after delimiter", "SELECT 1; -- about |one\nDELETE FROM t;", "SELECT 1"},
+		{"space before comment", "SELECT 1; | -- one\nDELETE FROM t;", "SELECT 1"},
+		{"space after block comment", "SELECT 1; /* n */ |\nDELETE FROM t;", "SELECT 1"},
+		{"space between two statements", "SELECT 1; | SELECT 2;", "SELECT 1"},
+		{"blank line after comment", "SELECT 1;\n-- old cleanup\n\n|\n\nDELETE FROM t;", ""},
+		{"blank line after block comment", "SELECT 1; /* n */\n|\nDELETE FROM t;", ""},
+		{"comment with blank line below", "SELECT 1;\n-- old| cleanup\n\nDELETE FROM t;", ""},
+		{"blank line above comment", "SELECT 1;\n|\n-- fix\nSELECT 2;", ""},
+		{"blank line in block comment", "/* a\n|\nb */\nDELETE FROM t;", ""},
+		{"comment above", "-- fi|x\nSELECT 2;", "SELECT 2"},
+		{"comment above, later statement", "SELECT 1;\n\n-- fi|x\n-- more\nSELECT 2;", "SELECT 2"},
+		{"second comment line", "SELECT 1; -- a\n-- |b\nSELECT 2;", "SELECT 2"},
+		{"block comment from delimiter line", "SELECT 1; /* a\n |b */\nDELETE FROM t;", ""},
+		{"delimiter line below comment", "|;\nSELECT 2;", ""},
+		{"indent", "SELECT 1;\n|  SELECT 2;", "SELECT 2"},
+		{"comment only, no statement after", "SELECT 1;\n-- e|nd", ""},
+		{"comment only part", "-- |x\n;\nDELETE FROM t;", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before, after, _ := strings.Cut(c.src, "|")
+			s, ok := At(SQLite, before+after, len(before))
+			got := s.Text // only the last line, without the comments
+			if i := strings.LastIndex(got, "\n"); i >= 0 {
+				got = got[i+1:]
+			}
+			if got != c.want || ok != (c.want != "") {
+				t.Fatalf("got %q %v, want %q", s.Text, ok, c.want)
+			}
+		})
 	}
 }

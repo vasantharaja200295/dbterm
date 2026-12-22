@@ -34,6 +34,7 @@ func Split(d Dialect, src string) []Statement {
 		head         [3]string // first tokens of the current part
 		count        int       // number of tokens in the current part
 		prev, last   string    // last two tokens of the current part
+		depth        int       // open parentheses, PostgreSQL only
 		line, lineAt = 1, 0    // line number at offset lineAt
 	)
 	// emit adds src[start:stop] and starts the next part at next.
@@ -51,11 +52,13 @@ func Split(d Dialect, src string) []Statement {
 			out = append(out, Statement{Text: s, Start: from, End: end, Line: line})
 		}
 		start, token, head, count, prev, last = next, -1, [3]string{}, 0, "", ""
+		depth = 0
 	}
 	for i := 0; i < len(src); {
 		// A SQLite trigger body has semicolons. The trigger ends only at
 		// "; END ;". SQLite uses the same rule in sqlite3_complete.
-		if strings.HasPrefix(src[i:], delim) &&
+		// PostgreSQL rules have semicolons in parentheses, as psql reads them.
+		if depth == 0 && strings.HasPrefix(src[i:], delim) &&
 			(d != SQLite || !isTrigger(head) || prev == ";" && strings.EqualFold(last, "END")) {
 			emit(i, i+len(delim))
 			i = start
@@ -63,6 +66,12 @@ func Split(d Dialect, src string) []Statement {
 		}
 		end, blank := scan(d, src, i)
 		if !blank {
+			switch {
+			case d == Postgres && src[i] == '(':
+				depth++
+			case src[i] == ')' && depth > 0:
+				depth--
+			}
 			if token < 0 {
 				token = i
 				if d == MySQL && strings.EqualFold(src[i:end], "DELIMITER") {
@@ -87,21 +96,57 @@ func Split(d Dialect, src string) []Statement {
 	return out
 }
 
-// At returns the statement at the byte offset. After the delimiter, it also
-// accepts spaces up to the end of that line.
+// At returns the statement at the byte offset. That is one of these:
+//   - the statement with the offset at or after its first token;
+//   - the statement before, if the offset is on the line of its delimiter;
+//   - the statement below, if no blank line is between the offset and its
+//     first token.
 func At(d Dialect, src string, offset int) (Statement, bool) {
-	var found Statement
-	for _, s := range Split(d, src) {
-		if s.Start > offset {
-			break
-		}
-		found = s
-	}
-	if found.Text == "" || offset > len(src) ||
-		offset >= found.End && strings.Trim(src[found.End:offset], " \t\r") != "" {
+	if offset < 0 || offset > len(src) {
 		return Statement{}, false
 	}
-	return found, true
+	var prev, next Statement
+	for _, s := range Split(d, src) {
+		if offset < s.End {
+			next = s
+			break
+		}
+		prev = s
+	}
+	token := next.Start // first byte of next that is not a space or comment
+	for token < len(src) {
+		end, blank := scan(d, src, token)
+		if !blank {
+			break
+		}
+		token = end
+	}
+	switch {
+	case next.Text != "" && offset >= token:
+		return next, true
+	case prev.Text != "" && !strings.Contains(src[prev.End:offset], "\n"):
+		return prev, true
+	// Only spaces can be between the offset and a Start that is after it.
+	case next.Text == "" || offset < next.Start && strings.Trim(src[offset:next.Start], spaces+bom) != "":
+		return Statement{}, false
+	}
+	lines := strings.Split(src[strings.LastIndexByte(src[:offset], '\n')+1:token], "\n")
+	for _, l := range lines[:len(lines)-1] {
+		if strings.Trim(l, spaces+bom) == "" {
+			return Statement{}, false
+		}
+	}
+	if prev.Text != "" {
+		// A comment that starts on the delimiter line belongs to prev.
+		i := prev.End
+		for end, _ := scan(d, src, i); end <= offset; end, _ = scan(d, src, i) {
+			i = end
+		}
+		if !strings.Contains(src[prev.End:i], "\n") {
+			return Statement{}, false
+		}
+	}
+	return next, true
 }
 
 func isTrigger(head [3]string) bool {
