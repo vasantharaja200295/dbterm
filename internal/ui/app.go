@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,12 +68,17 @@ type App struct {
 	grid   grid
 	table  tableView
 	dialog *dialog
+
+	tabs   []*tab
+	active int
+	open   string // the file argument
+	msg    string // a short message; the next key clears it
 }
 
 // New makes the app. openFile and sqlitePath can be "".
 func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
 	widths = ansi.WcWidth // the start method of the renderer
-	a := &App{w: w, conns: map[string]*connState{}}
+	a := &App{w: w, conns: map[string]*connState{}, open: openFile}
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	if openFile != "" {
 		if rel, err := filepath.Rel(w.Root, openFile); err == nil {
@@ -93,8 +99,13 @@ func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
 	return a
 }
 
-// Init reads the file list.
-func (a *App) Init() tea.Cmd { return a.loadFiles() }
+// Init reads the file list and the file argument.
+func (a *App) Init() tea.Cmd {
+	if a.open == "" {
+		return a.loadFiles()
+	}
+	return tea.Batch(a.loadFiles(), readFile(a.open, false))
+}
 
 func (a *App) next() int {
 	a.req++
@@ -195,10 +206,28 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = m.Width, m.Height
+		a.resize()
 	case tea.ModeReportMsg:
 		a.followRenderer(m.Mode, m.Value)
 	case tea.KeyPressMsg:
-		cmd = a.key(m.String())
+		cmd = a.key(m)
+	case tea.PasteMsg:
+		a.paste(m.Content)
+	case openedMsg:
+		a.opened(m)
+	case clipMsg:
+		switch {
+		case m.err != nil:
+			a.msg = "Cannot read the clipboard: " + m.err.Error()
+		case slices.Contains(a.tabs, m.tab):
+			a.msg = m.tab.paste(m.text)
+		}
+	case forceSaveMsg:
+		cmd = a.save(m.tab, true)
+	case closeMsg:
+		a.closeTab(m.tab)
+	case quitMsg:
+		cmd = a.quit()
 	case connMsg:
 		cmd = a.connected(m)
 	case filesMsg:
@@ -216,32 +245,65 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) small() bool { return a.width < minWidth || a.height < minHeight }
 
 // key handles all keys. The order is: dialog, app keys, keys of the panel.
-func (a *App) key(k string) tea.Cmd {
+func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
+	k := m.String()
 	// A small window shows no panel and no dialog, so only quit works.
 	if k != "ctrl+q" && (a.quitting || a.width > 0 && a.small()) {
 		return nil
 	}
+	a.msg = ""
 	if a.dialog != nil {
-		return a.dialogKey(k)
+		return a.dialogKey(m)
 	}
 	switch k {
 	case "ctrl+q":
-		return a.quit()
+		return a.askQuit()
 	case "f6":
 		a.focus = (a.focus + 1) % panelCount
 	case "alt+1", "alt+2", "alt+3", "alt+4":
 		a.focus = panelID(k[len(k)-1] - '1')
+	case "ctrl+n":
+		a.askName("", "")
+	case "ctrl+s":
+		if t := a.tab(); t != nil {
+			return a.save(t, false)
+		}
+	case "alt+w":
+		a.askClose()
+	case "ctrl+pgup", "ctrl+pgdown":
+		if n := len(a.tabs); n > 0 {
+			step := 1
+			if k == "ctrl+pgup" {
+				step = n - 1
+			}
+			a.active = (a.active + step) % n
+		}
 	default:
 		switch a.focus {
 		case filesID:
 			return a.filesKey(k)
 		case schemaID:
 			return a.schemaKey(k)
+		case editorID:
+			return a.editorKey(m)
 		case resultsID:
 			return a.resultsKey(k)
 		}
 	}
 	return nil
+}
+
+// paste handles a paste from the terminal.
+func (a *App) paste(s string) {
+	switch {
+	case a.quitting || a.width > 0 && a.small():
+	case a.dialog != nil:
+		if a.dialog.done != nil {
+			a.dialog.value += cleanCell(s)
+		}
+	case a.focus == editorID && a.tab() != nil:
+		a.msg = a.tab().paste(s)
+	}
 }
 
 // layout returns the outer sizes of the panels.
@@ -265,6 +327,9 @@ func (a *App) render() string {
 	case a.width == 0:
 		return ""
 	case a.small():
+		if len(a.unsaved()) > 0 {
+			return fit("Make the window larger (80 x 20 or more). Unsaved text.", a.width)
+		}
 		return fit("Make the window larger (80 x 20 or more). ctrl+q quits.", a.width)
 	case a.dialog != nil:
 		return a.dialog.view(a.width, a.height)
@@ -277,7 +342,7 @@ func (a *App) render() string {
 		box(filesID, "Files", leftW, filesH, a.filesView(leftW-2, filesH-2)),
 		box(schemaID, a.schemaTitle(), leftW, schemaH, a.schemaView(leftW-2, schemaH-2))...)
 	right := append(
-		box(editorID, "Editor", rightW, editorH, []string{fit("Open a file with enter", rightW-2)}),
+		box(editorID, a.editorTitle(rightW-4), rightW, editorH, a.editorView(rightW-2, editorH-2)),
 		box(resultsID, a.resultsTitle(), rightW, resultsH, a.resultsView(rightW-2, resultsH-2))...)
 	var b strings.Builder
 	for i := range left {
@@ -321,6 +386,12 @@ func (a *App) status() string {
 		}
 	} else {
 		text += "no connection"
+	}
+	if a.msg != "" { // the message takes the place of the key hints
+		if line := text + " │ " + a.msg; widths.StringWidth(line) <= a.width {
+			return reverse + fit(line, a.width) + reset
+		}
+		return reverse + fit(" "+a.msg, a.width) + reset
 	}
 	return reverse + fit(text, a.width-len(hint)) + hint + reset
 }

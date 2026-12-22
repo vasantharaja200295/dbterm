@@ -26,13 +26,15 @@ func keyMsg(s string) tea.KeyPressMsg {
 			k.Mod, s = k.Mod|tea.ModCtrl, rest
 		} else if rest, ok := strings.CutPrefix(s, "alt+"); ok {
 			k.Mod, s = k.Mod|tea.ModAlt, rest
+		} else if rest, ok := strings.CutPrefix(s, "shift+"); ok {
+			k.Mod, s = k.Mod|tea.ModShift, rest
 		} else {
 			break
 		}
 	}
 	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab,
 		"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight,
-		"home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f6": tea.KeyF6}
+		"delete": tea.KeyDelete, "backspace": tea.KeyBackspace, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f6": tea.KeyF6}
 	if code, ok := codes[s]; ok {
 		k.Code = code
 	} else {

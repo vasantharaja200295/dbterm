@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -145,6 +146,8 @@ func (a *App) filesKey(k string) tea.Cmd {
 			p.closed = map[string]bool{}
 		}
 		p.closed[r.path] = r.open
+	} else {
+		return a.openFile(filepath.Join(a.w.Root, filepath.FromSlash(r.path)))
 	}
 	return nil
 }
