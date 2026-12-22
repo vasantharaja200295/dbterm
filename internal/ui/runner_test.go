@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
+	"dbterm/internal/workspace"
 )
 
 const src = "SELECT 1;\n\nDELETE FROM users\nWHERE id = 1;\nSELECT 2; SELECT 3;\n"
@@ -82,6 +84,22 @@ func TestPlanLineAsks(t *testing.T) {
 		{sqltext.Postgres, "SELECT $$\nDELETE FROM a;\n$$;", "DELETE", true},
 		{sqltext.MySQL, "DELIMITER //\nDELETE FROM a;\n//\n", "DELETE", true},
 		{sqltext.MySQL, "DELIMITER ;\nDELETE FROM a;\n", "DELETE", false},
+		{sqltext.SQLite, "DELETE FROM a;\n/*\n DELETE FROM a;\n*/", " DELETE", true}, // the same text before
+		// Only comments are before the line.
+		{sqltext.SQLite, "-- note\nSELECT 1;", "SELECT", false},
+		{sqltext.SQLite, "SELECT 0;\n/* a\nb */\n\n  -- note\n  SELECT 1; SELECT 2", "SELECT 1", false},
+		{sqltext.SQLite, "/*+ note */\nSELECT 1;", "SELECT", false},
+		{sqltext.Postgres, "/*! note */\nSELECT 1;", "SELECT", false},
+		{sqltext.MySQL, "# note\nSELECT 1;", "SELECT", false},
+		{sqltext.SQLite, "-- note\nSELECT 1\n+ 1;", "SELECT", true},
+		{sqltext.SQLite, "/* a\nSELECT 1 */ SELECT 2;", "SELECT 1", true},
+		{sqltext.SQLite, "/* a\n*/ SELECT 2;", "SELECT 2", true},
+		{sqltext.Postgres, "/* a\n/* b */ SELECT 1; */ SELECT 2", "/* b", true},
+		// These comments can change the run.
+		{sqltext.MySQL, "/*! SET x = 1 */\nSELECT 1;", "SELECT", true},
+		{sqltext.MySQL, "/*M! SET x = 1 */\nSELECT 1;", "SELECT", true},
+		{sqltext.MySQL, "/*+ hint */\nSELECT 1;", "SELECT", true},
+		{sqltext.Postgres, "/*+ SeqScan(a) */\n-- note\nSELECT 1;", "SELECT", true},
 	} {
 		p, err := planLine(c.d, c.src, strings.Index(c.src, c.line))
 		if err != nil || (p.Question == lineQuestion) != c.ask || len(p.Statements) == 0 {
@@ -422,7 +440,7 @@ func TestConnectFails(t *testing.T) {
 	}
 	send(a, "f5")
 	hides(t, a, "running")
-	if got := strings.Join(a.resultsView(70, 10), "\n"); !strings.Contains(got, "open database") {
+	if got := strings.Join(a.shown().resultsView(70, 10), "\n"); !strings.Contains(got, "open database") {
 		t.Error(got)
 	}
 	if err := os.Rename(path+".x", path); err != nil {
@@ -464,7 +482,7 @@ func TestRunIsFixed(t *testing.T) {
 }
 
 func TestConnOrder(t *testing.T) {
-	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('a')", "z.sql": "SELECT 1"}, "q.sql")
+	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('a')", "z.sql": "SELECT 1"}, "z.sql", "q.sql")
 	conn := func(want string) {
 		t.Helper()
 		if got, err := a.connFor(a.tab()); got != want || err != nil || a.current() != want {
@@ -488,9 +506,9 @@ func TestConnOrder(t *testing.T) {
 	}
 
 	// The choice is only for that file.
-	settle(a, a.openFile(filepath.Join(a.w.Root, "z.sql")))
-	conn("local")
 	send(a, "ctrl+pgup")
+	conn("local")
+	send(a, "ctrl+pgdown")
 	conn("other")
 
 	// The comment is first, also if it is not saved.
@@ -513,11 +531,11 @@ func TestConnOrder(t *testing.T) {
 	}
 	send(a, "right") // the message goes away, the problem stays
 	hides(t, a, "local (sqlite)", "other (sqlite)")
-	if got := strings.Join(a.schemaView(60, 5), ""); !strings.Contains(got, "nope") {
+	if got := strings.Join(a.shown().schemaView(60, 5, false), ""); !strings.Contains(got, "nope") {
 		t.Error(got)
 	}
-	if !strings.Contains(a.status(), "nope") {
-		t.Error(a.status())
+	if !strings.Contains(a.status(a.shown()), "nope") {
+		t.Error(a.status(a.shown()))
 	}
 
 	// Without a tab: the last choice.
@@ -631,7 +649,7 @@ func TestRunFromFiles(t *testing.T) {
 	// The file on disk runs, not the tab. A change after the question has no effect.
 	a.tab().SetText("INSERT INTO log VALUES ('tab')")
 	send(a, "r")
-	if got := dialogText(a); got != "Run seed.sql on local? It has 3 statements. The unsaved text in the tab does not run." {
+	if got := dialogText(a); got != "Run seed.sql on local? It has 3 statements. The text in the tab is different and does not run." {
 		t.Fatal(got)
 	}
 	write(t, path, "INSERT INTO log VALUES ('late')")
@@ -644,7 +662,21 @@ func TestRunFromFiles(t *testing.T) {
 	// The connection is the one of the file, not of the active tab.
 	send(a, "ctrl+t", "end", "enter") // seed.sql on other
 	send(a, "r")
-	if got := dialogText(a); !strings.HasPrefix(got, "Run seed.sql on other? It has 1 statement. The unsaved") {
+	if got := dialogText(a); !strings.HasPrefix(got, "Run seed.sql on other? It has 1 statement. The text in the tab") {
+		t.Fatal(got)
+	}
+	// Another program changed the file. The tab is clean, but it is different.
+	send(a, "n")
+	a.tab().SetText(seed)
+	send(a, "r")
+	if got := dialogText(a); a.tab().Dirty() || !strings.HasSuffix(got, "The text in the tab is different and does not run.") {
+		t.Fatal(got)
+	}
+	// The tab has unsaved text, but the file has the same text.
+	send(a, "n")
+	a.tab().SetText("INSERT INTO log VALUES ('late')")
+	send(a, "r")
+	if got := dialogText(a); !a.tab().Dirty() || got != "Run seed.sql on other? It has 1 statement." {
 		t.Fatal(got)
 	}
 	send(a, "n", "alt+w", "y", "r")
@@ -675,8 +707,20 @@ func TestRunFromFiles(t *testing.T) {
 		t.Error(a.msg)
 	}
 
-	// A question that comes late must not get the next key as its answer.
 	write(t, path, seed)
+	for name, set := range map[string]func(){
+		"loading": func() { a.files.loading = true },
+		"error":   func() { a.files.err = "no access" },
+	} {
+		set()
+		if send(a, "r"); a.dialog != nil {
+			t.Error(name, dialogText(a))
+			send(a, "n")
+		}
+		a.files.loading, a.files.err = false, ""
+	}
+
+	// A question that comes late must not get the next key as its answer.
 	_, read := a.Update(keyMsg("r"))
 	send(a, "down")
 	settle(a, read)
@@ -750,7 +794,7 @@ func TestSchemaLoadsAgain(t *testing.T) {
 	}
 	tree := func(want, bad string) {
 		t.Helper()
-		got := strings.Join(a.schemaView(40, 20), "\n")
+		got := strings.Join(a.shown().schemaView(40, 20, false), "\n")
 		if !strings.Contains(got, want) || bad != "" && strings.Contains(got, bad) {
 			t.Errorf("want %q, not %q, in\n%s", want, bad, got)
 		}
@@ -855,4 +899,149 @@ func TestStatusState(t *testing.T) {
 	a.tab().SetText("COMMIT")
 	send(a, "f5")
 	hides(t, a, "TX open")
+}
+
+// One file can have two paths, for example with a different letter case.
+func TestChoiceOfTwoPaths(t *testing.T) {
+	a := runApp(t, map[string]string{"a.sql": "SELECT 1", "b.sql": "SELECT 2", "c.sql": "SELECT 3"}, "b.sql", "a.sql")
+	send(a, "ctrl+t", "end", "enter", "ctrl+pgup", "ctrl+t", "home", "enter") // a.sql on other, b.sql on local
+	link := func(name string) {
+		t.Helper()
+		path := filepath.Join(a.w.Root, name)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(a.w.Root, "a.sql"), path); err != nil {
+			t.Skip("no hard links:", err)
+		}
+	}
+	question := func(name string) string {
+		t.Helper()
+		send(a, "alt+1", "home")
+		for a.files.rows()[a.files.cursor].path != name {
+			send(a, "down")
+		}
+		send(a, "r")
+		got := dialogText(a)
+		send(a, "n")
+		return got
+	}
+	// b.sql has its own choice, but the open tab of the same file decides.
+	link("b.sql")
+	a.closeTab(a.tabs[0])
+	if got := question("b.sql"); !strings.HasPrefix(got, "Run b.sql on other?") {
+		t.Error(got)
+	}
+	// c.sql has no choice and no tab. It is the same file as a.sql.
+	link("c.sql")
+	a.closeTab(a.tabs[0])
+	if got := question("c.sql"); !strings.HasPrefix(got, "Run c.sql on other?") {
+		t.Error(got)
+	}
+}
+
+func TestCursorLeavesGoneNode(t *testing.T) {
+	for _, c := range []struct{ on, sql, want string }{
+		{"users", "DROP TABLE users", "tables"},
+		{"name TEXT", "DROP TABLE users", "tables"},
+		{"users", "ALTER TABLE users RENAME TO aaa", "tables"},
+		{"name TEXT", "ALTER TABLE users RENAME TO aaa", "tables"},
+		{"seen", "DROP VIEW seen", "tables"},                         // the header "views" is gone too
+		{"name TEXT", "ALTER TABLE users RENAME name TO n", "users"}, // a column
+		{"by_id (id)", "DROP INDEX by_id", "users"},
+		{"zeta", "ALTER TABLE users ADD COLUMN age INTEGER; DROP TABLE log", "zeta"},
+	} {
+		a := runApp(t, map[string]string{"q.sql": "CREATE TABLE zeta (i); CREATE VIEW seen AS SELECT 1 AS i; CREATE INDEX by_id ON users (id)"}, "q.sql")
+		send(a, "f5", "alt+2")
+		node := func() string { a.View(); s := &a.view().schema; return s.rows()[s.cursor].text }
+		find := func(want string) {
+			send(a, "home")
+			for range 20 {
+				if node() == want {
+					return
+				}
+				send(a, "down")
+			}
+			t.Fatal("no node", want)
+		}
+		find("users")
+		send(a, "right")
+		find(c.on)
+		a.tab().SetText(c.sql)
+		send(a, "alt+3", "f5")
+		if node() != c.want {
+			t.Errorf("%s on %q: the cursor is on %q, want %q", c.sql, c.on, node(), c.want)
+		}
+	}
+}
+
+func TestStartMessage(t *testing.T) {
+	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2", "slow.sql": "-- @conn other\n" + slow}, "slow.sql", "l.sql")
+	begin := func() tea.Cmd {
+		_, answer := a.Update(keyMsg("y"))
+		_, cmd := a.Update(answer())
+		return cmd
+	}
+	send(a, "alt+1", "home", "down", "r")
+	cmd := begin()
+	if a.msg != "Running seed.sql on other" {
+		t.Error(a.msg)
+	}
+	settle(a, cmd)
+	if a.msg != "other: 1 statement done" {
+		t.Error(a.msg)
+	}
+	send(a, "home", "r")
+	cmd = begin()
+	if a.msg != "" { // the status bar shows "running"
+		t.Error(a.msg)
+	}
+	settle(a, cmd)
+
+	// The run ends while a dialog is open. The answer key keeps its message.
+	send(a, "ctrl+pgup", "alt+3")
+	_, cmd = a.Update(keyMsg("f5"))
+	end := background(cmd)
+	send(a, "ctrl+pgdown", "ctrl+t")
+	a.conns["other"].run.cancel()
+	finish(t, a, end)
+	send(a, "down", "esc")
+	shows(t, a, "other: Cancelled")
+	send(a, "right")
+	hides(t, a, "Cancelled")
+
+	// A start message does not replace it.
+	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "third", Driver: "sqlite", Path: "other.db"})
+	write(t, filepath.Join(a.w.Root, "seed.sql"), "-- @conn third\nSELECT 2")
+	send(a, "ctrl+pgup", "alt+3")
+	_, cmd = a.Update(keyMsg("f5"))
+	end = background(cmd)
+	send(a, "ctrl+pgdown", "alt+1", "home", "down", "r")
+	a.conns["other"].run.cancel()
+	finish(t, a, end)
+	cmd = begin()
+	shows(t, a, "Running seed.sql on third", "other: Cancelled")
+	settle(a, cmd)
+	shows(t, a, "third: 1 statement done", "other: Cancelled")
+	hides(t, a, "Running seed.sql")
+}
+
+// A draw reads the connection from the text of the tab one time.
+func TestRenderReadsTextOnce(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": strings.Repeat("SELECT 1;\n", 5000)}, "q.sql")
+	send(a, "ctrl+r")
+	bytes := func(f func()) float64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range 10 {
+			f()
+		}
+		runtime.ReadMemStats(&after)
+		return float64(after.TotalAlloc - before.TotalAlloc)
+	}
+	a.render()
+	draw, title := bytes(func() { a.render() }), bytes(func() { a.editorTitle(71) }) // the title compares the text
+	if times := (draw - title) / bytes(func() { a.tab().Text() }); times > 1.5 {
+		t.Errorf("a draw builds the text %.1f times for the connection", times)
+	}
 }

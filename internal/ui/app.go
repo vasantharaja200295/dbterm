@@ -131,11 +131,37 @@ func (a *App) current() string {
 
 // view returns the state of the current connection. The state is empty before
 // the first use of the connection.
-func (a *App) view() *connState {
-	if s := a.conns[a.current()]; s != nil {
-		return s
+func (a *App) view() *connState { return a.shown().state }
+
+const noteGap = " │ "
+
+// note shows a message that can come at any time. A message that the user did
+// not see yet stays after it.
+func (a *App) note(s string) {
+	if a.msg != "" {
+		s += noteGap + a.msg
 	}
-	return &connState{}
+	a.msg = s
+}
+
+// shownConn is the current connection in one draw. It has no name if there is
+// no connection, or with an error.
+type shownConn struct {
+	workspace.Connection
+	state *connState
+	err   error
+}
+
+// shown reads the current connection. This builds the full text of the tab, so
+// a draw does it one time.
+func (a *App) shown() shownConn {
+	name, err := a.connFor(a.tab())
+	c, _ := a.lookup(name)
+	s := a.conns[name]
+	if s == nil {
+		s = &connState{}
+	}
+	return shownConn{c, s, err}
 }
 
 func (a *App) lookup(name string) (workspace.Connection, bool) {
@@ -251,9 +277,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clipMsg:
 		switch {
 		case m.err != nil:
-			a.msg = "Cannot read the clipboard: " + m.err.Error()
+			a.note("Cannot read the clipboard: " + m.err.Error())
 		case slices.Contains(a.tabs, m.tab):
-			a.msg = m.tab.paste(m.text)
+			if refused := m.tab.paste(m.text); refused != "" {
+				a.note(refused)
+			}
 		}
 	case forceSaveMsg:
 		cmd = a.save(m.tab, true)
@@ -290,11 +318,11 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	if k != "ctrl+q" && (a.quitting || a.width > 0 && a.small()) {
 		return nil
 	}
-	a.msg = ""
 	a.inputs++
-	if a.dialog != nil {
+	if a.dialog != nil { // it hides the message, so keep that
 		return a.dialogKey(m)
 	}
+	a.msg = ""
 	switch k {
 	case "ctrl+q":
 		return a.askQuit()
@@ -380,22 +408,23 @@ func (a *App) render() string {
 		return a.dialog.view(a.width, a.height)
 	}
 	leftW, filesH, schemaH, rightW, editorH, resultsH := a.layout()
+	c := a.shown()
 	box := func(id panelID, title string, w, h int, lines []string) []string {
 		return frame(title, w, h, a.focus == id, lines)
 	}
 	left := append(
 		box(filesID, "Files", leftW, filesH, a.filesView(leftW-2, filesH-2)),
-		box(schemaID, a.schemaTitle(), leftW, schemaH, a.schemaView(leftW-2, schemaH-2))...)
+		box(schemaID, c.schemaTitle(), leftW, schemaH, c.schemaView(leftW-2, schemaH-2, a.focus == schemaID))...)
 	right := append(
 		box(editorID, a.editorTitle(rightW-4), rightW, editorH, a.editorView(rightW-2, editorH-2)),
-		box(resultsID, a.resultsTitle(), rightW, resultsH, a.resultsView(rightW-2, resultsH-2))...)
+		box(resultsID, c.resultsTitle(), rightW, resultsH, c.resultsView(rightW-2, resultsH-2))...)
 	var b strings.Builder
 	for i := range left {
 		b.WriteString(left[i])
 		b.WriteString(right[i])
 		b.WriteByte('\n')
 	}
-	b.WriteString(a.status())
+	b.WriteString(a.status(c))
 	return b.String()
 }
 
@@ -421,22 +450,20 @@ func frame(title string, w, h int, focused bool, lines []string) []string {
 	return append(out, color+"└"+strings.Repeat("─", w-2)+"┘"+reset)
 }
 
-func (a *App) status() string {
+func (a *App) status(c shownConn) string {
 	const hint = "  alt+1-4 panel  f6 next  ctrl+q quit "
-	name, err := a.connFor(a.tab())
 	text, state := "no connection", ""
-	if err != nil {
-		text = err.Error()
-	} else if c, ok := a.lookup(name); ok {
+	if c.err != nil {
+		text = c.err.Error()
+	} else if c.Name != "" {
 		text = head(c.Name, 30) + " (" + c.Driver + ")"
 		if c.ReadOnly {
 			state += " │ READ-ONLY"
 		}
-		s := a.view()
-		if s.db != nil && s.db.TxOpen() {
+		if c.state.db != nil && c.state.db.TxOpen() {
 			state += " │ TX open"
 		}
-		if s.running() {
+		if c.state.running() {
 			state += " │ running"
 		}
 	}

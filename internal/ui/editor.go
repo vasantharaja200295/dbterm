@@ -523,7 +523,7 @@ func reason(err error) string {
 
 func (a *App) opened(m openedMsg) {
 	if m.err != nil {
-		a.msg = "Cannot open: " + reason(m.err)
+		a.note("Cannot open: " + reason(m.err))
 		return
 	}
 	i := a.findTab(m.path) // a second enter can come before the first read ends
@@ -536,7 +536,7 @@ func (a *App) opened(m openedMsg) {
 			}
 		}
 		if block != "" {
-			a.msg = "No edit: " + block + ". Press r in Files to run it."
+			a.note("No edit: " + block + ". Press r in Files to run it.")
 			return
 		}
 		t.connKey = a.choiceKey(t.file.Path)
@@ -673,7 +673,7 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 		a.ask(filepath.Base(t.file.Path)+" changed or was deleted on disk. Replace it with your text?",
 			func() tea.Msg { return forceSaveMsg{t} })
 	case err != nil:
-		a.msg = "Save failed: " + reason(err)
+		a.note("Save failed: " + reason(err))
 	case errors.Is(statErr, fs.ErrNotExist): // a new file
 		return a.loadFiles()
 	}

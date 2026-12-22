@@ -329,8 +329,8 @@ func (a *App) resultsKey(k string) tea.Cmd {
 	return nil
 }
 
-func (a *App) resultsTitle() string {
-	s := a.view()
+func (c shownConn) resultsTitle() string {
+	s := c.state
 	v := &s.table
 	if v.name == "" {
 		if s.run != nil {
@@ -352,12 +352,12 @@ func (a *App) resultsTitle() string {
 	return title
 }
 
-func (a *App) resultsView(w, h int) []string {
-	s := a.view()
+func (c shownConn) resultsView(w, h int) []string {
+	s := c.state
 	v := &s.table
 	if v.name == "" {
-		if c, ok := a.lookup(a.current()); ok && s.run != nil {
-			return s.runView(dialectOf(c), w, h)
+		if s.run != nil {
+			return s.runView(dialectOf(c.Connection), w, h)
 		}
 		return wrap("Press enter on a table to see its rows", w, h)
 	}

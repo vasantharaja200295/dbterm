@@ -191,7 +191,7 @@ func TestBrowse(t *testing.T) {
 		}
 	}
 	send(a, "down", "right") // open the structure of orders
-	got := strings.Join(a.schemaView(60, 20), "\n")
+	got := strings.Join(a.shown().schemaView(60, 20, false), "\n")
 	for _, want := range []string{"id INTEGER pk", "customer TEXT not null", "by_customer (customer)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
@@ -277,7 +277,7 @@ read_only = true
 `)
 	a := start(t, load(t, root), "", "")
 	panel := func() string {
-		return a.schemaTitle() + "\n" + ansi.Strip(strings.Join(a.schemaView(30, 10), "\n"))
+		return a.shown().schemaTitle() + "\n" + ansi.Strip(strings.Join(a.shown().schemaView(30, 10, false), "\n"))
 	}
 	if got := panel(); !strings.Contains(got, "local") || !strings.Contains(got, "Press enter to connect") {
 		t.Error(got)

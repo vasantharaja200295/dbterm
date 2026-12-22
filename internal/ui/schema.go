@@ -164,7 +164,9 @@ func (a *App) tablesLoaded(m tablesMsg) tea.Cmd {
 		s.err, s.loaded = m.err.Error(), false
 		return nil
 	}
-	// The cursor stays at its distance from the node with a key above it.
+	// The cursor stays at its distance from the node with a key above it. If
+	// that node is gone, the cursor goes to the header above it, and never to a
+	// different table.
 	before, at := s.rows(), 0
 	for i := range min(s.cursor+1, len(before)) {
 		if before[i].key != "" {
@@ -174,8 +176,16 @@ func (a *App) tablesLoaded(m tablesMsg) tea.Cmd {
 	s.tables, s.loaded = m.tables, true
 	rows := s.rows()
 	if at < len(before) {
-		if i := indexKey(rows, before[at].key); i >= 0 {
+		i := indexKey(rows, before[at].key)
+		if i >= 0 {
 			s.cursor += i - at
+		} else {
+			for i < 0 && at > 0 {
+				if at--; before[at].key != "" && before[at].table == nil {
+					i = indexKey(rows, before[at].key)
+				}
+			}
+			s.cursor = max(i, 0) // the first row is a header
 		}
 	}
 	// The columns of the open tables can be old. Closed tables load again when
@@ -228,7 +238,7 @@ func (a *App) detailLoaded(m detailMsg) {
 	if d == nil || d.req != m.req {
 		return
 	}
-	before := s.rows()
+	before, first := s.rows(), d.loading
 	d.loading, d.table = false, m.table
 	if m.err != nil {
 		d.err = m.err.Error()
@@ -238,7 +248,8 @@ func (a *App) detailLoaded(m detailMsg) {
 	if at < 0 || s.cursor <= at {
 		return
 	}
-	// The new rows replace the old rows. The cursor stays on its node.
+	// The new rows replace the old rows. The cursor stays on its node, or goes
+	// to the table if that node is gone.
 	end := at + 1
 	for end < len(before) && before[end].depth > before[at].depth {
 		end++
@@ -248,11 +259,11 @@ func (a *App) detailLoaded(m detailMsg) {
 		s.cursor += more
 		return
 	}
-	text := before[s.cursor].text
-	if i := slices.IndexFunc(after[at+1:end+more], func(n node) bool { return n.text == text }); i >= 0 {
-		s.cursor = at + 1 + i
+	if first { // the first column takes the place of "Loading…"
+		return
 	}
-	s.cursor = min(s.cursor, end+more-1)
+	text := before[s.cursor].text
+	s.cursor = at + 1 + slices.IndexFunc(after[at+1:end+more], func(n node) bool { return n.text == text })
 }
 
 // schemaKey handles the keys of the panel. enter connects, opens a group or
@@ -311,26 +322,23 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	return nil
 }
 
-func (a *App) schemaTitle() string {
-	c, ok := a.lookup(a.current())
-	if !ok {
+func (c shownConn) schemaTitle() string {
+	if c.Name == "" {
 		return "Schema"
 	}
 	return "Schema " + c.Name + " (" + c.Driver + ")"
 }
 
-func (a *App) schemaView(w, h int) []string {
-	name, err := a.connFor(a.tab())
-	c := a.view()
-	s := &c.schema
+func (c shownConn) schemaView(w, h int, focused bool) []string {
+	s := &c.state.schema
 	switch {
-	case err != nil:
-		return wrap(err.Error(), w, h)
-	case name == "":
+	case c.err != nil:
+		return wrap(c.err.Error(), w, h)
+	case c.Name == "":
 		return wrap("No connection", w, h)
 	case s.err != "":
 		return wrap(s.err+"\nPress enter to try again", w, h)
-	case c.opening:
+	case c.state.opening:
 		return wrap("Connecting…", w, h)
 	case s.loading && !s.loaded:
 		return wrap("Loading…", w, h)
@@ -340,7 +348,7 @@ func (a *App) schemaView(w, h int) []string {
 		return wrap("No tables", w, h)
 	}
 	rows := s.rows()
-	return s.view(len(rows), w, h, a.focus == schemaID, func(i int) string {
+	return s.view(len(rows), w, h, focused, func(i int) string {
 		n := rows[i]
 		mark := "  "
 		if n.key != "" {

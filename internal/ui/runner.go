@@ -59,7 +59,8 @@ func planStatement(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 }
 
 // planLine runs only the text of the line at the byte offset. It asks if the
-// full text does not have the same statements at the same offsets.
+// full text does not have the same statements at the same offsets. Comments
+// before a statement are not a difference.
 func planLine(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 	start := strings.LastIndexByte(src[:offset], '\n') + 1
 	line, _, _ := strings.Cut(src[start:], "\n")
@@ -72,11 +73,27 @@ func planLine(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 		s := &p.Statements[i]
 		s.Start, s.End = s.Start+start, s.End+start
 		s.Line += strings.Count(src[:start], "\n")
-		if !slices.ContainsFunc(full, func(f sqltext.Statement) bool { return f.Start == s.Start && f.Text == s.Text }) {
+		if !slices.ContainsFunc(full, func(f sqltext.Statement) bool {
+			return f.Start <= s.Start && f.Start+len(f.Text) == s.Start+len(s.Text) &&
+				sqltext.TrimComments(d, f.Text) == sqltext.TrimComments(d, s.Text) &&
+				!hasHint(d, src[f.Start:s.Start])
+		}) {
 			p.Question = "This line is part of a longer statement. Run only this line?"
 		}
 	}
 	return p, nil
+}
+
+// hasHint tells if the comments can change the run of the statement after them.
+func hasHint(d sqltext.Dialect, comments string) bool {
+	hint := func(s string) bool { return strings.Contains(comments, s) }
+	switch d {
+	case sqltext.Postgres:
+		return hint("/*+")
+	case sqltext.MySQL:
+		return hint("/*+") || hint("/*!") || hint("/*M!") // the last one is for MariaDB
+	}
+	return false
 }
 
 func dialectOf(c workspace.Connection) sqltext.Dialect {
@@ -197,7 +214,7 @@ func (a *App) target(key, text string) (workspace.Connection, bool) {
 	name, err := a.connOf(key, text)
 	switch {
 	case err != nil:
-		a.msg = err.Error()
+		a.note(err.Error())
 	case name == "":
 		a.listConns(key)
 	default:
@@ -232,7 +249,7 @@ func (a *App) runEditor(k string) tea.Cmd {
 		p, err = planStatement(d, text, t.Offset())
 	}
 	p.Conn = c.Name
-	return a.request(p, err, t, text)
+	return a.request(p, err, filepath.Base(t.file.Path), t, text)
 }
 
 // diskMsg is the text of a file that the user runs from the Files panel.
@@ -255,24 +272,28 @@ func (a *App) readRun(path, name string) tea.Cmd {
 func (a *App) runFile(m diskMsg) {
 	switch {
 	case m.err != nil:
-		a.msg = "Cannot read " + m.name + ": " + reason(m.err)
+		a.note("Cannot read " + m.name + ": " + reason(m.err))
 		return
 	// The next key must not answer a question that the user did not see.
 	case m.input != a.inputs || a.dialog != nil:
-		a.msg = m.name + " did not run. Press r again."
+		a.note(m.name + " did not run. Press r again.")
 		return
 	}
-	c, ok := a.target(a.choiceKey(m.path), m.file.Text)
+	key, different := a.choiceKey(m.path), false
+	if i := a.findTab(m.path); i >= 0 {
+		key, different = a.tabs[i].connKey, a.tabs[i].Text() != m.file.Text
+	}
+	c, ok := a.target(key, m.file.Text)
 	if !ok {
 		return
 	}
 	p, err := planFile(dialectOf(c), m.file.Text)
 	p.Conn = c.Name
 	p.Question = fmt.Sprintf("Run %s on %s? It has %s.", m.name, c.Name, count(len(p.Statements), "statement"))
-	if i := a.findTab(m.path); i >= 0 && a.tabs[i].Dirty() {
-		p.Question += " The unsaved text in the tab does not run."
+	if different {
+		p.Question += " The text in the tab is different and does not run."
 	}
-	a.request(p, err, nil, "") // it only asks
+	a.request(p, err, m.name, nil, "") // it only asks
 }
 
 func count(n int, what string) string {
@@ -285,13 +306,13 @@ func count(n int, what string) string {
 type startMsg struct{ r *run }
 
 // request runs the plan, or asks first. t is the tab with the text, or nil.
-func (a *App) request(p runPlan, err error, t *tab, text string) tea.Cmd {
+func (a *App) request(p runPlan, err error, file string, t *tab, text string) tea.Cmd {
 	if err != nil {
-		a.msg = err.Error()
+		a.note(err.Error())
 		return nil
 	}
 	r := newRun(p)
-	r.tab, r.text = t, text
+	r.file, r.tab, r.text = file, t, text
 	if p.Question == "" || a.conns[p.Conn].running() {
 		return a.startRun(r)
 	}
@@ -307,6 +328,8 @@ type run struct {
 	cancel context.CancelFunc
 
 	// Only the UI uses these.
+	file    string // the name for messages
+	notice  string // the message at the start, or ""
 	tab     *tab   // the tab of the text, or nil
 	text    string // the text of the tab at the key press
 	started bool
@@ -392,13 +415,13 @@ func (a *App) startRun(r *run) tea.Cmd {
 		return nil
 	}
 	if a.conns[r.plan.Conn].running() {
-		a.msg = busyText
+		a.note(busyText)
 		return nil
 	}
 	d, cmd := a.conn(r.plan.Conn)
 	s := a.conns[r.plan.Conn]
 	if s == nil {
-		a.msg = fmt.Sprintf("Unknown connection %q", r.plan.Conn)
+		a.note(fmt.Sprintf("Unknown connection %q", r.plan.Conn))
 		return nil
 	}
 	// The run takes the place of the table and of the old results.
@@ -409,6 +432,10 @@ func (a *App) startRun(r *run) tea.Cmd {
 	s.grid.SetResult(db.Result{})
 	s.run = r
 	r.ctx, r.cancel = context.WithCancel(a.ctx)
+	if r.plan.Conn != a.current() { // the panels do not show this run
+		r.notice = "Running " + r.file + " on " + r.plan.Conn
+		a.note(r.notice)
+	}
 	if d != nil {
 		return r.start(d, a.w.MaxRows)
 	}
@@ -470,8 +497,9 @@ func (a *App) runNews(r *run) tea.Cmd {
 			}
 		}
 	}
+	a.msg = strings.TrimPrefix(strings.TrimPrefix(a.msg, r.notice), noteGap)
 	if !visible || r.plan.Conn != a.current() {
-		a.msg = r.plan.Conn + ": " + text
+		a.note(r.plan.Conn + ": " + text)
 	}
 	r.tab, r.text = nil, ""
 	if s.db == nil {
