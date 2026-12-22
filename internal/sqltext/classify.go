@@ -136,7 +136,8 @@ func EditableTable(d Dialect, stmt string) (schema, table string, ok bool) {
 		switch word(t, i) {
 		case "NULL", "TRUE", "FALSE", "USER", "SESSION_USER", "SYSTEM_USER", "SYSDATE",
 			"CURRENT_USER", "CURRENT_ROLE", "CURRENT_CATALOG", "CURRENT_SCHEMA",
-			"CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP":
+			"CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP",
+			"UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP":
 			return "", "", false // a value, not a column
 		case "*":
 		default:
@@ -197,7 +198,7 @@ func name(d Dialect, t []token, i int) (string, bool) {
 		closing = "`"
 	case s[0] == '[' && d == SQLite:
 		closing = "]"
-	case isWord(s[0]) && (s[0] < '0' || s[0] > '9'):
+	case isPlain(s):
 		if d == Postgres {
 			// PostgreSQL changes only the ASCII letters to lower case.
 			s = strings.Map(func(r rune) rune {
@@ -219,4 +220,14 @@ func name(d Dialect, t []token, i int) (string, bool) {
 		s = strings.ReplaceAll(s, closing+closing, closing)
 	}
 	return s, true
+}
+
+// isPlain tells if s is a name without quotes. A token such as E'x' is not.
+func isPlain(s string) bool {
+	for i := range len(s) {
+		if !isWord(s[i]) && s[i] != '$' {
+			return false
+		}
+	}
+	return s[0] != '$' && (s[0] < '0' || s[0] > '9')
 }

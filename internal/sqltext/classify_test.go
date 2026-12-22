@@ -124,9 +124,9 @@ func TestEditableTable(t *testing.T) {
 			"SELECT * FROM a; DELETE FROM b", "SELECT * FROM a WHERE 1; SELECT 2",
 			"WITH a AS (SELECT 1) SELECT * FROM a", "DELETE FROM a", "",
 		},
-		Postgres: {"SELECT * FROM ONLY a", "SELECT * FROM [a]", "SELECT * FROM `a`", `SELECT * FROM U&"a"`},
+		Postgres: {"SELECT id, E'x' FROM t", "SELECT * FROM E'x'", "SELECT * FROM ONLY a", "SELECT * FROM [a]", "SELECT * FROM `a`", `SELECT * FROM U&"a"`},
 		MySQL: {
-			`SELECT * FROM "a"`, `SELECT "id" FROM a`, "SELECT * FROM a$b",
+			"SELECT UTC_DATE FROM t", "SELECT utc_time FROM t", "SELECT UTC_TIMESTAMP FROM t", `SELECT * FROM "a"`, `SELECT "id" FROM a`, "SELECT * FROM a$b",
 			"SELECT * FROM a /*! JOIN b */", "SELECT * FROM a WHERE 1 /*!UNION SELECT * FROM b*/",
 			"SELECT * FROM a WHERE 1 /*M! UNION SELECT * FROM b */",
 		},
