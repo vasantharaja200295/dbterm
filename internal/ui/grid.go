@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"dbterm/internal/db"
 )
@@ -55,17 +54,11 @@ func head(s string, w int) string {
 	return s
 }
 
-// fit cleans s, and cuts or fills it to exactly w columns.
-func fit(s string, w int) string {
-	s = ansi.Truncate(cleanCell(head(s, w)), max(w, 0), "…")
-	return s + strings.Repeat(" ", max(w-ansi.StringWidth(s), 0))
-}
-
 // wrap breaks a message into h lines of w columns at most.
 func wrap(s string, w, h int) []string {
 	var out []string
 	for _, part := range strings.Split(head(s, w*h), "\n") {
-		for _, line := range strings.Split(ansi.Wrap(cleanCell(part), max(w, 1), ""), "\n") {
+		for _, line := range strings.Split(widths.Wrap(cleanCell(part), max(w, 1), ""), "\n") {
 			if len(out) < h {
 				out = append(out, fit(line, w))
 			}
@@ -85,10 +78,15 @@ type grid struct {
 // SetResult shows a new result.
 func (g *grid) SetResult(r db.Result) {
 	*g = grid{res: r, widths: make([]int, len(r.Columns))}
-	for i, name := range r.Columns {
+	g.measureAll()
+}
+
+// measureAll sets the column widths from the names and all rows.
+func (g *grid) measureAll() {
+	for i, name := range g.res.Columns {
 		g.widths[i] = width(name)
 	}
-	g.measure(r.Rows)
+	g.measure(g.res.Rows)
 }
 
 // add puts more rows of the same columns at the end.
@@ -114,7 +112,7 @@ func (g *grid) measure(rows [][]db.Cell) {
 
 // width is the column width that a value needs.
 func width(s string) int {
-	return max(min(ansi.StringWidth(cleanCell(head(s, maxColW))), maxColW), 1)
+	return max(min(widths.StringWidth(cleanCell(head(s, maxColW))), maxColW), 1)
 }
 
 // Selected returns the row and the column of the cursor.

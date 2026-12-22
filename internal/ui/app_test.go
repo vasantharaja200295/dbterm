@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"dbterm/internal/db"
 	"dbterm/internal/workspace"
 )
 
@@ -371,5 +373,160 @@ func TestProgramQuits(t *testing.T) {
 		tea.WithWindowSize(100, 30), tea.WithoutSignals())
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+var hard = []string{"👨‍👩‍👧‍👦", "👍🏽", "⚠️", "हिन्दी", "தமிழ்", "日本語"}
+
+// Each line has the exact width in the width method that the renderer uses.
+func TestWidthModes(t *testing.T) {
+	all := strings.Join(hard, "")
+	root := t.TempDir()
+	for _, s := range hard {
+		write(t, filepath.Join(root, s+strings.Repeat(s, 8)+".sql"), "")
+		write(t, filepath.Join(root, s+".sql"), "")
+	}
+	statements := []string{}
+	columns, values := []string{}, []string{}
+	for i, s := range hard {
+		columns = append(columns, `"`+s+strconv.Itoa(i)+`" TEXT`)
+		values = append(values, "'"+s+s+s+"'")
+		statements = append(statements, `CREATE TABLE "`+s+strings.Repeat(all, i)+`" (x)`)
+	}
+	statements = append(statements,
+		`CREATE TABLE "0" (`+strings.Join(columns, ", ")+`)`,
+		`INSERT INTO "0" VALUES (`+strings.Join(values, ", ")+`)`)
+	path := filepath.Join(t.TempDir(), "app.db")
+	makeDB(t, path, statements...)
+	a := start(t, load(t, root), "", path)
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	send(a, "alt+2", "enter", "down", "right", "enter", "alt+4")
+
+	check := func(name string, m ansi.Method) {
+		for _, k := range []string{"home", "right", "right", "right", "end"} {
+			send(a, k)
+			for i, line := range strings.Split(screen(a), "\n") {
+				if got := m.StringWidth(line); got != 80 {
+					t.Errorf("%s, key %s, line %d: width %d: %q", name, k, i, got, line)
+				}
+			}
+		}
+		send(a, "home")
+	}
+	report := func(v ansi.ModeSetting) {
+		a.Update(tea.ModeReportMsg{Mode: ansi.ModeUnicodeCore, Value: v})
+	}
+	check("start", ansi.WcWidth)
+	report(ansi.ModeNotRecognized)
+	check("not recognized", ansi.WcWidth)
+	report(ansi.ModePermanentlyReset)
+	check("permanently reset", ansi.WcWidth)
+	wide := a.grid.widths[0]
+	report(ansi.ModeReset)
+	check("grapheme", ansi.GraphemeWidth)
+	if a.grid.widths[0] >= wide {
+		t.Error("the columns are not measured again:", wide, a.grid.widths[0])
+	}
+}
+
+func twoTables(t *testing.T) *App {
+	path := filepath.Join(t.TempDir(), "app.db")
+	makeDB(t, path,
+		`CREATE TABLE alpha (a INTEGER, b INTEGER, c INTEGER)`, `INSERT INTO alpha VALUES (1, 2, 3)`,
+		`CREATE TABLE beta (z TEXT)`, `INSERT INTO beta VALUES ('beta row')`)
+	a := start(t, load(t, t.TempDir()), "", path)
+	send(a, "alt+2", "enter")
+	return a
+}
+
+func TestStalePage(t *testing.T) {
+	a := twoTables(t)
+	name := a.current()
+	first := a.openTable(name, "", "alpha")()
+	settle(a, a.openTable(name, "", "beta"))
+	a.Update(first)
+	if got := a.grid.res.Columns; len(got) != 1 || got[0] != "z" || len(a.grid.res.Rows) != 1 {
+		t.Error("the old page is on the screen:", got, a.grid.res.Rows)
+	}
+
+	first = a.openTable(name, "", "alpha")()
+	a.openTable(name, "", "beta")
+	second := a.openTable(name, "", "alpha")
+	a.Update(first)
+	if len(a.grid.res.Columns) != 0 || !a.table.loading {
+		t.Error("the first request of alpha is accepted:", a.grid.res.Columns)
+	}
+	settle(a, second)
+	if len(a.grid.res.Rows) != 1 {
+		t.Error("no rows", a.table.err)
+	}
+}
+
+func TestOldTableIsCancelled(t *testing.T) {
+	a := twoTables(t)
+	old := a.openTable(a.current(), "", "alpha")
+	a.openTable(a.current(), "", "beta")
+	if err := old().(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
+		t.Error("the old load is not cancelled:", err)
+	}
+}
+
+func TestSameTableLoadsOnce(t *testing.T) {
+	a := twoTables(t)
+	send(a, "down")
+	_, first := a.Update(keyMsg("enter"))
+	_, second := a.Update(keyMsg("enter"))
+	if first == nil || second != nil {
+		t.Error("want exactly one load")
+	}
+	settle(a, first)
+}
+
+func TestStaleTableList(t *testing.T) {
+	a := twoTables(t)
+	name := a.current()
+	a.schema = schemaPanel{conn: name}
+	first := a.loadTables()().(tablesMsg)
+	first.tables = []db.Table{{Name: "old"}}
+	a.schema = schemaPanel{conn: name}
+	second := a.loadTables()
+	a.Update(first)
+	if a.schema.loaded || len(a.schema.tables) != 0 {
+		t.Error("the old table list is accepted:", a.schema.tables)
+	}
+	settle(a, second)
+	if len(a.schema.tables) != 2 {
+		t.Error(a.schema.tables)
+	}
+}
+
+func TestStaleDetail(t *testing.T) {
+	a := twoTables(t)
+	key := a.schema.rows()[1].key
+	first := a.loadDetail(key, "", "alpha")().(detailMsg)
+	a.schema.details = nil // a new tree asks again
+	second := a.loadDetail(key, "", "alpha")
+	a.Update(first)
+	if !a.schema.details[key].loading {
+		t.Error("the old columns are accepted")
+	}
+	settle(a, second)
+	if d := a.schema.details[key]; d.loading || len(d.table.Columns) != 3 {
+		t.Error("no columns")
+	}
+}
+
+func TestCursorStaysOnNode(t *testing.T) {
+	a := twoTables(t)
+	send(a, "down")
+	_, columns := a.Update(keyMsg("right")) // alpha; the columns are not there yet
+	send(a, "down", "down")                 // beta
+	node := func() string { return a.schema.rows()[a.schema.cursor].text }
+	if node() != "beta" {
+		t.Fatal(node())
+	}
+	settle(a, columns)
+	if node() != "beta" {
+		t.Error("the cursor moved to", node())
 	}
 }

@@ -199,9 +199,16 @@ func (a *App) detailLoaded(m detailMsg) {
 	if m.conn != a.schema.conn || d == nil || d.req != m.req {
 		return
 	}
+	// The new rows replace one row. The cursor stays on its node.
+	s := &a.schema
+	before := s.rows()
+	at := slices.IndexFunc(before, func(n node) bool { return n.key == m.key })
 	d.loading, d.table = false, m.table
 	if m.err != nil {
 		d.err = m.err.Error()
+	}
+	if at >= 0 && s.cursor > at+1 {
+		s.cursor += len(s.rows()) - len(before)
 	}
 }
 

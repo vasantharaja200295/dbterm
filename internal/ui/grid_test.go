@@ -34,19 +34,24 @@ func TestGridWidth(t *testing.T) {
 	r.Rows = [][]db.Cell{row, nulls, row}
 	var g grid
 	g.SetResult(r)
-	for _, w := range []int{1, 7, 41, 74, 200} {
-		for _, k := range []string{"home", "right", "right", "end", "left"} {
-			g.key(k, 5)
-			lines := strings.Split(g.View(w, 6), "\n")
-			if len(lines) != 6 {
-				t.Fatalf("w=%d: %d lines", w, len(lines))
-			}
-			for _, line := range lines {
-				if got := ansi.StringWidth(line); got != w {
-					t.Errorf("w=%d key=%s: width %d: %q", w, k, got, ansi.Strip(line))
+	defer func() { widths = ansi.WcWidth }()
+	for _, method := range []ansi.Method{ansi.WcWidth, ansi.GraphemeWidth} {
+		widths = method
+		g.measureAll()
+		for _, w := range []int{1, 7, 41, 74, 200} {
+			for _, k := range []string{"home", "right", "right", "end", "left"} {
+				g.key(k, 5)
+				lines := strings.Split(g.View(w, 6), "\n")
+				if len(lines) != 6 {
+					t.Fatalf("w=%d: %d lines", w, len(lines))
 				}
-				if strings.Contains(line, "\x1b[2J") || strings.Contains(line, "\x07") {
-					t.Errorf("raw control text: %q", line)
+				for _, line := range lines {
+					if got := method.StringWidth(line); got != w {
+						t.Errorf("w=%d key=%s: width %d: %q", w, k, got, ansi.Strip(line))
+					}
+					if strings.Contains(line, "\x1b[2J") || strings.Contains(line, "\x07") {
+						t.Errorf("raw control text: %q", line)
+					}
 				}
 			}
 		}

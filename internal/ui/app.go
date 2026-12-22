@@ -71,6 +71,7 @@ type App struct {
 
 // New makes the app. openFile and sqlitePath can be "".
 func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
+	widths = ansi.WcWidth // the start method of the renderer
 	a := &App{w: w, conns: map[string]*connState{}}
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	if openFile != "" {
@@ -194,6 +195,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = m.Width, m.Height
+	case tea.ModeReportMsg:
+		a.followRenderer(m.Mode, m.Value)
 	case tea.KeyPressMsg:
 		cmd = a.key(m.String())
 	case connMsg:
@@ -293,10 +296,10 @@ func frame(title string, w, h int, focused bool, lines []string) []string {
 	if focused {
 		color, titleStyle = accent, accent+bold+reverse
 	}
-	title = ansi.Truncate(cleanCell(head(title, w)), w-4, "…")
+	title = cut(cleanCell(head(title, w)), w-4)
 	out := make([]string, 0, h)
 	out = append(out, color+"┌ "+reset+titleStyle+title+reset+color+" "+
-		strings.Repeat("─", max(w-4-ansi.StringWidth(title), 0))+"┐"+reset)
+		strings.Repeat("─", max(w-4-widths.StringWidth(title), 0))+"┐"+reset)
 	side := color + "│" + reset
 	for i := range h - 2 {
 		line := strings.Repeat(" ", w-2)
