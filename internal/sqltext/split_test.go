@@ -94,6 +94,11 @@ func TestAtComments(t *testing.T) {
 		{"second comment line", "SELECT 1; -- a\n-- |b\nSELECT 2;", "SELECT 2"},
 		{"block comment from delimiter line", "SELECT 1; /* a\n |b */\nDELETE FROM t;", ""},
 		{"delimiter line below comment", "|;\nSELECT 2;", ""},
+		{"at end of block comment from delimiter line", "SELECT 1; /* a\nb */|\nDELETE FROM t;", ""},
+		{"after block comment from delimiter line", "SELECT 1; /* a\nb */ |\nDELETE FROM t;", ""},
+		{"comment after that block comment", "SELECT 1; /* a\nb */| -- c\nDELETE FROM t;", ""},
+		{"line below that block comment", "SELECT 1; /* a\nb */\n-- c|\nDELETE FROM t;", "DELETE FROM t"},
+		{"token on the line of that block comment", "SELECT 1; /* a\nb */ |DELETE FROM t;", "DELETE FROM t"},
 		{"indent", "SELECT 1;\n|  SELECT 2;", "SELECT 2"},
 		{"comment only, no statement after", "SELECT 1;\n-- e|nd", ""},
 		{"comment only part", "-- |x\n;\nDELETE FROM t;", ""},
@@ -101,11 +106,8 @@ func TestAtComments(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			before, after, _ := strings.Cut(c.src, "|")
 			s, ok := At(SQLite, before+after, len(before))
-			got := s.Text // only the last line, without the comments
-			if i := strings.LastIndex(got, "\n"); i >= 0 {
-				got = got[i+1:]
-			}
-			if got != c.want || ok != (c.want != "") {
+			// Text starts with the comments above the statement.
+			if ok != (c.want != "") || !strings.HasSuffix(s.Text, c.want) {
 				t.Fatalf("got %q %v, want %q", s.Text, ok, c.want)
 			}
 		})

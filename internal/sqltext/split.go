@@ -137,12 +137,13 @@ func At(d Dialect, src string, offset int) (Statement, bool) {
 		}
 	}
 	if prev.Text != "" {
-		// A comment that starts on the delimiter line belongs to prev.
+		// The delimiter line belongs to prev. A comment that starts on it
+		// extends it to the line where the comment ends.
 		i := prev.End
-		for end, _ := scan(d, src, i); end <= offset; end, _ = scan(d, src, i) {
-			i = end
+		for i < token && src[i] != '\n' {
+			i, _ = scan(d, src, i)
 		}
-		if !strings.Contains(src[prev.End:i], "\n") {
+		if offset <= i {
 			return Statement{}, false
 		}
 	}
