@@ -3,11 +3,15 @@ package ui
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -84,12 +88,16 @@ type App struct {
 	open   string // the file argument
 	msg    string // a short message; the next key clears it
 	inputs int    // counts keys, pastes and opens, to find a late file read
+
+	store  *workspace.Store // nil: no saved state and no history
+	writes sync.WaitGroup   // the history writes of the runs
+	gen    int              // counts workspace switches
 }
 
-// New makes the app. openFile and sqlitePath can be "".
-func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
+// New makes the app. openFile and sqlitePath can be "". store can be nil.
+func New(w *workspace.Workspace, openFile, sqlitePath string, store *workspace.Store) *App {
 	widths = ansi.WcWidth // the start method of the renderer
-	a := &App{w: w, conns: map[string]*connState{}, open: openFile}
+	a := &App{w: w, conns: map[string]*connState{}, open: openFile, store: store}
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	if openFile != "" {
 		if rel, err := filepath.Rel(w.Root, openFile); err == nil {
@@ -107,15 +115,237 @@ func New(w *workspace.Workspace, openFile, sqlitePath string) *App {
 		}
 		a.temp = &workspace.Connection{Name: name, Driver: "sqlite", Path: sqlitePath}
 	}
+	// The tabs come back before the first key, so a fast quit keeps them.
+	// With a database argument there is no saved state.
+	saved := store
+	if a.temp != nil {
+		saved = nil
+	}
+	a.restore(readSession(saved, w))
 	return a
 }
 
 // Init reads the file list and the file argument.
 func (a *App) Init() tea.Cmd {
 	if a.open == "" {
-		return a.loadFiles()
+		return a.tag(a.loadFiles())
 	}
-	return tea.Batch(a.loadFiles(), a.readFile(a.open, false))
+	return a.tag(tea.Batch(a.loadFiles(), a.readFile(a.open, false)))
+}
+
+// wsMsg is a message of a command, with the workspace that started it.
+type wsMsg struct {
+	gen int
+	msg tea.Msg
+}
+
+var ownPackage = reflect.TypeOf(App{}).PkgPath()
+
+// tag marks the messages of this package that cmd returns. A message of an old
+// workspace must not change the new one. Messages of other packages are for
+// Bubble Tea, so they stay as they are.
+func (a *App) tag(cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	gen := a.gen
+	var mark func(tea.Cmd) tea.Cmd
+	mark = func(cmd tea.Cmd) tea.Cmd {
+		if cmd == nil {
+			return nil
+		}
+		return func() tea.Msg {
+			m := cmd()
+			if batch, ok := m.(tea.BatchMsg); ok {
+				for i := range batch {
+					batch[i] = mark(batch[i])
+				}
+				return batch
+			}
+			if t := reflect.TypeOf(m); t != nil && t.PkgPath() == ownPackage {
+				return wsMsg{gen, m}
+			}
+			return m
+		}
+	}
+	return mark(cmd)
+}
+
+// session is a workspace with its saved state and the files of its tabs.
+type session struct {
+	w     *workspace.Workspace
+	state workspace.State
+	files []*workspace.File // for each of state.OpenFiles; nil if it is gone
+}
+
+// readSession reads the saved state of w. store can be nil.
+func readSession(store *workspace.Store, w *workspace.Workspace) session {
+	s := session{w: w}
+	if store == nil {
+		return s
+	}
+	s.state = store.Load(w.Root)
+	for _, rel := range s.state.OpenFiles {
+		var f *workspace.File
+		if path := filepath.FromSlash(rel); filepath.IsLocal(path) {
+			f, _ = workspace.ReadFile(filepath.Join(w.Root, path)) // nil after an error
+		}
+		s.files = append(s.files, f)
+	}
+	return s
+}
+
+// restore opens the saved tabs and choices, and makes the workspace recent.
+func (a *App) restore(s session) {
+	if a.store == nil {
+		return
+	}
+	if err := a.store.Visit(a.w.Root); err != nil {
+		a.note("Cannot save the state: " + reason(err))
+	}
+	for rel, name := range s.state.Conns {
+		if _, ok := a.lookup(name); ok {
+			if a.choices == nil {
+				a.choices = map[string]string{}
+			}
+			a.choices[filepath.Join(a.w.Root, filepath.FromSlash(rel))] = name
+		}
+	}
+	for i, f := range s.files {
+		if f == nil || a.findTab(f.Path) >= 0 {
+			continue
+		}
+		t, block := editTab(f)
+		if block != "" {
+			continue
+		}
+		t.connKey = a.choiceKey(f.Path)
+		offset := max(min(s.state.Cursors[s.state.OpenFiles[i]], len(f.Text)), 0)
+		for offset > 0 && offset < len(f.Text) && !utf8.RuneStart(f.Text[offset]) {
+			offset--
+		}
+		t.set(snapshot{f.Text, offset})
+		a.tabs = append(a.tabs, t)
+		if i <= s.state.Active {
+			a.active = len(a.tabs) - 1
+		}
+	}
+}
+
+// saveState writes the tabs and the choices. Unsaved text is not part of it.
+func (a *App) saveState() error {
+	if a.store == nil || a.temp != nil {
+		return nil
+	}
+	s := workspace.State{Cursors: map[string]int{}, Conns: map[string]string{}}
+	relative := func(path string) (string, bool) {
+		rel, err := filepath.Rel(a.w.Root, path)
+		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
+	}
+	for i, t := range a.tabs {
+		if i == a.active {
+			s.Active = len(s.OpenFiles)
+		}
+		if rel, ok := relative(t.file.Path); ok && !t.file.IsNew() {
+			s.OpenFiles = append(s.OpenFiles, rel)
+			s.Cursors[rel] = t.Offset()
+		}
+	}
+	s.Active = max(min(s.Active, len(s.OpenFiles)-1), 0)
+	for path, name := range a.choices {
+		if rel, ok := relative(path); ok {
+			s.Conns[rel] = name
+		}
+	}
+	return a.store.Save(a.w.Root, s)
+}
+
+// askSwitch handles ctrl+o: it shows the other recent workspaces.
+func (a *App) askSwitch() {
+	var roots []string
+	if a.store != nil {
+		for _, root := range a.store.Recent() {
+			if info, err := os.Stat(root); err == nil && info.IsDir() && !workspace.SameRoot(root, a.w.Root) {
+				roots = append(roots, root)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		a.msg = "No other workspace. Start dbterm with a folder to add one."
+		return
+	}
+	a.dialog = &dialog{title: "Workspaces", question: "Switch to:"}
+	for _, root := range roots { // the end of a long path tells the most
+		a.dialog.items = append(a.dialog.items, cutLeft(cleanCell(root), min(a.width-4, 70)))
+	}
+	a.dialog.pick = func(i int) tea.Cmd { return a.loadWorkspace(roots[i]) }
+}
+
+// loadedMsg is the new workspace of a switch.
+type loadedMsg struct {
+	session session
+	input   int // App.inputs at the start of the load
+	err     error
+}
+
+type switchMsg struct{ session session }
+
+// loadWorkspace reads the new workspace. The old one stays until this is done.
+func (a *App) loadWorkspace(root string) tea.Cmd {
+	input, store := a.inputs, a.store
+	return func() tea.Msg {
+		w, err := workspace.Load(root)
+		if err == nil { // Load accepts a folder that is gone
+			_, err = os.ReadDir(w.Root)
+		}
+		if err != nil {
+			return loadedMsg{err: err, input: input}
+		}
+		// The new workspace has no database argument.
+		return loadedMsg{session: readSession(store, w), input: input}
+	}
+}
+
+func (a *App) loaded(m loadedMsg) tea.Cmd {
+	switch {
+	case a.quitting:
+		return nil
+	case m.err != nil:
+		a.note("Cannot switch: " + m.err.Error())
+		return nil
+	// The next key must not answer a question that the user did not see.
+	case m.input != a.inputs || a.dialog != nil:
+		a.note("The workspace did not switch. Press ctrl+o again.")
+		return nil
+	}
+	reasons := a.quitReasons()
+	if len(reasons) == 0 {
+		return a.switchTo(m.session)
+	}
+	name := filepath.Base(m.session.w.Root)
+	a.ask("Switch to "+name+"? "+strings.Join(reasons, " "), func() tea.Msg { return switchMsg{m.session} })
+	return nil
+}
+
+// switchTo saves and closes the old workspace and shows the new one.
+func (a *App) switchTo(s session) tea.Cmd {
+	if a.quitting {
+		return nil
+	}
+	saveErr := a.saveState()
+	closeOld := a.closeAll()
+	a.gen++ // the messages of the old workspace are late now
+	a.ctx, a.stop = context.WithCancel(context.Background())
+	a.w, a.temp, a.conns = s.w, nil, map[string]*connState{}
+	a.files, a.focus, a.dialog = filesPanel{}, filesID, nil
+	a.choices, a.picked, a.open, a.msg = nil, "", "", ""
+	a.tabs, a.active = nil, 0
+	a.restore(s)
+	a.resize()
+	if saveErr != nil {
+		a.note("Cannot save the state: " + reason(saveErr))
+	}
+	return tea.Batch(func() tea.Msg { closeOld(); return nil }, a.loadFiles())
 }
 
 func (a *App) next() int {
@@ -142,6 +372,12 @@ func (a *App) note(s string) {
 		s += noteGap + a.msg
 	}
 	a.msg = s
+}
+
+// drop removes a note from the message. The note can be at any position.
+func (a *App) drop(s string) {
+	all := strings.Replace(noteGap+a.msg+noteGap, noteGap+s+noteGap, noteGap, 1)
+	a.msg = strings.TrimSuffix(strings.TrimPrefix(all, noteGap), noteGap)
 }
 
 // shownConn is the current connection in one draw. It has no name if there is
@@ -224,7 +460,7 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	}
 	s.db = m.db
 	if waits {
-		return tea.Batch(s.run.start(s.db, a.w.MaxRows), a.loadTables(m.name))
+		return tea.Batch(a.start(s.run, s.db), a.loadTables(m.name))
 	}
 	return a.loadTables(m.name)
 }
@@ -236,6 +472,19 @@ func (a *App) quit() tea.Cmd {
 		return tea.Quit
 	}
 	a.quitting = true
+	// The save is here, so that a second ctrl+q does not lose it. An error
+	// does not stop the quit.
+	_ = a.saveState()
+	closeDBs := a.closeAll()
+	return func() tea.Msg {
+		closeDBs(&a.writes)
+		return tea.QuitMsg{}
+	}
+}
+
+// closeAll cancels all work. It returns a function that closes the databases
+// and waits for the given writes, for closeLimit at most.
+func (a *App) closeAll() func(...*sync.WaitGroup) {
 	a.stop()
 	var open []*db.DB
 	for _, s := range a.conns {
@@ -243,11 +492,14 @@ func (a *App) quit() tea.Cmd {
 			open = append(open, s.db)
 		}
 	}
-	return func() tea.Msg {
+	return func(writes ...*sync.WaitGroup) {
 		closed := make(chan struct{})
 		go func() {
 			for _, d := range open {
 				d.Close()
+			}
+			for _, w := range writes {
+				w.Wait()
 			}
 			close(closed)
 		}()
@@ -255,12 +507,19 @@ func (a *App) quit() tea.Cmd {
 		case <-closed:
 		case <-time.After(closeLimit):
 		}
-		return tea.QuitMsg{}
 	}
 }
 
 // Update handles one message.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m, ok := msg.(wsMsg); ok {
+		// A late connect still comes through, because it must close its
+		// database. connected does that.
+		if _, connect := m.msg.(connMsg); m.gen != a.gen && !connect {
+			return a, nil
+		}
+		msg = m.msg
+	}
 	var cmd tea.Cmd
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -305,8 +564,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.detailLoaded(m)
 	case pageMsg:
 		a.pageLoaded(m)
+	case historyMsg:
+		a.showHistory(m)
+	case loadedMsg:
+		cmd = a.loaded(m)
+	case switchMsg:
+		cmd = a.switchTo(m.session)
 	}
-	return a, cmd
+	return a, a.tag(cmd)
 }
 
 func (a *App) small() bool { return a.width < minWidth || a.height < minHeight }
@@ -342,6 +607,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return a.cancelRun()
 	case "ctrl+t":
 		a.askConn()
+	case "ctrl+o":
+		a.askSwitch()
+	case "alt+h":
+		return a.loadHistory()
 	case "ctrl+pgup", "ctrl+pgdown":
 		if n := len(a.tabs); n > 0 {
 			step := 1
@@ -371,8 +640,10 @@ func (a *App) paste(s string) {
 	switch {
 	case a.quitting || a.width > 0 && a.small():
 	case a.dialog != nil:
-		if a.dialog.done != nil {
+		if a.dialog.done != nil || a.dialog.search != nil {
 			a.dialog.value += cleanCell(strings.TrimSpace(s))
+			a.dialog.cursor = 0
+			a.dialog.filter()
 		}
 	case a.focus == editorID && a.tab() != nil:
 		a.msg = a.tab().paste(s)

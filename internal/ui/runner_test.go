@@ -842,7 +842,7 @@ func TestTableAndRun(t *testing.T) {
 	send(a, "alt+2")
 	_, page = a.Update(keyMsg("enter"))
 	send(a, "alt+3", "f5")
-	if err := page().(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
+	if err := payload(page()).(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
 		t.Error("the old table still loads:", err)
 	}
 
@@ -933,6 +933,8 @@ func TestChoiceOfTwoPaths(t *testing.T) {
 		t.Error(got)
 	}
 	// c.sql has no choice and no tab. It is the same file as a.sql.
+	// b.sql is also that file now, so remove its choice: else one of two wins.
+	delete(a.choices, filepath.Join(a.w.Root, "b.sql"))
 	link("c.sql")
 	a.closeTab(a.tabs[0])
 	if got := question("c.sql"); !strings.HasPrefix(got, "Run c.sql on other?") {

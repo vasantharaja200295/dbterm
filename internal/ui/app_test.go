@@ -46,6 +46,14 @@ func keyMsg(s string) tea.KeyPressMsg {
 	return tea.KeyPressMsg(k)
 }
 
+// payload returns the message without the mark of its workspace.
+func payload(m tea.Msg) tea.Msg {
+	if w, ok := m.(wsMsg); ok {
+		return w.msg
+	}
+	return m
+}
+
 // settle runs commands until none remain. It tells if the app asked to quit.
 func settle(a *App, cmd tea.Cmd) (quit bool) {
 	for queue := []tea.Cmd{cmd}; len(queue) > 0; queue = queue[1:] {
@@ -78,7 +86,7 @@ func screen(a *App) string { return ansi.Strip(a.View().Content) }
 
 func start(t *testing.T, w *workspace.Workspace, openFile, sqlitePath string) *App {
 	t.Helper()
-	a := New(w, openFile, sqlitePath)
+	a := New(w, openFile, sqlitePath, nil)
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	settle(a, a.Init())
 	t.Cleanup(func() {
@@ -312,7 +320,7 @@ path = "late.db"
 }
 
 func TestLateConnectCloses(t *testing.T) {
-	a := New(load(t, t.TempDir()), "", ordersDB(t))
+	a := New(load(t, t.TempDir()), "", ordersDB(t), nil)
 	_, cmd := a.conn(a.current())
 	msg := cmd().(connMsg)
 	if msg.err != nil {
@@ -328,7 +336,7 @@ func TestLateConnectCloses(t *testing.T) {
 
 func TestTempNameIsUnique(t *testing.T) {
 	w := &workspace.Workspace{Root: t.TempDir(), Connections: []workspace.Connection{{Name: "app.db"}}}
-	a := New(w, "", filepath.Join(w.Root, "app.db"))
+	a := New(w, "", filepath.Join(w.Root, "app.db"), nil)
 	if a.current() != "app.db (2)" || len(w.Connections) != 1 {
 		t.Error(a.current(), w.Connections)
 	}
@@ -375,7 +383,7 @@ func TestDialog(t *testing.T) {
 func TestProgramQuits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	p := tea.NewProgram(New(load(t, t.TempDir()), "", ""), tea.WithContext(ctx),
+	p := tea.NewProgram(New(load(t, t.TempDir()), "", "", nil), tea.WithContext(ctx),
 		tea.WithInput(strings.NewReader("\x11")), tea.WithOutput(io.Discard),
 		tea.WithWindowSize(100, 30), tea.WithoutSignals())
 	if _, err := p.Run(); err != nil {
@@ -473,7 +481,7 @@ func TestOldTableIsCancelled(t *testing.T) {
 	a := twoTables(t)
 	old := a.openTable(a.current(), "", "alpha")
 	a.openTable(a.current(), "", "beta")
-	if err := old().(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
+	if err := payload(old()).(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
 		t.Error("the old load is not cancelled:", err)
 	}
 }

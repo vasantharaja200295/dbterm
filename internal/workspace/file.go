@@ -51,6 +51,9 @@ func ReadFile(path string) (*File, error) {
 	return f, nil
 }
 
+// IsNew tells if the file is not on disk yet.
+func (f *File) IsNew() bool { return f.isNew }
+
 // EditBlock returns the reason why the editor cannot keep the file exact, or "".
 func (f *File) EditBlock() string { return f.block }
 

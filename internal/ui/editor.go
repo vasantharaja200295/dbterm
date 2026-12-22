@@ -81,6 +81,18 @@ func newTab(f *workspace.File) *tab {
 	return t
 }
 
+// editTab makes a tab, or tells why the editor cannot keep the file exact.
+func editTab(f *workspace.File) (*tab, string) {
+	if block := f.EditBlock(); block != "" {
+		return nil, block
+	}
+	t := newTab(f)
+	if t.Text() != f.Text {
+		return nil, "the editor cannot keep the text exact"
+	}
+	return t, ""
+}
+
 // Text returns the text with real tabs and LF line endings.
 func (t *tab) Text() string { return toText(t.ta.Value()) }
 
@@ -528,13 +540,7 @@ func (a *App) opened(m openedMsg) {
 	}
 	i := a.findTab(m.path) // a second enter can come before the first read ends
 	if i < 0 {
-		block := m.file.EditBlock()
-		var t *tab
-		if block == "" {
-			if t = newTab(m.file); t.Text() != m.file.Text {
-				block = "the editor cannot keep the text exact"
-			}
-		}
+		t, block := editTab(m.file)
 		if block != "" {
 			a.note("No edit: " + block + ". Press r in Files to run it.")
 			return

@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -34,7 +35,11 @@ func run(args []string) int {
 	if err != nil {
 		return fail(1, err.Error())
 	}
-	if _, err := tea.NewProgram(ui.New(w, openFile, sqlitePath)).Run(); err != nil {
+	var store *workspace.Store // without a config folder: no saved state and no history
+	if dir, err := os.UserConfigDir(); err == nil {
+		store = workspace.OpenStore(filepath.Join(dir, "dbterm"))
+	}
+	if _, err := tea.NewProgram(ui.New(w, openFile, sqlitePath, store)).Run(); err != nil {
 		return fail(1, err.Error())
 	}
 	return 0

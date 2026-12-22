@@ -18,8 +18,22 @@ type dialog struct {
 	done  func(value string) // runs in Update
 
 	list
-	items []string
-	pick  func(i int) // runs in Update
+	title  string // of a list
+	items  []string
+	pick   func(i int) tea.Cmd // runs in Update
+	search []string            // if set, typed text filters the items by this lower case text
+	shown  []int               // the items that match
+}
+
+// filter finds the items that match the typed text.
+func (d *dialog) filter() {
+	want := strings.ToLower(d.value)
+	d.shown = d.shown[:0]
+	for i := range d.items {
+		if d.search == nil || strings.Contains(d.search[i], want) {
+			d.shown = append(d.shown, i)
+		}
+	}
 }
 
 // ask shows the question. yes runs only if the user answers yes.
@@ -45,14 +59,30 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if d.pick != nil {
+		if d.shown == nil {
+			d.filter()
+		}
 		switch k {
 		case "enter":
-			a.dialog = nil
-			d.pick(d.cursor)
+			if len(d.shown) > 0 {
+				a.dialog = nil
+				return d.pick(d.shown[d.cursor])
+			}
 		case "esc", "ctrl+q", "ctrl+t":
 			a.dialog = nil
+		case "backspace":
+			if d.search != nil {
+				_, size := utf8.DecodeLastRuneInString(d.value)
+				d.value, d.cursor = d.value[:len(d.value)-size], 0
+				d.filter()
+			}
 		default:
-			d.key(k, len(d.items), a.height-8)
+			if d.search != nil && m.Text != "" {
+				d.value, d.cursor = d.value+m.Text, 0
+				d.filter()
+				return nil
+			}
+			d.key(k, len(d.shown), a.height-9)
 		}
 		return nil
 	}
@@ -84,15 +114,22 @@ func (d *dialog) view(width, height int) string {
 	}
 	answers := len(" Yes ") + 2 + len(" No ")
 	answer := yes + "  " + no + strings.Repeat(" ", w-answers)
-	if d.done != nil {
+	if d.done != nil || d.search != nil {
 		value := cutLeft(cleanCell(d.value), w-1)
 		answer = value + reverse + " " + reset + strings.Repeat(" ", max(w-1-widths.StringWidth(value), 0))
 	}
 	title := "Confirm"
 	switch {
 	case d.pick != nil:
-		title = "Connections"
-		lines = append(lines, d.list.view(len(d.items), w, height-8, true, func(i int) string { return d.items[i] })...)
+		title = d.title
+		if d.shown == nil {
+			d.filter()
+		}
+		rows := height - 8
+		if d.search != nil {
+			lines, rows = append(lines, answer), rows-1
+		}
+		lines = append(lines, d.list.view(len(d.shown), w, rows, true, func(i int) string { return d.items[d.shown[i]] })...)
 	case d.done != nil:
 		title = "New file"
 		fallthrough

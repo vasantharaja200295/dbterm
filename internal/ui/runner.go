@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -185,7 +186,7 @@ func (a *App) listConns(key string) {
 		a.msg = "The workspace has no connections"
 		return
 	}
-	d := &dialog{question: "Use this connection:"}
+	d := &dialog{title: "Connections", question: "Use this connection:"}
 	for i, c := range all {
 		text := c.Name + " (" + c.Driver + ")"
 		if c.ReadOnly {
@@ -196,7 +197,7 @@ func (a *App) listConns(key string) {
 			d.cursor = i
 		}
 	}
-	d.pick = func(i int) {
+	d.pick = func(i int) tea.Cmd {
 		a.picked = all[i].Name
 		if key != "" {
 			if a.choices == nil {
@@ -204,6 +205,7 @@ func (a *App) listConns(key string) {
 			}
 			a.choices[key] = a.picked
 		}
+		return nil
 	}
 	a.dialog = d
 }
@@ -340,9 +342,11 @@ type run struct {
 
 	mu      sync.Mutex
 	results []db.Result // the last results
+	times   []time.Time // the end of each of them
 	total   int
 	ended   bool
 	err     error
+	logErr  error // the history was not written
 }
 
 // runMsg tells that the run has news.
@@ -356,9 +360,11 @@ func newRun(p runPlan) *run {
 func (r *run) put(_ int, res db.Result) {
 	r.mu.Lock()
 	r.results = append(r.results, res)
+	r.times = append(r.times, time.Now())
 	r.total++
 	if len(r.results) > keepResults {
 		r.results = slices.Delete(r.results, 0, 1)
+		r.times = slices.Delete(r.times, 0, 1)
 	}
 	r.mu.Unlock()
 	r.tell()
@@ -400,6 +406,12 @@ func (r *run) result(i int) (int, db.Result) {
 	return i, r.results[i-first]
 }
 
+func (r *run) historyError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.logErr
+}
+
 func (r *run) state() (ended bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -437,16 +449,44 @@ func (a *App) startRun(r *run) tea.Cmd {
 		a.note(r.notice)
 	}
 	if d != nil {
-		return r.start(d, a.w.MaxRows)
+		return a.start(r, d)
 	}
 	return cmd // connected starts the run
 }
 
-func (r *run) start(d *db.DB, maxRows int) tea.Cmd {
+// start runs r on d.
+func (a *App) start(r *run, d *db.DB) tea.Cmd {
 	r.started = true
+	maxRows, store, root := a.w.MaxRows, a.store, a.w.Root
+	a.writes.Add(1)
+	work := func() {
+		defer a.writes.Done()
+		err := d.RunAll(r.ctx, r.plan.Statements, maxRows, r.put)
+		if store != nil {
+			r.log(store, root)
+		}
+		r.end(err)
+	}
 	return func() tea.Msg {
-		go func() { r.end(d.RunAll(r.ctx, r.plan.Statements, maxRows, r.put)) }()
+		go work()
 		return r.wait()
+	}
+}
+
+// log adds the kept results to the history. It stops at the first error.
+func (r *run) log(store *workspace.Store, root string) {
+	// Only this goroutine writes the results, so it can read without the lock.
+	for i, res := range r.results {
+		e := workspace.HistoryEntry{Time: r.times[i], Conn: r.plan.Conn, SQL: res.SQL, Millis: res.Elapsed.Milliseconds()}
+		if res.Err != nil {
+			e.Error = res.Err.Error()
+		}
+		if err := store.AddHistory(root, e); err != nil {
+			r.mu.Lock()
+			r.logErr = err
+			r.mu.Unlock()
+			return
+		}
 	}
 }
 
@@ -497,7 +537,10 @@ func (a *App) runNews(r *run) tea.Cmd {
 			}
 		}
 	}
-	a.msg = strings.TrimPrefix(strings.TrimPrefix(a.msg, r.notice), noteGap)
+	a.drop(r.notice)
+	if err := r.historyError(); err != nil {
+		a.note("Cannot write the history: " + reason(err))
+	}
 	if !visible || r.plan.Conn != a.current() {
 		a.note(r.plan.Conn + ": " + text)
 	}
@@ -606,4 +649,60 @@ func (s *connState) runView(d sqltext.Dialect, w, h int) []string {
 		text = count(int(r.Affected), "row") + " changed"
 	}
 	return append(out, wrap(text, w, h-1)...)
+}
+
+const historyLimit = 500
+
+type historyMsg struct {
+	entries []workspace.HistoryEntry
+	input   int // App.inputs at the start of the read
+	err     error
+}
+
+// loadHistory handles alt+h.
+func (a *App) loadHistory() tea.Cmd {
+	store, root, input := a.store, a.w.Root, a.inputs
+	return func() tea.Msg {
+		if store == nil {
+			return historyMsg{input: input}
+		}
+		entries, err := store.History(root, historyLimit)
+		return historyMsg{entries, input, err}
+	}
+}
+
+// showHistory shows the list. A pick puts the SQL in the editor and never runs
+// it.
+func (a *App) showHistory(m historyMsg) {
+	switch {
+	case m.err != nil:
+		a.note("Cannot read the history: " + reason(m.err))
+		return
+	case m.input != a.inputs || a.dialog != nil:
+		a.note("The history did not open. Press alt+h again.")
+		return
+	case len(m.entries) == 0:
+		a.note("No history")
+		return
+	}
+	d := &dialog{title: "History", question: "Type to filter:"}
+	for _, e := range m.entries {
+		// The list cuts the line, and cleans it.
+		d.items = append(d.items, e.Conn+"  "+strings.Join(strings.Fields(head(e.SQL, 200)), " "))
+		d.search = append(d.search, strings.ToLower(e.Conn+" "+strings.Join(strings.Fields(e.SQL), " ")))
+	}
+	d.pick = func(i int) tea.Cmd {
+		t := a.tab()
+		if t == nil {
+			a.note("Open a file first")
+			return nil
+		}
+		a.focus = editorID
+		if refused := t.paste(m.entries[i].SQL); refused != "" {
+			a.note(refused)
+		}
+		return nil
+	}
+	d.filter()
+	a.dialog = d
 }

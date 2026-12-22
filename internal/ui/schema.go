@@ -259,6 +259,10 @@ func (a *App) detailLoaded(m detailMsg) {
 		s.cursor += more
 		return
 	}
+	if end+more == at+1 { // no detail rows, for example a table without columns
+		s.cursor = at
+		return
+	}
 	if first { // the first column takes the place of "Loading…"
 		return
 	}
