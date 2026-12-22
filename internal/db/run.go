@@ -1,0 +1,224 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"dbterm/internal/sqltext"
+)
+
+// Cell is one value of a result.
+type Cell struct {
+	Text         string
+	Null, Binary bool
+	Raw          string // the bytes of a binary value
+}
+
+// Result is the result of one statement.
+type Result struct {
+	SQL      string
+	Line     int
+	Columns  []string
+	Rows     [][]Cell
+	HasRows  bool
+	More     bool // the statement has more rows than Rows
+	Affected int64
+	Elapsed  time.Duration
+	Err      error
+}
+
+// Run runs one statement in the session. maxRows of 0 or less means no limit.
+func (d *DB) Run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
+	if !d.busy.CompareAndSwap(false, true) {
+		return Result{SQL: s.Text, Line: s.Line, Err: ErrBusy}
+	}
+	defer d.busy.Store(false)
+	return d.run(ctx, s, maxRows)
+}
+
+// RunAll runs the statements in order and stops at the first error. each gets
+// the result of each statement that ran.
+func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, each func(i int, r Result)) error {
+	if !d.busy.CompareAndSwap(false, true) {
+		return ErrBusy
+	}
+	defer d.busy.Store(false)
+	for i, s := range ss {
+		r := d.run(ctx, s, maxRows)
+		each(i, r)
+		if r.Err != nil {
+			return r.Err
+		}
+	}
+	return nil
+}
+
+// run runs a statement in the session and records the transaction state.
+func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
+	ctx, done := d.join(ctx)
+	defer done()
+	open := d.tx.Load()
+	r := d.exec(ctx, d.conn, s, maxRows, !open)
+
+	dia := d.dl.sql()
+	kw := sqltext.FirstKeyword(dia, s.Text)
+	switch {
+	case r.Err != nil:
+		// The database can roll back a transaction by itself.
+		// A cancelled BEGIN can have started one.
+		if open || sqltext.Tx(dia, s.Text) == sqltext.TxBegin {
+			d.tx.Store(d.dl.txOpen(d.conn))
+		}
+	case kw == "SAVEPOINT" || kw == "RELEASE":
+		// These can start and end a transaction. The keyword does not tell.
+		d.tx.Store(d.dl.txOpen(d.conn))
+	default:
+		switch sqltext.Tx(dia, s.Text) {
+		case sqltext.TxBegin:
+			d.tx.Store(true)
+		case sqltext.TxEnd:
+			d.tx.Store(false)
+		}
+	}
+	return r
+}
+
+// exec runs a statement on conn. mayCancel permits the cancel of a SELECT
+// after the row limit.
+func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxRows int, mayCancel bool, args ...any) Result {
+	r := Result{SQL: s.Text, Line: s.Line}
+	start := time.Now()
+	query, stop, done := d.dl.cancel(ctx, conn)
+	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, args)
+	done()
+	// The driver can report a cancel as its own error.
+	if r.Err != nil && ctx.Err() != nil {
+		r.Err = ctx.Err()
+	}
+	r.Elapsed = time.Since(start)
+	return r
+}
+
+func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, r *Result, maxRows int, mayCancel bool, args []any) error {
+	dia := d.dl.sql()
+	kw := sqltext.FirstKeyword(dia, r.SQL)
+	if !sqltext.ReturnsRows(dia, r.SQL) {
+		res, err := conn.ExecContext(ctx, r.SQL, args...)
+		if err != nil {
+			return err
+		}
+		// Other statements can report the count of an earlier write.
+		switch kw {
+		case "INSERT", "UPDATE", "DELETE", "REPLACE":
+			r.Affected, err = res.RowsAffected()
+		}
+		return err
+	}
+
+	rows, err := conn.QueryContext(ctx, r.SQL, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(types))
+	values := make([]any, len(types))
+	ptrs := make([]any, len(types))
+	for i, t := range types {
+		r.Columns = append(r.Columns, t.Name())
+		names[i] = strings.ToUpper(t.DatabaseTypeName())
+		ptrs[i] = &values[i]
+	}
+	r.HasRows = len(types) > 0
+	for rows.Next() {
+		if maxRows > 0 && len(r.Rows) == maxRows {
+			r.More = true
+			// A cancel can undo a write, or end a transaction. In these
+			// cases, read and discard the other rows.
+			if kw == "SELECT" && mayCancel {
+				stop()
+				return nil
+			}
+			continue
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return err
+		}
+		row := make([]Cell, len(values))
+		for i, v := range values {
+			row[i] = cell(v, names[i], d.dl.binary(names[i]))
+		}
+		r.Rows = append(r.Rows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	// A cancel can end the rows without an error.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !r.HasRows && kw == "WITH" {
+		r.Affected, err = d.dl.withAffected(ctx, conn)
+	}
+	return err
+}
+
+// cell makes the text of a value. columnType is in upper case.
+func cell(v any, columnType string, binary bool) Cell {
+	switch v := v.(type) {
+	case nil:
+		return Cell{Null: true}
+	case []byte:
+		if !binary && utf8.Valid(v) {
+			return Cell{Text: string(v)}
+		}
+		return Cell{Text: "<binary " + size(len(v)) + ">", Binary: true, Raw: string(v)}
+	case string:
+		return Cell{Text: v}
+	case float64:
+		return Cell{Text: number(v, 64)}
+	case float32:
+		return Cell{Text: number(float64(v), 32)}
+	case time.Time:
+		layout := "2006-01-02 15:04:05.999999"
+		switch {
+		case columnType == "DATE":
+			layout = time.DateOnly
+		case strings.Contains(columnType, "TZ") || strings.Contains(columnType, "WITH TIME ZONE"):
+			layout += "-07:00"
+		}
+		return Cell{Text: v.Format(layout)}
+	}
+	return Cell{Text: fmt.Sprint(v)} // integers and booleans
+}
+
+// number shows a number in full if it has no more than 15 digits.
+func number(f float64, bits int) string {
+	format := byte('g')
+	if a := math.Abs(f); a == 0 || a >= 1e-15 && a < 1e15 {
+		format = 'f'
+	}
+	return strconv.FormatFloat(f, format, -1, bits)
+}
+
+func size(n int) string {
+	switch {
+	case n < 1024:
+		return strconv.Itoa(n) + " B"
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}

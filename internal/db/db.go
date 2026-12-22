@@ -1,0 +1,200 @@
+// Package db owns database sessions, statement runs and schema reads.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+
+	"dbterm/internal/sqltext"
+)
+
+// Config describes one connection. It has no password.
+type Config struct {
+	Driver, Host   string
+	Port           int
+	User, Database string
+	Path, TLS      string
+	ReadOnly       bool
+}
+
+var (
+	// ErrBusy tells that the session runs a different statement.
+	ErrBusy = errors.New("the connection is busy")
+	// ErrSessionLost tells that the server closed the session.
+	ErrSessionLost = errors.New("the database session is lost")
+)
+
+// DB is an open database. It has one session for the SQL of the user, and a
+// pool for schema reads and table pages.
+type DB struct {
+	dl   dialect
+	pool *sql.DB
+	conn *sql.Conn
+	busy atomic.Bool
+	tx   atomic.Bool
+	life context.Context // ends at Close
+	end  context.CancelFunc
+}
+
+// Open connects to the database.
+func Open(ctx context.Context, c Config, password string) (*DB, error) {
+	var dl dialect
+	switch c.Driver {
+	case "sqlite":
+		dl = sqliteDialect{}
+	default:
+		return nil, fmt.Errorf("unknown driver %q", c.Driver)
+	}
+	pool, err := dl.open(ctx, c, password)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	d := &DB{dl: dl, pool: pool, conn: conn}
+	d.life, d.end = context.WithCancel(context.Background())
+	return d, nil
+}
+
+// Close stops all runs and closes the connections. An open transaction rolls
+// back.
+func (d *DB) Close() error {
+	d.end()
+	// Close of the session waits until the active run stops.
+	err := d.conn.Close()
+	if errors.Is(err, sql.ErrConnDone) {
+		err = nil
+	}
+	return errors.Join(err, d.pool.Close())
+}
+
+// Dialect returns the SQL dialect of the database.
+func (d *DB) Dialect() sqltext.Dialect { return d.dl.sql() }
+
+// TxOpen tells if the session has an open transaction.
+func (d *DB) TxOpen() bool { return d.tx.Load() }
+
+// join returns a context that also ends at Close.
+func (d *DB) join(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(d.life, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// Table is a table or a view.
+type Table struct {
+	Schema, Name string
+	View         bool
+	Columns      []Column
+	Indexes      []Index
+	ForeignKeys  []ForeignKey
+}
+
+// Column is one column of a table.
+type Column struct {
+	Name, Type, Default string
+	Nullable            bool
+	PK                  int // 1-based position in the primary key, or 0
+}
+
+// Index is one index of a table.
+type Index struct {
+	Name    string
+	Columns []string
+	Unique  bool
+}
+
+// ForeignKey is one foreign key of a table.
+type ForeignKey struct {
+	Name       string
+	Columns    []string
+	RefTable   string
+	RefColumns []string
+}
+
+// PrimaryKey returns the key columns in key order.
+func (t Table) PrimaryKey() []string {
+	var key []Column
+	for _, c := range t.Columns {
+		if c.PK > 0 {
+			key = append(key, c)
+		}
+	}
+	slices.SortFunc(key, func(a, b Column) int { return a.PK - b.PK })
+	var names []string
+	for _, c := range key {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+// Tables returns the tables and views, with names only.
+func (d *DB) Tables(ctx context.Context) ([]Table, error) {
+	ctx, done := d.join(ctx)
+	defer done()
+	return d.dl.tables(ctx, d.pool)
+}
+
+// Table returns all data of one table or view.
+func (d *DB) Table(ctx context.Context, schema, name string) (Table, error) {
+	ctx, done := d.join(ctx)
+	defer done()
+	return d.dl.table(ctx, d.pool, schema, name)
+}
+
+// Browse reads one page of a table in primary key order. t comes from Table.
+// It does not use the session of the user.
+//
+// ponytail: OFFSET pages are slow on very large tables. Use keyset pages if this matters.
+func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
+	ctx, done := d.join(ctx)
+	defer done()
+	conn, err := d.pool.Conn(ctx)
+	if err != nil {
+		return Result{Err: err}
+	}
+	defer conn.Close()
+
+	table := d.dl.quoteIdent(t.Name)
+	if t.Schema != "" {
+		table = d.dl.quoteIdent(t.Schema) + "." + table
+	}
+	// Qualified names: an alias of selectColumn must not change the order,
+	// and SQLite must not read an unknown name as a string.
+	ref := func(column string) string { return table + "." + d.dl.quoteIdent(column) }
+	var cols, order []string
+	for _, c := range t.Columns {
+		cols = append(cols, d.dl.selectColumn(c, ref(c.Name)))
+	}
+	for _, name := range t.PrimaryKey() {
+		order = append(order, ref(name))
+	}
+	hidden := ""
+	if len(order) == 0 && !t.View {
+		if hidden = d.dl.rowOrder(t); hidden != "" {
+			order = []string{ref(hidden)}
+		}
+	}
+	page := func(order []string) Result {
+		q := "SELECT " + strings.Join(cols, ", ") + " FROM " + table
+		if len(order) > 0 {
+			q += " ORDER BY " + strings.Join(order, ", ")
+		}
+		q += " LIMIT " + d.dl.placeholder(1) + " OFFSET " + d.dl.placeholder(2)
+		return d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, false, limit, offset)
+	}
+	r := page(order)
+	if r.Err != nil && hidden != "" {
+		// Some virtual tables have no rowid.
+		r = page(nil)
+	}
+	return r
+}
