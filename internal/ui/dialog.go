@@ -36,6 +36,14 @@ func (d *dialog) filter() {
 	}
 }
 
+// rows returns the number of list rows on a screen with this height.
+func (d *dialog) rows(height int) int {
+	if d.search != nil {
+		return height - 9 // one row shows the typed text
+	}
+	return height - 8
+}
+
 // ask shows the question. yes runs only if the user answers yes.
 func (a *App) ask(question string, yes tea.Cmd) {
 	a.dialog = &dialog{question: question, yes: yes}
@@ -82,7 +90,7 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 				d.filter()
 				return nil
 			}
-			d.key(k, len(d.shown), a.height-9)
+			d.key(k, len(d.shown), d.rows(a.height))
 		}
 		return nil
 	}
@@ -125,11 +133,10 @@ func (d *dialog) view(width, height int) string {
 		if d.shown == nil {
 			d.filter()
 		}
-		rows := height - 8
 		if d.search != nil {
-			lines, rows = append(lines, answer), rows-1
+			lines = append(lines, answer)
 		}
-		lines = append(lines, d.list.view(len(d.shown), w, rows, true, func(i int) string { return d.items[d.shown[i]] })...)
+		lines = append(lines, d.list.view(len(d.shown), w, d.rows(height), true, func(i int) string { return d.items[d.shown[i]] })...)
 	case d.done != nil:
 		title = "New file"
 		fallthrough

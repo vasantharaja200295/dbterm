@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -129,6 +130,7 @@ func TestRestore(t *testing.T) {
 	write(t, filepath.Join(root, "a.sql"), "é")
 	write(t, filepath.Join(root, "c.sql"), "a\r\nb\n") // mixed line endings
 	write(t, filepath.Join(root, "d.sql"), "x")
+	write(t, filepath.Join(root, "..", "out.sql"), "SELECT 'outside'")
 	store := workspace.OpenStore(dir)
 	st := store.Load(root)
 	st.OpenFiles = append(st.OpenFiles, "d.sql", "../out.sql")
@@ -143,6 +145,11 @@ func TestRestore(t *testing.T) {
 	}
 	if c.tabs[0].Offset() != 0 || c.tabs[1].Offset() != 1 || len(c.choices) != 0 {
 		t.Error(c.tabs[0].Offset(), c.tabs[1].Offset(), c.choices)
+	}
+	for i, want := range []string{"é", "x"} {
+		if got := c.tabs[i].Text(); got != want || c.tabs[i].Dirty() {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }
 
@@ -268,7 +275,8 @@ func TestSwitchFails(t *testing.T) {
 	shows(t, a, "1/1  1 row")
 }
 
-// A message of the old workspace does not change the new one.
+// A message of the old workspace does not change the new one. All commands come
+// from Init and Update, as in the program.
 func TestLateMessages(t *testing.T) {
 	first := folder(t, map[string]string{"q.sql": "SELECT 1", "z.sql": "SELECT 2"})
 	second := folder(t, map[string]string{"new.sql": "SELECT 1"})
@@ -278,27 +286,190 @@ func TestLateMessages(t *testing.T) {
 	}
 	a := startStore(t, first, "", "", dir)
 	openTabs(a, "q.sql")
-	_, run := a.Update(keyMsg("f5")) // it connects
-	connect := run()
-	// A run of the old workspace that ends late.
-	old := newRun(runPlan{Conn: "local"})
-	old.end(nil)
-	result := a.tag(old.wait)()
-	files := a.tag(a.loadFiles())()
-	read := a.tag(a.readFile(filepath.Join(first, "z.sql"), true))()
+	send(a, "f5") // a history entry and the schema tree
+	var late []tea.Msg
+	hold := func(cmd tea.Cmd) {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("no command")
+		}
+		late = append(late, cmd())
+	}
+	press := func(keys ...string) {
+		t.Helper()
+		send(a, keys[:len(keys)-1]...)
+		_, cmd := a.Update(keyMsg(keys[len(keys)-1]))
+		hold(cmd)
+	}
+	press("alt+1", "end", "enter")          // a file read: z.sql
+	press("alt+2", "home", "down", "enter") // a table page
+	press("alt+3", "f5")                    // a run result
+	press("alt+h")                          // the history
+	send(a, "ctrl+t", "end", "enter")       // q.sql uses "other"
+	press("alt+2", "enter")                 // a connect
+	hold(a.Init())                          // the file list; the panel waits for it
 	send(a, "ctrl+o", "enter", "y")
 	if a.w.Root != second {
 		t.Fatal(screen(a))
 	}
-	for _, m := range []tea.Msg{files, read, connect, result} {
+	for _, m := range late {
 		_, cmd := a.Update(m)
 		settle(a, cmd)
 	}
-	if len(a.tabs) != 0 || len(a.conns) != 0 || a.msg != "" || a.focus != filesID {
-		t.Fatal(tabNames(a), a.conns, a.msg)
+	if len(a.tabs) != 0 || len(a.conns) != 0 || a.msg != "" || a.focus != filesID || a.dialog != nil {
+		t.Fatal(tabNames(a), a.conns, a.msg, screen(a))
 	}
 	shows(t, a, "new.sql")
 	hides(t, a, "z.sql")
+	connect := payload(late[len(late)-2]).(connMsg)
+	if _, err := connect.db.Tables(context.Background()); err == nil {
+		t.Error("the late database is open")
+	}
+}
+
+// A switch forgets the database argument and the picks.
+func TestSwitchForgetsConnections(t *testing.T) {
+	first, second := folder(t, map[string]string{"q.sql": "SELECT 1"}), folder(t, nil)
+	makeDB(t, filepath.Join(second, "local.db"), `CREATE TABLE second_only (v TEXT)`)
+	dir := t.TempDir()
+	if err := workspace.OpenStore(dir).Visit(second); err != nil {
+		t.Fatal(err)
+	}
+	a := startStore(t, first, "", ordersDB(t), dir)
+	send(a, "ctrl+t", "end", "enter") // without a tab: "other"
+	openTabs(a, "q.sql")
+	send(a, "ctrl+t", "end", "enter")
+	if a.picked != "other" || len(a.choices) != 1 {
+		t.Fatal(a.picked, a.choices)
+	}
+	send(a, "ctrl+o", "enter")
+	if a.w.Root != second {
+		t.Fatal(screen(a))
+	}
+	if got := a.current(); got != "local" || len(a.choices) != 0 {
+		t.Fatal(got, a.choices)
+	}
+	send(a, "alt+2", "enter")
+	shows(t, a, "second_only")
+}
+
+// The quit waits until the history of a run is written.
+func TestQuitWaitsForHistory(t *testing.T) {
+	root, dir := folder(t, map[string]string{"q.sql": "SELECT 1"}), t.TempDir()
+	a := startStore(t, root, "", "", dir)
+	openTabs(a, "q.sql")
+	send(a, "f5")
+	_, run := a.Update(keyMsg("f5")) // the run did not start to work
+	_, ask := a.Update(keyMsg("ctrl+q"))
+	if ask != nil || a.dialog == nil {
+		t.Fatal("no question")
+	}
+	_, answer := a.Update(keyMsg("y"))
+	_, quit := a.Update(answer())
+	end := background(quit)
+	select {
+	case <-end:
+		t.Fatal("the quit does not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	run()
+	select {
+	case <-end:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the quit does not end")
+	}
+	if got, err := workspace.OpenStore(dir).History(root, 10); len(got) != 2 || err != nil {
+		t.Error(len(got), err)
+	}
+}
+
+// switchApp has the workspace first, and second in the list of ctrl+o.
+func switchApp(t *testing.T) (a *App, first, second string) {
+	t.Helper()
+	first, second = folder(t, map[string]string{"q.sql": "SELECT 1"}), folder(t, nil)
+	dir := t.TempDir()
+	if err := workspace.OpenStore(dir).Visit(second); err != nil {
+		t.Fatal(err)
+	}
+	return startStore(t, first, "", "", dir), first, second
+}
+
+// A key during a load stops the question and the list.
+func TestKeyStopsLateDialog(t *testing.T) {
+	a, first, _ := switchApp(t)
+	send(a, "ctrl+o")
+	_, load := a.Update(keyMsg("enter"))
+	send(a, "down")
+	settle(a, load)
+	if a.w.Root != first || a.dialog != nil || !strings.Contains(a.msg, "did not switch") {
+		t.Error("switch", a.w.Root, a.msg)
+	}
+	openTabs(a, "q.sql")
+	send(a, "f5")
+	_, history := a.Update(keyMsg("alt+h"))
+	send(a, "down")
+	settle(a, history)
+	if a.dialog != nil || !strings.Contains(a.msg, "did not open") {
+		t.Error("history", a.msg)
+	}
+}
+
+func TestNoSwitchDuringQuit(t *testing.T) {
+	a, first, _ := switchApp(t)
+	openTabs(a, "q.sql")
+	a.tab().SetText("changed")
+	send(a, "ctrl+o", "enter")
+	_, answer := a.Update(keyMsg("y"))
+	send(a, "ctrl+q")
+	_, yes := a.Update(keyMsg("y"))
+	a.Update(yes()) // the quit starts, and does not end yet
+	settle(a, answer)
+	if a.w.Root != first {
+		t.Error("switched during the quit")
+	}
+}
+
+func TestSwitchToGoneFolder(t *testing.T) {
+	a, first, second := switchApp(t)
+	send(a, "ctrl+o")
+	if err := os.RemoveAll(second); err != nil {
+		t.Fatal(err)
+	}
+	send(a, "enter")
+	if a.w.Root != first || !strings.Contains(a.msg, "Cannot switch") {
+		t.Error(a.w.Root, a.msg)
+	}
+}
+
+// pgup and pgdown move by the number of rows on the screen.
+func TestDialogPage(t *testing.T) {
+	root, dir := folder(t, map[string]string{"q.sql": "SELECT 1"}), t.TempDir()
+	a := startStore(t, root, "", "", dir)
+	store := workspace.OpenStore(dir)
+	for i := range 40 {
+		a.w.Connections = append(a.w.Connections, workspace.Connection{Name: fmt.Sprint("c", i), Driver: "sqlite"})
+		if err := store.AddHistory(root, workspace.HistoryEntry{Conn: "local", SQL: fmt.Sprint("SELECT ", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	for _, c := range []struct {
+		open string
+		rows int
+	}{{"ctrl+t", 12}, {"alt+h", 11}} {
+		send(a, c.open, "home")
+		shown := 0
+		for _, line := range strings.Split(screen(a), "\n") {
+			if strings.Contains(line, "(sqlite)") || strings.Contains(line, "local  SELECT") {
+				shown++
+			}
+		}
+		send(a, "pgdown")
+		if shown != c.rows || a.dialog.cursor != c.rows {
+			t.Errorf("%s: %d rows, the cursor is on %d, want %d", c.open, shown, a.dialog.cursor, c.rows)
+		}
+		send(a, "esc")
+	}
 }
 
 func TestHistoryList(t *testing.T) {

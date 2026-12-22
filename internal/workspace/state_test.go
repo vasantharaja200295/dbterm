@@ -55,8 +55,10 @@ func TestStateUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := OpenStore(dir)
-	if err := s.Save(t.TempDir(), sample); err == nil {
-		t.Error("no error")
+	// The error of the write is different: the app must give the read error.
+	_, want := os.ReadFile(path)
+	if err := s.Save(t.TempDir(), sample); err == nil || err.Error() != want.Error() {
+		t.Error(err, "want", want)
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		t.Error("replaced", err)
@@ -156,6 +158,35 @@ func TestHistory(t *testing.T) {
 	}
 	if got, _ = s.History(t.TempDir(), 10); len(got) != 0 {
 		t.Error("another root", got)
+	}
+}
+
+// A write that stopped before the newline must not damage the next entry.
+func TestHistoryAfterTornLine(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	s := OpenStore(dir)
+	add := func(sql string) {
+		t.Helper()
+		if err := s.AddHistory(root, HistoryEntry{SQL: sql}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("one")
+	files, _ := filepath.Glob(filepath.Join(dir, "history", "*.jsonl"))
+	f, err := os.OpenFile(files[0], os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"sql":"to`)
+	f.Close()
+	add("two")
+	add("three")
+	got, err := s.History(root, 10)
+	if err != nil || len(got) != 3 || got[1].SQL != "two" || got[2].SQL != "one" {
+		t.Errorf("%+v %v", got, err)
+	}
+	if data, _ := os.ReadFile(files[0]); strings.Contains(string(data), "\n\n") {
+		t.Errorf("empty lines: %q", data)
 	}
 }
 

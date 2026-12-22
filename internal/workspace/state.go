@@ -147,7 +147,7 @@ func (s *Store) historyPath(root string) string {
 }
 
 // AddHistory adds one line with one write. An entry with very long SQL is not
-// kept.
+// kept. A line that an old write did not end stays alone.
 func (s *Store) AddHistory(root string, e HistoryEntry) error {
 	if len(e.SQL) > maxHistorySQL {
 		return nil
@@ -160,12 +160,29 @@ func (s *Store) AddHistory(root string, e HistoryEntry) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
+	return errors.Join(appendLine(f, line), f.Close())
+}
+
+func appendLine(f *os.File, line []byte) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if size := info.Size(); size > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, size-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
 	_, err = f.Write(append(line, '\n'))
-	return errors.Join(err, f.Close())
+	return err
 }
 
 // History returns limit entries at most, the newest first. It skips damaged

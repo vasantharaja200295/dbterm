@@ -308,8 +308,6 @@ func (a *App) loadWorkspace(root string) tea.Cmd {
 
 func (a *App) loaded(m loadedMsg) tea.Cmd {
 	switch {
-	case a.quitting:
-		return nil
 	case m.err != nil:
 		a.note("Cannot switch: " + m.err.Error())
 		return nil
