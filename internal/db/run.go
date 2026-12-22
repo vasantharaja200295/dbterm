@@ -41,7 +41,7 @@ func (d *DB) Run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
 		return Result{SQL: s.Text, Line: s.Line, Err: ErrBusy}
 	}
 	defer d.busy.Store(false)
-	return d.run(ctx, s, maxRows, true)
+	return d.run(ctx, s, maxRows, true, "")
 }
 
 // RunAll runs the statements in order and stops at the first error. each gets
@@ -52,7 +52,11 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 	}
 	defer d.busy.Store(false)
 	for i, s := range ss {
-		r := d.run(ctx, s, maxRows, i == 0)
+		next := ""
+		if i+1 < len(ss) {
+			next = ss[i+1].Text
+		}
+		r := d.run(ctx, s, maxRows, i == 0, next)
 		each(i, r)
 		if r.Err != nil {
 			return r.Err
@@ -62,8 +66,9 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 }
 
 // run runs a statement in the session and records the transaction state.
-// check tests the session first.
-func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, check bool) Result {
+// first tells that no statement of the same script is before it. next is the
+// statement after it, or "".
+func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string) Result {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	failed := func(err error) Result { return Result{SQL: s.Text, Line: s.Line, Err: err} }
@@ -76,10 +81,16 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, check bo
 	if sqltext.NeedsClientData(dia, s.Text) {
 		return failed(errors.New("The app cannot send the data that this statement reads"))
 	}
-	// The check comes before the statement, so that the user knows if the
+	if sqltext.CopiesToClient(dia, s.Text) {
+		return failed(errors.New("The app does not show the data of COPY. Run a SELECT, or export the result"))
+	}
+	// The test comes before the statement, so that the user knows if the
 	// statement ran. It changes ROW_COUNT() in MySQL.
-	if check && d.conn != nil && !strings.Contains(strings.ToUpper(s.Text), "ROW_COUNT") && d.dl.lost(d.conn) {
-		return failed(d.drop())
+	if d.conn != nil && ctx.Err() == nil {
+		closed := d.conn.Raw(func(any) error { return nil }) != nil
+		if closed || first && !sqltext.ReadsDiagnostics(dia, s.Text) && d.dl.lost(ctx, d.conn) {
+			return failed(d.drop(ctx, nil))
+		}
 	}
 	if d.conn == nil {
 		conn, err := d.pool.Conn(ctx)
@@ -93,54 +104,83 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, check bo
 	}
 
 	open := d.tx.Load()
-	r := d.exec(ctx, d.conn, s, maxRows, !open)
-	if r.Err != nil && d.life.Err() == nil && d.dl.lost(d.conn) {
-		lost := d.drop()
-		if ctx.Err() == nil { // else it is a cancel for the user
-			r.Err = lostError(fmt.Sprintf("%s The statement may have changed data. Check it first. (%v)", lost, r.Err))
+	mayCancel := !open && !d.unsure && (dia == sqltext.SQLite || !sqltext.CallsUnknown(dia, s.Text))
+	r, lost := d.exec(ctx, d.conn, s, maxRows, mayCancel)
+	if r.Err != nil {
+		wait := ctx
+		if ctx.Err() != nil { // the cancel is complete, so only Close stops the test
+			wait = d.life
 		}
-		return r
+		if lost || d.life.Err() == nil && d.dl.lost(wait, d.conn) {
+			r.Err = d.drop(ctx, r.Err)
+			return r
+		}
 	}
 
 	kw, effect := sqltext.FirstKeyword(dia, s.Text), sqltext.Tx(dia, s.Text)
-	switch {
 	// After an error, the database can roll back a transaction by itself.
 	// A cancelled BEGIN can have started one.
-	case d.dl.txUnsure(kw, open), r.Err != nil && (open || effect == sqltext.TxBegin):
+	unsure := d.unsure || d.dl.txUnsure(kw, open) || r.Err != nil && (open || effect == sqltext.TxBegin)
+	// txOpen changes what the next statement reads, so it runs after that. An
+	// error ends the script.
+	d.unsure = unsure && r.Err == nil && !lost && sqltext.ReadsDiagnostics(dia, next)
+	switch {
+	case d.unsure:
+	// After a loss, the server can be gone. The end of a COMMIT is certain.
+	case unsure && !(lost && effect == sqltext.TxEnd):
 		d.tx.Store(d.dl.txOpen(d.conn))
 	case effect == sqltext.TxBegin:
 		d.tx.Store(true)
 	case effect == sqltext.TxEnd:
 		d.tx.Store(false)
 	}
+	if lost { // the statement ended correctly before the loss
+		if d.tx.Load() {
+			r.Err = d.drop(ctx, nil)
+		} else {
+			discard(d.conn) // the next run tells the user
+		}
+	}
 	return r
 }
 
-// drop closes a lost session. The next run opens a new one.
-func (d *DB) drop() lostError {
+// drop closes a lost session and returns the error for the user. The next run
+// opens a new session. cause is the error of the statement, or nil if it did
+// not run or had no error.
+func (d *DB) drop(ctx context.Context, cause error) error {
 	discard(d.conn)
-	d.conn = nil
-	if d.tx.Swap(false) {
-		return "Session restarted. Open transaction is lost."
+	d.conn, d.unsure = nil, false
+	open := d.tx.Swap(false)
+	text := "Session restarted. Run the SQL again."
+	if open {
+		text = "Session restarted. Open transaction is lost."
 	}
-	return "Session restarted. Run the SQL again."
+	switch {
+	case ctx.Err() != nil && open:
+		return lostError{"Cancelled. " + text, ctx.Err()}
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case cause != nil:
+		text += fmt.Sprintf(" The statement may have changed data. Check it first. (%v)", cause)
+	}
+	return lostError{text: text}
 }
 
 // exec runs a statement on conn. mayCancel permits the cancel of a SELECT
-// after the row limit.
-func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxRows int, mayCancel bool, args ...any) Result {
-	r := Result{SQL: s.Text, Line: s.Line}
+// after the row limit. lost tells that the session cannot run a new statement.
+func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxRows int, mayCancel bool, args ...any) (r Result, lost bool) {
+	r = Result{SQL: s.Text, Line: s.Line}
 	start := time.Now()
 	query, stop, done := d.dl.cancel(ctx, conn)
 	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, args)
-	done()
+	lost = done()
 	// The driver can report a cancel as its own error. A cancel can also end
 	// the rows without an error, for example with SLEEP in MySQL.
 	if ctx.Err() != nil && (r.Err != nil || r.HasRows) {
 		r.Err = ctx.Err()
 	}
 	r.Elapsed = time.Since(start)
-	return r
+	return r, lost
 }
 
 func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, r *Result, maxRows int, mayCancel bool, args []any) error {
@@ -234,6 +274,9 @@ func cell(v any, columnType string, binary bool) Cell {
 		return Cell{Text: number(float64(v), 32)}
 	case time.Time:
 		return Cell{Text: timeText(v, columnType)}
+	}
+	if columnType == "YEAR" && !binary {
+		return Cell{Text: fmt.Sprintf("%04d", v)}
 	}
 	return Cell{Text: fmt.Sprint(v)} // integers and booleans
 }

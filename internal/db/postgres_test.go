@@ -157,6 +157,7 @@ func TestPostgresSchema(t *testing.T) {
 	for _, sql := range []string{
 		"DROP SCHEMA IF EXISTS s1 CASCADE", `DROP SCHEMA IF EXISTS "S 2" CASCADE`, "CREATE SCHEMA s1", `CREATE SCHEMA "S 2"`,
 		"CREATE TABLE s1.t (id int PRIMARY KEY, name text DEFAULT 'a')",
+		"CREATE TABLE s1.keyed (name text, id int, PRIMARY KEY (id) INCLUDE (name))",
 		`CREATE TABLE "S 2".t (other numeric(10,2) NOT NULL, parent int REFERENCES s1.t (id))`,
 		"INSERT INTO s1.t VALUES (1, 'one')",
 		"CREATE INDEX expr ON s1.t (lower(name), id) INCLUDE (name)",
@@ -209,6 +210,10 @@ func TestPostgresSchema(t *testing.T) {
 	if want := []ForeignKey{{Name: "t_parent_fkey", Columns: []string{"parent"}, RefTable: "s1.t", RefColumns: []string{"id"}}}; !reflect.DeepEqual(two.ForeignKeys, want) {
 		t.Errorf("foreign keys %+v", two.ForeignKeys)
 	}
+	keyed := get("s1", "keyed")
+	if got := keyed.PrimaryKey(); !slices.Equal(got, []string{"id"}) || !slices.Equal(keyed.Indexes[0].Columns, []string{"id"}) {
+		t.Errorf("primary key %q, indexes %+v", got, keyed.Indexes)
+	}
 	if r := d.Browse(ctx, one, 0, 10); r.Err != nil || !slices.Equal(rowText(r), []string{"1", "one"}) {
 		t.Errorf("browse: %+v", r)
 	}
@@ -246,10 +251,30 @@ func TestPostgresSession(t *testing.T) {
 	if !d.TxOpen() {
 		t.Error("not open after COMMIT AND CHAIN")
 	}
-	d.Run(context.Background(), stmt("SELECT 1/0"), 0)
-	mustRun(t, d, "COMMIT") // it rolls back
-	if d.TxOpen() {
-		t.Error("open after the end of a failed transaction")
+	mustRun(t, d, "ROLLBACK")
+	// The server answers with ROLLBACK, not with an error.
+	const failed = "The transaction failed before. The server rolled it back."
+	for sql, open := range map[string]bool{"COMMIT": false, "END": false, "/* a */ commit work": false,
+		"COMMIT AND CHAIN": true, "PREPARE TRANSACTION 'x'": false} {
+		mustRun(t, d, "BEGIN")
+		d.Run(context.Background(), stmt("SELECT 1/0"), 0)
+		if err := d.Run(context.Background(), stmt(sql), 0).Err; err == nil || err.Error() != failed || d.TxOpen() != open {
+			t.Errorf("%s: %v, open %v", sql, err, d.TxOpen())
+		}
+		mustRun(t, d, "ROLLBACK")
+	}
+	for _, sql := range []string{"ROLLBACK", "ABORT", "ROLLBACK AND CHAIN"} {
+		mustRun(t, d, "BEGIN")
+		d.Run(context.Background(), stmt("SELECT 1/0"), 0)
+		mustRun(t, d, sql)
+		mustRun(t, d, "ROLLBACK")
+	}
+
+	// The limit must not undo the writes of a function.
+	recreate(t, d, "written", "i INTEGER")
+	mustRun(t, d, `CREATE OR REPLACE FUNCTION write_it(i int) RETURNS int LANGUAGE sql AS 'INSERT INTO written VALUES (i) RETURNING i'`)
+	if r := mustRun(t, d, "SELECT write_it(i) FROM generate_series(1, 20000) i"); len(r.Rows) != 1000 || !r.More || count(t, d, "written") != "20000" {
+		t.Errorf("%d rows, %s written", len(r.Rows), count(t, d, "written"))
 	}
 
 	// The server must see one statement only.

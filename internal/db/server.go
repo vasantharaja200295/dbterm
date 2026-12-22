@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	// cancelLimit is the time that a server has to stop a statement.
-	cancelLimit = 5 * time.Second
 	// cancelRepeat is the time between two cancel requests.
 	cancelRepeat = 200 * time.Millisecond
+	// pingGrace is the time that a ping has to end after a cancel. A cancel of
+	// the ping costs the session, also on a network that works.
+	pingGrace = 500 * time.Millisecond
 	// maxConns has space for the session and for a few schema reads.
 	maxConns = 4
 )
@@ -23,11 +24,20 @@ const (
 // answer a ping. The tests change it.
 var connectLimit = 10 * time.Second
 
-// lostError is an ErrSessionLost with the text for the user.
-type lostError string
+// cancelLimit is the time that a server has to stop a statement. The tests
+// change it.
+var cancelLimit = 5 * time.Second
 
-func (e lostError) Error() string        { return string(e) }
+// lostError is an ErrSessionLost with the text for the user. cause is the
+// cancel that cost the session, or nil.
+type lostError struct {
+	text  string
+	cause error
+}
+
+func (e lostError) Error() string        { return e.text }
 func (e lostError) Is(target error) bool { return target == ErrSessionLost }
+func (e lostError) Unwrap() error        { return e.cause }
 
 // serverConfig checks the settings of a server and fills in the defaults.
 func serverConfig(c Config, port int) (Config, error) {
@@ -85,12 +95,14 @@ func openServer(c connector) *sql.DB {
 	return pool
 }
 
-// serverLost tells if the session does not answer. A cancel of the user does
-// not stop the ping, because that costs a MySQL session.
-func serverLost(conn *sql.Conn) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), connectLimit)
+// serverLost tells if the session does not answer in time, or before the end
+// of ctx.
+func serverLost(ctx context.Context, conn *sql.Conn) bool {
+	ping, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectLimit)
 	defer cancel()
-	return conn.PingContext(ctx) != nil
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(pingGrace, cancel) })
+	defer stop()
+	return conn.PingContext(ping) != nil
 }
 
 // discard closes the connection. It does not go back to the pool.
@@ -101,10 +113,11 @@ func discard(conn *sql.Conn) {
 
 // serverCancel is dialect.cancel for a server. send asks the server to stop
 // the statement, and returns after the server did so. The session stays open.
-// If send fails, or the statement does not stop, the session closes.
-func serverCancel(ctx context.Context, conn *sql.Conn, send func(context.Context) error) (context.Context, context.CancelFunc, func()) {
+// If send fails, or the statement does not stop, the session is lost: the
+// request can still come, and stop a later statement.
+func serverCancel(ctx context.Context, send func(context.Context) error) (context.Context, context.CancelFunc, func() bool) {
 	if ctx.Err() != nil { // the driver sends nothing
-		return ctx, func() {}, func() {}
+		return ctx, func() {}, func() bool { return false }
 	}
 	// The end of the context of a query closes the session in both drivers.
 	query, kill := context.WithCancel(context.WithoutCancel(ctx))
@@ -135,15 +148,14 @@ func serverCancel(ctx context.Context, conn *sql.Conn, send func(context.Context
 			}
 		}
 	})
-	return query, stop, func() {
+	return query, stop, func() bool {
 		close(ended)
 		// A late request must not reach the next statement.
 		if !unregister() {
-			if <-sent; failed {
-				discard(conn)
-			}
+			<-sent
 		}
 		stop()
 		kill()
+		return failed
 	}
 }

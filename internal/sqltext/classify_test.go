@@ -157,6 +157,8 @@ func TestNeedsClientData(t *testing.T) {
 	}{
 		{Postgres, "COPY t FROM STDIN", true},
 		{Postgres, `/* a */ copy "a".t (b, c) from /* b */ stdin WITH (FORMAT csv)`, true},
+		{Postgres, "COPY t FROM STDOUT", true}, // PostgreSQL accepts this
+		{Postgres, "COPY t TO STDIN", false},
 		{Postgres, "COPY t FROM '/a/stdin'", false},
 		{Postgres, "COPY t TO STDOUT", false},
 		{Postgres, "COPY (SELECT * FROM stdin) TO '/a'", false},
@@ -168,6 +170,71 @@ func TestNeedsClientData(t *testing.T) {
 		{SQLite, "COPY t FROM STDIN", false},
 	} {
 		if got := NeedsClientData(c.d, c.sql); got != c.want {
+			t.Errorf("%q: got %v", c.sql, got)
+		}
+	}
+}
+
+func TestCopiesToClient(t *testing.T) {
+	for sql, want := range map[string]bool{
+		"COPY t TO STDOUT": true, "copy (SELECT 1) to stdout (FORMAT csv)": true, "COPY t TO STDIN": true,
+		"COPY t FROM STDIN": false, "COPY t TO '/a/stdout'": false, "SELECT 1 TO STDOUT": false,
+	} {
+		if got := CopiesToClient(Postgres, sql); got != want {
+			t.Errorf("%q: got %v", sql, got)
+		}
+	}
+}
+
+func TestReadsDiagnostics(t *testing.T) {
+	for sql, want := range map[string]bool{
+		"SELECT row_count()": true, "SHOW WARNINGS LIMIT 5": true, "show errors": true, "SHOW COUNT(*) WARNINGS": true,
+		"INSERT INTO log SELECT ROW_COUNT ()": true, "GET DIAGNOSTICS @n = NUMBER": true, "SELECT @@warning_count": true,
+		"SHOW TABLES": false, "SELECT * FROM errors": false, "SELECT 'ROW_COUNT'": false, "": false,
+	} {
+		if got := ReadsDiagnostics(MySQL, sql); got != want {
+			t.Errorf("%q: got %v", sql, got)
+		}
+	}
+	if ReadsDiagnostics(Postgres, "SELECT row_count()") {
+		t.Error("PostgreSQL")
+	}
+}
+
+func TestCallsUnknown(t *testing.T) {
+	for _, c := range []struct {
+		d    Dialect
+		sql  string
+		want bool
+	}{
+		{Postgres, "SELECT * FROM t", false},
+		{Postgres, "SELECT count(*), Max (a), (a + 1) * (2) FROM t WHERE a IN (1, 2) AND NOT EXISTS (SELECT 1)", false},
+		{Postgres, "SELECT a::numeric(10,2), cast(b AS varchar(5)), c::character varying(3), d::timestamp(3) FROM t", false},
+		{Postgres, "SELECT sum(a) FILTER (WHERE a > 1) OVER (PARTITION BY b) FROM generate_series(1, 5)", false},
+		{Postgres, "SELECT x FROM (VALUES (1), (2)) AS v JOIN LATERAL (SELECT 1) l ON (true) JOIN u USING (id)", false},
+		{Postgres, "SELECT DISTINCT ON (a) a, ARRAY(SELECT 1), ROW(1) FROM t WHERE a = ANY(b) GROUP BY GROUPING SETS ((a), ())", false},
+		{Postgres, "SELECT 'f(1)', \"f(1)\" /* f(1) */ FROM t -- f(1)", false},
+		{Postgres, "SELECT f(i) FROM generate_series(1, 5) i", true},
+		{Postgres, "SELECT count(f (i)) FROM t", true},
+		{Postgres, "SELECT f/* a */(i) FROM t", true},
+		{Postgres, "SELECT public.count(i) FROM t", true},
+		{Postgres, "SELECT public . lower(i) FROM t", true},
+		{Postgres, `SELECT "count"(i) FROM t`, true},
+		{Postgres, `SELECT U&"count"(i) FROM t`, true},
+		{Postgres, "SELECT filter(i), over(i) FROM t", true},
+		{Postgres, "SELECT nextval('s')", true},
+		{Postgres, "SELECT setval('s', 1)", true},
+		{Postgres, "SELECT ifnull(a, 1) FROM t", true}, // only MySQL has it
+		{Postgres, "SELECT é(1)", true},
+		{MySQL, "SELECT IFNULL(a, 1), GROUP_CONCAT(b), DATE_ADD(c, INTERVAL (1) DAY) FROM t USE INDEX (i)", false},
+		{MySQL, "SELECT CONVERT(a, DECIMAL(10,2)), COUNT(*) FROM t PARTITION (p0) WHERE a DIV (2) = 1", false},
+		{MySQL, "SELECT f(a) FROM t", true},
+		{MySQL, "SELECT db.f(a) FROM t", true},
+		{MySQL, "SELECT `f`(a) FROM t", true},
+		{MySQL, "SELECT a /*!80000 , f(a) */ FROM t", true},
+		{MySQL, "SELECT GET_LOCK('a', 1)", true},
+	} {
+		if got := CallsUnknown(c.d, c.sql); got != c.want {
 			t.Errorf("%q: got %v", c.sql, got)
 		}
 	}

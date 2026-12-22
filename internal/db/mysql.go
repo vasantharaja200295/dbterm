@@ -19,12 +19,12 @@ type mysqlDialect struct {
 	server driver.Connector // makes the connections for KILL QUERY; set by open
 }
 
-func (*mysqlDialect) sql() sqltext.Dialect                   { return sqltext.MySQL }
-func (*mysqlDialect) placeholder(int) string                 { return "?" }
-func (*mysqlDialect) quoteIdent(s string) string             { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
-func (*mysqlDialect) selectColumn(_ Column, r string) string { return r }
-func (*mysqlDialect) rowOrder(Table) string                  { return "" }
-func (*mysqlDialect) lost(conn *sql.Conn) bool               { return serverLost(conn) }
+func (*mysqlDialect) sql() sqltext.Dialect                          { return sqltext.MySQL }
+func (*mysqlDialect) placeholder(int) string                        { return "?" }
+func (*mysqlDialect) quoteIdent(s string) string                    { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
+func (*mysqlDialect) selectColumn(_ Column, r string) string        { return r }
+func (*mysqlDialect) rowOrder(Table) string                         { return "" }
+func (*mysqlDialect) lost(ctx context.Context, conn *sql.Conn) bool { return serverLost(ctx, conn) }
 
 func (*mysqlDialect) binary(columnType string) bool {
 	return strings.Contains(columnType, "BLOB") || strings.Contains(columnType, "BINARY") ||
@@ -41,7 +41,9 @@ func mysqlConfig(c Config, password string) (*mysql.Config, error) {
 	m.Net, m.Addr = "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	m.TLSConfig = map[string]string{"disable": "false", "prefer": "preferred", "require": "skip-verify"}[c.TLS]
 	m.ClientFoundRows = true
-	m.InterpolateParams = true    // all results are text, as the server sends them
+	// The server sends all results as text. The driver parses the numbers, so
+	// the zeros of ZEROFILL and of FLOAT(7,2) or DOUBLE(7,2) are lost.
+	m.InterpolateParams = true
 	m.MaxAllowedPacket = 0        // ask the server, because a larger statement costs the session
 	m.Logger = &mysql.NopLogger{} // the default writes on the screen
 	return m, m.Apply(mysql.Charset("utf8mb4", ""))
@@ -57,6 +59,11 @@ func (m *mysqlDialect) open(_ context.Context, c Config, password string) (*sql.
 	}
 	return openServer(connector{m.server, func(ctx context.Context, dc driver.Conn) (driver.Conn, error) {
 		my := &mysqlConn{mysqlDriverConn: dc.(mysqlDriverConn)}
+		// The server can have a different default. The state of the
+		// transaction would then be wrong.
+		if _, err := my.ExecContext(ctx, "SET autocommit = 1", nil); err != nil {
+			return nil, err
+		}
 		if c.ReadOnly {
 			if _, err := my.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY", nil); err != nil {
 				return nil, err
@@ -106,13 +113,13 @@ func (c *mysqlConn) ResetSession(ctx context.Context) error {
 }
 
 // cancel sends KILL QUERY on a new connection, because the pool can be busy.
-func (m *mysqlDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+func (m *mysqlDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func() bool) {
 	var id string
 	conn.Raw(func(dc any) error {
 		id = dc.(*mysqlConn).id
 		return nil
 	})
-	return serverCancel(ctx, conn, func(ctx context.Context) error {
+	return serverCancel(ctx, func(ctx context.Context) error {
 		dc, err := m.server.Connect(ctx)
 		if err != nil {
 			return err
@@ -126,9 +133,10 @@ func (m *mysqlDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Cont
 // txUnsure is false for the statements that cannot change the state. The server
 // has the true state, also after a commit inside a stored procedure.
 //
-// ponytail: txOpen clears the warnings of the last statement, so SHOW WARNINGS
-// is empty after a CALL. Read the status flag of the server if the driver
-// shows it one day.
+// ponytail: txOpen clears the diagnostics. After each statement that needs it,
+// a separate run of SHOW WARNINGS, SHOW ERRORS or ROW_COUNT() gives a wrong
+// result. In one script it is correct, because txOpen waits. Read the status
+// flag of the server if the driver shows it one day.
 func (*mysqlDialect) txUnsure(keyword string, open bool) bool {
 	switch keyword {
 	case "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH", "(", "TABLE", "VALUES",

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,15 +20,15 @@ func TestPostgresApp(t *testing.T) {
 		t.Skip("DBTERM_TEST_DOCKER is not 1")
 	}
 	ctx := context.Background()
-	open := func(database string) *db.DB {
+	open := func(database string, port int) *db.DB {
 		t.Helper()
-		d, err := db.Open(ctx, db.Config{Driver: "postgres", Host: "127.0.0.1", Port: 55432, User: "dbterm", Database: database}, "te st:/?#@%&=;")
+		d, err := db.Open(ctx, db.Config{Driver: "postgres", Host: "127.0.0.1", Port: port, User: "dbterm", Database: database}, "te st:/?#@%&=;")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return d
 	}
-	admin := open("dbterm")
+	admin := open("dbterm", 55432)
 	defer admin.Close()
 	exec := func(sql string) {
 		t.Helper()
@@ -36,6 +38,25 @@ func TestPostgresApp(t *testing.T) {
 	}
 	exec("DROP DATABASE IF EXISTS ui_test WITH (FORCE)")
 	exec("CREATE DATABASE ui_test")
+
+	// The test can refuse the connection for a cancel.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			app, err := l.Accept()
+			if err != nil {
+				return
+			}
+			if server, err := net.Dial("tcp", "127.0.0.1:55432"); err == nil {
+				go func() { io.Copy(server, app); server.Close() }()
+				go func() { io.Copy(app, server); app.Close() }()
+			}
+		}
+	}()
 
 	root := t.TempDir()
 	write(t, filepath.Join(root, ".dbterm", "workspace.toml"), `default = "shop"
@@ -51,7 +72,7 @@ database = "ui_test"
 	a := start(t, load(t, root), filepath.Join(root, "q.sql"), "")
 	// The app has no password yet, so the test opens the connection.
 	a.conn("shop")
-	_, cmd := a.Update(connMsg{name: "shop", req: a.conns["shop"].req, db: open("ui_test")})
+	_, cmd := a.Update(connMsg{name: "shop", req: a.conns["shop"].req, db: open("ui_test", l.Addr().(*net.TCPAddr).Port)})
 	settle(a, cmd)
 	shows(t, a, "shop (postgres)", "No tables")
 
@@ -109,4 +130,18 @@ database = "ui_test"
 	if got := strings.Join(a.shown().resultsView(90, 10), "\n"); !strings.Contains(got, "Session restarted. Run the SQL again.") {
 		t.Error(got)
 	}
+
+	// The cancel request cannot connect, so the cancel costs the session.
+	run("BEGIN")
+	l.Close()
+	a.tab().SetText("SELECT pg_sleep(60)")
+	_, cmd = a.Update(keyMsg("f5"))
+	c = background(cmd)
+	time.Sleep(200 * time.Millisecond)
+	send(a, "alt+x")
+	finish(t, a, c)
+	if got := strings.Join(a.shown().resultsView(90, 10), "\n"); !strings.Contains(got, "Cancelled. Session restarted. Open transaction is lost.") {
+		t.Error(got)
+	}
+	hides(t, a, "TX open", "Statement")
 }

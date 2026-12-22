@@ -21,14 +21,14 @@ import (
 
 type postgresDialect struct{}
 
-func (postgresDialect) sql() sqltext.Dialect                   { return sqltext.Postgres }
-func (postgresDialect) placeholder(n int) string               { return "$" + strconv.Itoa(n) }
-func (postgresDialect) quoteIdent(s string) string             { return sqliteDialect{}.quoteIdent(s) }
-func (postgresDialect) binary(string) bool                     { return true } // pgRows gives text for all other types
-func (postgresDialect) selectColumn(_ Column, r string) string { return r }
-func (postgresDialect) rowOrder(Table) string                  { return "" } // an order by ctid sorts the full table
-func (postgresDialect) lost(conn *sql.Conn) bool               { return serverLost(conn) }
-func (postgresDialect) txUnsure(string, bool) bool             { return true } // txOpen is exact and free
+func (postgresDialect) sql() sqltext.Dialect                          { return sqltext.Postgres }
+func (postgresDialect) placeholder(n int) string                      { return "$" + strconv.Itoa(n) }
+func (postgresDialect) quoteIdent(s string) string                    { return sqliteDialect{}.quoteIdent(s) }
+func (postgresDialect) binary(string) bool                            { return true } // pgRows gives text for all other types
+func (postgresDialect) selectColumn(_ Column, r string) string        { return r }
+func (postgresDialect) rowOrder(Table) string                         { return "" } // an order by ctid sorts the full table
+func (postgresDialect) lost(ctx context.Context, conn *sql.Conn) bool { return serverLost(ctx, conn) }
+func (postgresDialect) txUnsure(string, bool) bool                    { return true } // txOpen is exact and free
 
 // postgresConfig uses only c and the password. pgx.ParseConfig also reads the
 // PG* variables, a service file, a password file and certificate files.
@@ -108,8 +108,16 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 	if err != nil {
 		return nil, err
 	}
-	err = rows.Close()
-	return driver.RowsAffected(c.affected), err
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// The server does not give an error for a COMMIT of a failed transaction.
+	if rows.(*pgRows).rows.CommandTag().String() == "ROLLBACK" {
+		if kw := sqltext.FirstKeyword(sqltext.Postgres, query); kw != "ROLLBACK" && kw != "ABORT" {
+			return nil, errors.New("The transaction failed before. The server rolled it back.")
+		}
+	}
+	return driver.RowsAffected(c.affected), nil
 }
 
 type pgRows struct {
@@ -172,9 +180,9 @@ func rawPg(conn *sql.Conn) (c *pgConn) {
 // cancel does not use the CancelRequestContextWatcherHandler of pgx. It stops
 // a late request after a fixed wait, and then the request can reach the next
 // statement.
-func (postgresDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+func (postgresDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func() bool) {
 	c := rawPg(conn)
-	return serverCancel(ctx, conn, func(ctx context.Context) error {
+	return serverCancel(ctx, func(ctx context.Context) error {
 		if c == nil {
 			return sql.ErrConnDone
 		}
@@ -224,7 +232,8 @@ func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name str
 		return t, err
 	}
 	err = scanRows(ctx, pool, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(pg_get_expr(d.adbin, d.adrelid), ''),
-			NOT a.attnotnull, COALESCE(array_position(i.indkey::int2[], a.attnum) + 1, 0)
+			NOT a.attnotnull, COALESCE((SELECT k.n FROM unnest(i.indkey::int2[]) WITH ORDINALITY k (attnum, n)
+				WHERE k.attnum = a.attnum AND k.n <= i.indnkeyatts), 0)
 		FROM pg_attribute a
 		LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 		LEFT JOIN pg_index i ON i.indrelid = a.attrelid AND i.indisprimary

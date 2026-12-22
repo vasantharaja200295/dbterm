@@ -20,10 +20,10 @@ import (
 
 type sqliteDialect struct{}
 
-func (sqliteDialect) sql() sqltext.Dialect   { return sqltext.SQLite }
-func (sqliteDialect) placeholder(int) string { return "?" }
-func (sqliteDialect) binary(string) bool     { return true } // SQLite types each value
-func (sqliteDialect) lost(*sql.Conn) bool    { return false }
+func (sqliteDialect) sql() sqltext.Dialect                 { return sqltext.SQLite }
+func (sqliteDialect) placeholder(int) string               { return "?" }
+func (sqliteDialect) binary(string) bool                   { return true } // SQLite types each value
+func (sqliteDialect) lost(context.Context, *sql.Conn) bool { return false }
 
 // SAVEPOINT and RELEASE can start and end a transaction. The keyword does not
 // tell.
@@ -84,11 +84,11 @@ func sqliteHandle(conn *sql.Conn) (handle uintptr) {
 // of a query, so a long search for a later row does not stop without this.
 // The driver has no method for this, so the code reads the handle of its
 // connection. TestSQLiteHandle fails if a new driver version changes that field.
-func (sqliteDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+func (sqliteDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func() bool) {
 	query, stop := context.WithCancel(ctx)
 	handle := sqliteHandle(conn)
 	if handle == 0 { // only the interrupt of the driver is available
-		return query, stop, stop
+		return query, stop, func() bool { stop(); return false }
 	}
 	interrupted := make(chan struct{})
 	unregister := context.AfterFunc(query, func() {
@@ -97,12 +97,13 @@ func (sqliteDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Contex
 		defer tls.Close()
 		sqlite3.Xsqlite3_interrupt(tls, handle)
 	})
-	return query, stop, func() {
+	return query, stop, func() bool {
 		// A late interrupt must not reach the next statement.
 		if !unregister() {
 			<-interrupted
 		}
 		stop()
+		return false
 	}
 }
 

@@ -605,16 +605,17 @@ type spyDialect struct {
 	dialect
 	statements, probes int
 	end                func()
+	costs              bool // each statement costs the session
 }
 
-func (s *spyDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func()) {
+func (s *spyDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func() bool) {
 	s.statements++
 	query, stop, done := s.dialect.cancel(ctx, conn)
-	return query, stop, func() {
+	return query, stop, func() bool {
 		if s.end != nil {
 			s.end()
 		}
-		done()
+		return done() || s.costs
 	}
 }
 

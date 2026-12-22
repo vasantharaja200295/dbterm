@@ -2,12 +2,12 @@ package db
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,6 +231,68 @@ func testServer(t *testing.T, c Config) {
 		}
 	})
 
+	const cancelledTx = "Cancelled. Session restarted. Open transaction is lost."
+
+	t.Run("failed cancel request", func(t *testing.T) {
+		for _, tx := range []bool{true, false} {
+			c, p := throughProxy(t, c)
+			d := open(t, c, testPassword)
+			if tx {
+				mustRun(t, d, "BEGIN")
+			}
+			run, cancel := context.WithCancel(ctx)
+			p.Close() // no new connections
+			time.AfterFunc(100*time.Millisecond, cancel)
+			err := d.Run(run, stmt(q.slow), 0).Err
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) != tx || tx && err.Error() != cancelledTx || d.TxOpen() {
+				t.Errorf("transaction %v: got %v, open %v", tx, err, d.TxOpen())
+			}
+		}
+	})
+
+	t.Run("dead network", func(t *testing.T) {
+		for _, tx := range []bool{true, false} {
+			c, p := throughProxy(t, c)
+			d := open(t, c, testPassword)
+			if tx {
+				mustRun(t, d, "BEGIN")
+			}
+			p.dead.Store(true)
+			run, cancel := context.WithCancel(ctx)
+			time.AfterFunc(100*time.Millisecond, cancel)
+			start := time.Now()
+			err := d.Run(run, stmt("SELECT 1"), 0).Err
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) != tx || tx && err.Error() != cancelledTx || d.TxOpen() {
+				t.Errorf("transaction %v: got %v, open %v", tx, err, d.TxOpen())
+			}
+			if time.Since(start) > 2*time.Second {
+				t.Errorf("the cancel took %v", time.Since(start))
+			}
+		}
+		c, p := throughProxy(t, c)
+
+		// The COMMIT was correct before the loss, so no transaction is lost.
+		d := open(t, c, testPassword)
+		mustRun(t, d, "BEGIN")
+		d.dl = &spyDialect{dialect: d.dl, costs: true, end: func() { p.dead.Store(true) }}
+		start := time.Now()
+		if r := d.Run(ctx, stmt("COMMIT"), 0); r.Err != nil || d.TxOpen() || time.Since(start) > 2*time.Second {
+			t.Errorf("COMMIT: %v, open %v after %v", r.Err, d.TxOpen(), time.Since(start))
+		}
+
+		p.dead.Store(false)
+		d = open(t, c, testPassword)
+		p.dead.Store(true)
+		done := make(chan Result)
+		go func() { done <- d.Run(ctx, stmt("SELECT 1"), 0) }()
+		time.Sleep(100 * time.Millisecond)
+		start = time.Now()
+		d.Close()
+		if r := <-done; r.Err == nil || time.Since(start) > 2*time.Second {
+			t.Errorf("Close: %v after %v", r.Err, time.Since(start))
+		}
+	})
+
 	t.Run("limit keeps the session", func(t *testing.T) {
 		id := sessionID(t, d)
 		many := "SELECT a.x FROM many a, many b, many c"
@@ -262,7 +324,14 @@ func testServer(t *testing.T, c Config) {
 	})
 
 	if c.Driver == "postgres" {
-		mustRun(t, d, "COPY lost_t TO STDOUT") // it must not wait
+		for sql, want := range map[string]string{"COPY lost_t TO STDOUT": "does not show", "COPY lost_t FROM STDOUT": "cannot send"} {
+			id := sessionID(t, d)
+			short, cancel := context.WithTimeout(ctx, 3*time.Second)
+			if err := d.Run(short, stmt(sql), 0).Err; err == nil || !strings.Contains(err.Error(), want) || sessionID(t, d) != id {
+				t.Errorf("%s: %v", sql, err)
+			}
+			cancel()
+		}
 	}
 
 	t.Run("WITH that writes", func(t *testing.T) {
@@ -321,6 +390,53 @@ func testServer(t *testing.T, c Config) {
 		kill(id)
 		tablesOf(t, d)
 	})
+}
+
+// proxy is a network between the app and the server.
+type proxy struct {
+	net.Listener
+	dead atomic.Bool // the data does not arrive
+}
+
+func throughProxy(t *testing.T, c Config) (Config, *proxy) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &proxy{Listener: l}
+	t.Cleanup(func() { l.Close() })
+	server := net.JoinHostPort(c.Host, fmt.Sprint(c.Port))
+	move := func(to, from net.Conn) {
+		defer to.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(buf)
+			if err != nil {
+				return
+			}
+			if !p.dead.Load() {
+				to.Write(buf[:n])
+			}
+		}
+	}
+	go func() {
+		for {
+			app, err := l.Accept()
+			if err != nil {
+				return
+			}
+			db, err := net.Dial("tcp", server)
+			if err != nil {
+				app.Close()
+				continue
+			}
+			go move(db, app)
+			go move(app, db)
+		}
+	}()
+	c.Port = l.Addr().(*net.TCPAddr).Port
+	return c, p
 }
 
 func tablesOf(t *testing.T, d *DB) []Table {
@@ -387,28 +503,25 @@ func TestConnectLimit(t *testing.T) {
 // A statement that ends while the cancel request fails costs the session: the
 // request can still reach the server.
 func TestFailedCancel(t *testing.T) {
-	d := open(t, sqliteFile(t, "a.db"), "")
 	ctx, cancel := context.WithCancel(context.Background())
 	sending := make(chan struct{})
-	query, _, done := serverCancel(ctx, d.conn, func(context.Context) error {
+	query, _, done := serverCancel(ctx, func(context.Context) error {
 		close(sending)
 		return errors.New("no route")
 	})
 	cancel()
 	<-sending
 	<-query.Done()
-	done()
-	if err := d.conn.Raw(func(any) error { return nil }); err == nil || errors.Is(err, driver.ErrBadConn) {
-		t.Fatalf("the session is still open: %v", err)
+	if !done() {
+		t.Fatal("done does not report the lost session")
 	}
 }
 
 // A server ignores a request that comes before the statement.
 func TestCancelRepeats(t *testing.T) {
-	d := open(t, sqliteFile(t, "a.db"), "")
 	ctx, cancel := context.WithCancel(context.Background())
 	n, stopped := 0, make(chan struct{})
-	query, _, done := serverCancel(ctx, d.conn, func(context.Context) error {
+	query, _, done := serverCancel(ctx, func(context.Context) error {
 		if n++; n == 2 {
 			close(stopped)
 		}
@@ -423,8 +536,93 @@ func TestCancelRepeats(t *testing.T) {
 	if query.Err() != nil {
 		t.Error("the context of the query ended")
 	}
-	done()
-	if err := d.conn.Raw(func(any) error { return nil }); err != nil {
-		t.Error("the session is closed:", err)
+	if done() {
+		t.Error("the session is lost")
+	}
+}
+
+// The server confirms each request, but the statement does not stop.
+func TestCancelLimit(t *testing.T) {
+	if cancelLimit != 5*time.Second {
+		t.Errorf("limit %v", cancelLimit)
+	}
+	defer func(old time.Duration) { cancelLimit = old }(cancelLimit)
+	cancelLimit = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	query, _, done := serverCancel(ctx, func(context.Context) error { return nil })
+	cancel()
+	start := time.Now()
+	select {
+	case <-query.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the statement still runs")
+	}
+	if time.Since(start) < 200*time.Millisecond || !done() {
+		t.Errorf("ended after %v", time.Since(start))
+	}
+}
+
+// A late cancel can cost the session after a statement that ended correctly.
+func TestLostAfterSuccess(t *testing.T) {
+	ctx := context.Background()
+	start := func(sql ...string) (*DB, *spyDialect) {
+		d := open(t, sqliteFile(t, "a.db"), "")
+		mustRun(t, d, "CREATE TABLE t (x)")
+		for _, s := range sql {
+			mustRun(t, d, s)
+		}
+		spy := &spyDialect{dialect: d.dl, costs: true}
+		d.dl = spy
+		return d, spy
+	}
+	check := func(d *DB, spy *spyDialect, err error, text string, canceled bool) {
+		t.Helper()
+		if !errors.Is(err, ErrSessionLost) || err.Error() != text || errors.Is(err, context.Canceled) != canceled || d.TxOpen() {
+			t.Fatalf("got %v, want %q, open %v", err, text, d.TxOpen())
+		}
+		spy.costs = false
+		mustRun(t, d, "SELECT 1")
+		if got := count(t, d, "t"); got != "0" {
+			t.Fatalf("%s rows", got)
+		}
+	}
+	for _, first := range []string{"INSERT INTO t VALUES (1)", "BEGIN"} {
+		var d *DB
+		var spy *spyDialect
+		if first == "BEGIN" {
+			d, spy = start()
+		} else {
+			d, spy = start("BEGIN")
+		}
+		run, cancel := context.WithCancel(ctx)
+		spy.end = cancel // after the statement
+		r := d.Run(run, stmt(first), 0)
+		spy.end = nil
+		check(d, spy, r.Err, "Cancelled. Session restarted. Open transaction is lost.", true)
+	}
+	d, spy := start("BEGIN")
+	check(d, spy, d.Run(ctx, stmt("INSERT INTO t VALUES (1)"), 0).Err, lostTx, false)
+
+	// The COMMIT was correct, so no transaction is lost. The next run tells
+	// about the new session.
+	for _, script := range []bool{false, true} {
+		d, spy = start("BEGIN", "INSERT INTO t VALUES (1)")
+		if !script {
+			if r := d.Run(ctx, stmt("COMMIT"), 0); r.Err != nil || d.TxOpen() {
+				t.Fatalf("got %v, open %v", r.Err, d.TxOpen())
+			}
+			spy.costs = false
+		}
+		ss := []sqltext.Statement{stmt("COMMIT"), stmt("INSERT INTO t VALUES (2)")}
+		if !script {
+			ss = ss[1:]
+		}
+		if err := d.RunAll(ctx, ss, 0, func(int, Result) {}); !errors.Is(err, ErrSessionLost) || err.Error() != lostIdle {
+			t.Fatalf("got %v", err)
+		}
+		spy.costs = false
+		if got := count(t, d, "t"); got != "1" {
+			t.Fatalf("%s rows", got)
+		}
 	}
 }

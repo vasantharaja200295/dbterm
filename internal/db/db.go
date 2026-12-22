@@ -36,10 +36,13 @@ type DB struct {
 	dl   dialect
 	pool *sql.DB
 	conn *sql.Conn // nil after a lost session, until the next run
-	busy atomic.Bool
-	tx   atomic.Bool
-	life context.Context // ends at Close
-	end  context.CancelFunc
+	// unsure tells that tx can be wrong until the next statement ends. Only a
+	// run uses it.
+	unsure bool
+	busy   atomic.Bool
+	tx     atomic.Bool
+	life   context.Context // ends at Close
+	end    context.CancelFunc
 	// mu protects conn. A run holds it, so that Close does not free the
 	// session while a cancel can still use it.
 	mu sync.Mutex
@@ -201,7 +204,11 @@ func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
 			q += " ORDER BY " + strings.Join(order, ", ")
 		}
 		q += " LIMIT " + d.dl.placeholder(1) + " OFFSET " + d.dl.placeholder(2)
-		return d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, false, limit, offset)
+		r, lost := d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, false, limit, offset)
+		if lost {
+			discard(conn)
+		}
+		return r
 	}
 	r := page(order)
 	if r.Err != nil && hidden != "" && strings.Contains(r.Err.Error(), "no such column") &&

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dbterm/internal/sqltext"
 )
 
 func TestMySQLConfig(t *testing.T) {
@@ -38,13 +40,13 @@ func TestMySQLValues(t *testing.T) {
 	mustRun(t, d, "SET sql_mode = ''")
 	recreate(t, d, "typed", "dt DATETIME, d DATE, ts TIMESTAMP(3) NULL, tm TIME, bits BIT(10), one BIT, "+
 		"big BIGINT UNSIGNED, n DECIMAL(65,5), j JSON, e ENUM('a','b c'), s SET('x','y'), vb VARBINARY(5), b BINARY(2), "+
-		"lb LONGBLOB, txt TEXT, f FLOAT, y YEAR, i INT")
+		"lb LONGBLOB, txt TEXT, f FLOAT, y YEAR, y0 YEAR, i INT")
 	mustRun(t, d, "INSERT INTO typed VALUES ('0000-00-00 00:00:00', '0000-00-00', '2026-01-05 07:08:09.120', '-100:00:01', b'1000000001', b'1', "+
 		"18446744073709551615, 123456789012345678901234567890123456789012345678901234567890.12345, '{\"a\": [1, null]}', "+
-		"'b c', 'x,y', 'abc', 'a', 'text', 'é😀', 0.1, 2026, NULL)")
+		"'b c', 'x,y', 'abc', 'a', 'text', 'é😀', 0.1, 2026, 0, NULL)")
 	want := []string{"0000-00-00 00:00:00", "0000-00-00", "2026-01-05 07:08:09.120", "-100:00:01", "513", "1",
 		"18446744073709551615", "123456789012345678901234567890123456789012345678901234567890.12345", `{"a": [1, null]}`,
-		"b c", "x,y", "<binary 3 B>", "<binary 2 B>", "<binary 4 B>", "é😀", "0.1", "2026", "NULL"}
+		"b c", "x,y", "<binary 3 B>", "<binary 2 B>", "<binary 4 B>", "é😀", "0.1", "2026", "0000", "NULL"}
 	if got := rowText(mustRun(t, d, "SELECT * FROM typed")); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -104,6 +106,77 @@ func TestMySQLSchema(t *testing.T) {
 	}
 	if _, err := d.Table(context.Background(), "", "only_2"); err == nil {
 		t.Error("a table of a different database")
+	}
+}
+
+// The server can have autocommit off for all new sessions.
+func TestMySQLGlobalAutocommit(t *testing.T) {
+	root := rootDB(t)
+	t.Cleanup(func() { mustRun(t, root, "SET GLOBAL autocommit = 1") })
+	recreate(t, root, "auto", "x INT")
+	mustRun(t, root, "SET GLOBAL autocommit = 0")
+	d := open(t, dockerConfig(t, "mysql"), testPassword)
+	var on string
+	if err := d.pool.QueryRowContext(context.Background(), "SELECT @@autocommit").Scan(&on); err != nil || on != "1" {
+		t.Errorf("pool: autocommit %q, %v", on, err)
+	}
+	mustRun(t, d, "INSERT INTO auto VALUES (1)")
+	if d.TxOpen() {
+		t.Error("open")
+	}
+	d.Close()
+	if got := count(t, root, "auto"); got != "1" {
+		t.Errorf("%s rows after Close", got)
+	}
+}
+
+// The check of the state must not change what the next statement reads.
+func TestMySQLDiagnostics(t *testing.T) {
+	t.Parallel()
+	d := rootDB(t)
+	for _, sql := range []string{"DROP DATABASE IF EXISTS diag_db", "CREATE DATABASE diag_db", "USE diag_db", "CREATE TABLE t (x INT)",
+		"INSERT INTO t VALUES (1), (2)", "PREPARE p FROM 'UPDATE t SET x = x + 1'",
+		"CREATE PROCEDURE warns() BEGIN START TRANSACTION; SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'careful'; END",
+		"CREATE TABLE w (i INT)", "INSERT INTO w SELECT x FROM JSON_TABLE(CONCAT('[0', REPEAT(',0', 2999), ']'), '$[*]' COLUMNS (x FOR ORDINALITY)) j",
+		"CREATE FUNCTION write_it(i INT) RETURNS INT DETERMINISTIC BEGIN INSERT INTO t VALUES (i); RETURN i; END",
+	} {
+		mustRun(t, d, sql)
+	}
+	script := func(open bool, sql ...string) (rows [][]string) {
+		t.Helper()
+		var ss []sqltext.Statement
+		for _, s := range sql {
+			ss = append(ss, stmt(s))
+		}
+		if err := d.RunAll(context.Background(), ss, 0, func(_ int, r Result) { rows = append(rows, rowText(r)) }); err != nil {
+			t.Fatal(err)
+		}
+		if d.TxOpen() != open {
+			t.Errorf("%q: TxOpen %v", sql, d.TxOpen())
+		}
+		mustRun(t, d, "ROLLBACK")
+		return rows
+	}
+	if got := script(false, "EXECUTE p", "SELECT ROW_COUNT()"); !slices.Equal(got[1], []string{"2"}) {
+		t.Errorf("EXECUTE: %q", got)
+	}
+	if got := script(true, "CALL warns()", "SHOW WARNINGS", "SHOW ERRORS"); len(got[1]) != 3 || got[1][2] != "careful" {
+		t.Errorf("CALL: %q", got)
+	}
+	if got := script(false, "BEGIN", "CREATE TABLE IF NOT EXISTS t (x INT)", "SHOW WARNINGS"); len(got[2]) != 3 || !strings.Contains(got[2][2], "already exists") {
+		t.Errorf("CREATE: %q", got)
+	}
+	// An error or the end of the script must not keep the state open.
+	d.RunAll(context.Background(), []sqltext.Statement{stmt("CALL warns()"), stmt("SELECT ROW_COUNT() FROM gone")}, 0, func(int, Result) {})
+	if !d.TxOpen() {
+		t.Error("closed after an error")
+	}
+	mustRun(t, d, "ROLLBACK")
+
+	// The limit must not undo the writes of a function.
+	mustRun(t, d, "DELETE FROM t")
+	if r := mustRun(t, d, "SELECT write_it(i) FROM w"); len(r.Rows) != 1000 || !r.More || count(t, d, "t") != "3000" {
+		t.Errorf("%d rows, %s written", len(r.Rows), count(t, d, "t"))
 	}
 }
 

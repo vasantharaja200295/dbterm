@@ -18,14 +18,16 @@ type dialect interface {
 	table(ctx context.Context, pool *sql.DB, schema, name string) (Table, error)
 	// cancel prepares one statement on conn. The statement runs with query.
 	// stop, or the end of ctx, stops it. Call done after the statement ends.
-	cancel(ctx context.Context, conn *sql.Conn) (query context.Context, stop context.CancelFunc, done func())
+	// done tells if the session cannot run a new statement.
+	cancel(ctx context.Context, conn *sql.Conn) (query context.Context, stop context.CancelFunc, done func() (lost bool))
 	// txOpen reads the true transaction state of the session.
 	txOpen(conn *sql.Conn) bool
 	// txUnsure tells if only txOpen knows the state after a statement with
 	// this first keyword. open is the state before it.
 	txUnsure(keyword string, open bool) bool
-	// lost tells if the server closed the session, or does not answer.
-	lost(conn *sql.Conn) bool
+	// lost tells if the server closed the session, or does not answer. The end
+	// of ctx stops the test.
+	lost(ctx context.Context, conn *sql.Conn) bool
 	// withAffected returns the row count of a WITH statement that writes.
 	withAffected(ctx context.Context, conn *sql.Conn) (int64, error)
 	// binary tells if a []byte value of this column type is binary data.

@@ -86,11 +86,117 @@ func ReturnsRows(d Dialect, stmt string) bool {
 // statement.
 func NeedsClientData(d Dialect, stmt string) bool {
 	t := tokens(d, stmt)
+	if d == MySQL && word(t, 0) == "LOAD" {
+		return follows(t, "LOCAL", "INFILE")
+	}
+	return d == Postgres && word(t, 0) == "COPY" && follows(t, "FROM", "STDIN", "STDOUT")
+}
+
+// CopiesToClient tells if the statement is a COPY that sends the data to the
+// client.
+func CopiesToClient(d Dialect, stmt string) bool {
+	t := tokens(d, stmt)
+	return d == Postgres && word(t, 0) == "COPY" && follows(t, "TO", "STDIN", "STDOUT")
+}
+
+// follows tells if one of the words comes directly after first, outside
+// parentheses.
+func follows(t []token, first string, words ...string) bool {
 	for i := 1; i < len(t); i++ {
-		switch {
-		case t[i].depth > 0:
-		case d == Postgres && word(t, 0) == "COPY" && word(t, i) == "STDIN" && word(t, i-1) == "FROM",
-			d == MySQL && word(t, 0) == "LOAD" && word(t, i) == "INFILE" && word(t, i-1) == "LOCAL":
+		if t[i].depth == 0 && word(t, i-1) == first && slices.Contains(words, word(t, i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadsDiagnostics tells if the statement reads the row count, the warnings or
+// the errors of the statement before it.
+func ReadsDiagnostics(d Dialect, stmt string) bool {
+	if d != MySQL {
+		return false
+	}
+	t := tokens(d, stmt)
+	kw := word(t, 0)
+	for i := range t {
+		switch word(t, i) {
+		case "ROW_COUNT", "WARNING_COUNT", "ERROR_COUNT":
+			return true
+		case "WARNINGS", "ERRORS", "DIAGNOSTICS":
+			if kw == "SHOW" || kw == "GET" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// harmless has the words that can come before "(" in a SELECT that does not
+// write: keywords, types, and functions of the server. The words of one
+// database are not in the list of the other, because there the user can have a
+// function with this name.
+var harmless = func() map[Dialect]map[string]bool {
+	const both = `SELECT DISTINCT ALL FROM JOIN LATERAL ON USING WHERE HAVING BY AS IN VALUES EXISTS ANY SOME AND OR NOT
+		LIKE BETWEEN IS CASE WHEN THEN ELSE UNION INTERSECT EXCEPT LIMIT GROUP ROLLUP GROUPING INTERVAL ROW
+		NUMERIC DECIMAL CHAR VARCHAR FLOAT TIME TIMESTAMP CAST EXTRACT
+		COUNT SUM AVG MIN MAX STDDEV STDDEV_POP STDDEV_SAMP VARIANCE VAR_POP VAR_SAMP BIT_AND BIT_OR
+		ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST NTILE LAG LEAD FIRST_VALUE LAST_VALUE NTH_VALUE
+		COALESCE NULLIF GREATEST LEAST ABS ROUND CEIL CEILING FLOOR MOD POWER SQRT EXP LN LOG SIGN
+		LOWER UPPER LENGTH CHAR_LENGTH OCTET_LENGTH POSITION SUBSTRING SUBSTR LEFT RIGHT TRIM LTRIM RTRIM LPAD RPAD
+		REPLACE REPEAT REVERSE CONCAT CONCAT_WS ASCII FORMAT MD5 REGEXP_REPLACE REGEXP_SUBSTR REGEXP_INSTR
+		NOW CURRENT_TIME CURRENT_TIMESTAMP LOCALTIME LOCALTIMESTAMP`
+	const postgres = `ILIKE OFFSET ARRAY SETS VARYING CHARACTER BIT BPCHAR TIMESTAMPTZ TIMETZ TRUNC RANDOM DIV
+		STRING_AGG ARRAY_AGG BOOL_AND BOOL_OR EVERY JSON_AGG JSONB_AGG JSON_OBJECT_AGG JSONB_OBJECT_AGG
+		JSON_BUILD_OBJECT JSONB_BUILD_OBJECT JSON_BUILD_ARRAY JSONB_BUILD_ARRAY TO_JSON TO_JSONB ROW_TO_JSON JSONB_PRETTY
+		JSON_ARRAY_ELEMENTS JSON_ARRAY_ELEMENTS_TEXT JSONB_ARRAY_ELEMENTS JSONB_ARRAY_ELEMENTS_TEXT JSON_EACH JSONB_EACH
+		JSON_EACH_TEXT JSONB_EACH_TEXT JSONB_ARRAY_LENGTH JSONB_OBJECT_KEYS GENERATE_SERIES UNNEST ARRAY_LENGTH
+		CARDINALITY ARRAY_POSITION ARRAY_TO_STRING STRING_TO_ARRAY SPLIT_PART REGEXP_MATCH REGEXP_MATCHES
+		REGEXP_SPLIT_TO_TABLE REGEXP_SPLIT_TO_ARRAY INITCAP STRPOS BTRIM TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER
+		DATE_TRUNC DATE_PART DATE_BIN AGE MAKE_DATE MAKE_INTERVAL PG_TYPEOF PG_SIZE_PRETTY PG_TABLE_SIZE
+		PG_RELATION_SIZE PG_TOTAL_RELATION_SIZE PG_DATABASE_SIZE`
+	const mysql = `DISTINCTROW DIV XOR REGEXP RLIKE BINARY SIGNED UNSIGNED DATETIME NCHAR INDEX KEY PARTITION COLUMNS JSON_TABLE
+		IF IFNULL ISNULL GROUP_CONCAT ANY_VALUE JSON_ARRAYAGG JSON_OBJECTAGG JSON_OBJECT JSON_ARRAY JSON_EXTRACT
+		JSON_UNQUOTE JSON_LENGTH JSON_CONTAINS JSON_KEYS JSON_VALUE CONVERT TRUNCATE POW RAND CRC32 HEX UNHEX
+		LCASE UCASE INSTR LOCATE SUBSTRING_INDEX FIELD FIND_IN_SET ELT REGEXP_LIKE UUID BIN_TO_UUID UUID_TO_BIN
+		CURDATE CURTIME UTC_DATE UTC_TIME UTC_TIMESTAMP DATE YEAR QUARTER MONTH WEEK DAY HOUR MINUTE SECOND
+		DAYOFWEEK DAYOFMONTH DAYOFYEAR WEEKDAY DAYNAME MONTHNAME LAST_DAY DATE_ADD DATE_SUB ADDDATE SUBDATE DATEDIFF
+		TIMEDIFF TIMESTAMPDIFF TIMESTAMPADD DATE_FORMAT STR_TO_DATE UNIX_TIMESTAMP FROM_UNIXTIME DATABASE VERSION`
+	set := func(words string) map[string]bool {
+		m := map[string]bool{}
+		for _, w := range strings.Fields(both + " " + words) {
+			m[w] = true
+		}
+		return m
+	}
+	return map[Dialect]map[string]bool{Postgres: set(postgres), MySQL: set(mysql)}
+}()
+
+// CallsUnknown tells if the statement calls a function that can write. This is
+// each function that is not in the list, or that has a schema or quotes.
+//
+// ponytail: a view, an operator, a cast and "row.function" can also call a
+// function that writes. Ask the server for volatile functions if this matters.
+func CallsUnknown(d Dialect, stmt string) bool {
+	t := tokens(d, stmt)
+	for i := range t {
+		if strings.HasPrefix(t[i].text, "/*") { // MySQL runs this comment
+			return true
+		}
+		if i == 0 || t[i].text != "(" {
+			continue
+		}
+		c := t[i-1].text[0]
+		switch before := word(t, i-1); {
+		case c == '"' || c == '`':
+			return true
+		case !isWord(c) && c != '$': // an operator, or "(" or ","
+		case i > 1 && t[i-2].text == ".":
+			return true
+		case before == "OVER" || before == "FILTER":
+			if i < 2 || t[i-2].text != ")" { // a function with this name
+				return true
+			}
+		case !harmless[d][before]:
 			return true
 		}
 	}
