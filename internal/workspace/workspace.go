@@ -48,11 +48,10 @@ func Load(root string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Workspace{Root: root}
+	w := &Workspace{Root: root, MaxRows: defaultMaxRows}
 	path := configPath(root)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		w.MaxRows = defaultMaxRows
 		return w, nil
 	}
 	if err != nil {
@@ -60,14 +59,20 @@ func Load(root string) (*Workspace, error) {
 	}
 	meta, err := toml.Decode(string(data), w)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		// The message of the library can quote a password. Report only the line.
+		var pe toml.ParseError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("%s: line %d: not valid", path, pe.Position.Line)
+		}
+		// A type error starts with the line and the key. The value comes after.
+		if where, _, ok := strings.Cut(err.Error(), "): "); ok {
+			return nil, fmt.Errorf("%s: %s): the value is not valid", path, where)
+		}
+		return nil, fmt.Errorf("%s: a value is not valid", path)
 	}
 	// Save removes unknown keys, so do not accept them.
 	if keys := meta.Undecoded(); len(keys) > 0 {
 		return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
-	}
-	if !meta.IsDefined("max_rows") {
-		w.MaxRows = defaultMaxRows
 	}
 	if err := w.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -123,18 +128,24 @@ func isSQL(path string) bool { return strings.EqualFold(filepath.Ext(path), ".sq
 
 // SQLFiles returns the .sql files of the workspace, relative to the root, with
 // "/". It skips node_modules, folders that start with a dot, and folders that
-// the user cannot read.
+// the user or os.DirFS cannot read.
 func (w *Workspace) SQLFiles() ([]string, error) {
 	var files []string
-	err := filepath.WalkDir(w.Root, func(path string, d fs.DirEntry, err error) error {
+	// WalkDir on a DirFS follows a root that is a link or a junction.
+	fsys := os.DirFS(w.Root)
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if path != w.Root && errors.Is(err, fs.ErrPermission) {
+			// DirFS gives ErrInvalid for a folder name that is not valid UTF-8.
+			if path != "." && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrInvalid)) {
 				return fs.SkipDir
 			}
 			return err
 		}
+		if path == "." && !d.IsDir() {
+			return fmt.Errorf("%s is not a folder", w.Root)
+		}
 		if d.IsDir() {
-			if path != w.Root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
 				return fs.SkipDir
 			}
 			return nil
@@ -143,15 +154,11 @@ func (w *Workspace) SQLFiles() ([]string, error) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if info, err := os.Stat(path); err != nil || info.IsDir() {
+			if info, err := fs.Stat(fsys, path); err != nil || info.IsDir() {
 				return nil
 			}
 		}
-		rel, err := filepath.Rel(w.Root, path)
-		if err != nil {
-			return err
-		}
-		files = append(files, filepath.ToSlash(rel))
+		files = append(files, path)
 		return nil
 	})
 	slices.Sort(files)

@@ -3,8 +3,10 @@ package workspace
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,5 +153,72 @@ func TestResolveArg(t *testing.T) {
 	}
 	if _, _, _, err := ResolveArg(in("missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Error(err)
+	}
+}
+
+// linkDir makes link point to the folder target. On Windows it makes a
+// junction, which needs no special privilege.
+func linkDir(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		return
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLFilesRootIsLink(t *testing.T) {
+	target := filepath.Dir(put(t, "a.sql", ""))
+	os.MkdirAll(filepath.Join(target, "sub"), 0o755)
+	os.WriteFile(filepath.Join(target, "sub", "b.sql"), nil, 0o644)
+	link := filepath.Join(t.TempDir(), "link")
+	linkDir(t, target, link)
+	got, err := (&Workspace{Root: link}).SQLFiles()
+	if want := []string{"a.sql", "sub/b.sql"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %v %v want %v", got, err, want)
+	}
+	if _, err := (&Workspace{Root: filepath.Join(target, "a.sql")}).SQLFiles(); err == nil {
+		t.Error("no error for a root that is a file")
+	}
+}
+
+func TestLoadErrorsHaveNoValues(t *testing.T) {
+	conn := "[[connection]]\nname = \"a\"\ndriver = \"sqlite\"\n"
+	for _, in := range []string{
+		conn + "password = hunter2\n",
+		conn + "password = \"hunter2\n",
+		conn + "password = 'hunter2' x\n",
+		conn + "password = \"\\qhunter2\"\n",
+		conn + "password = 31337hunter2\n",
+		conn + "password = \"hunter2\"\n",
+		conn + "port = \"hunter2\"\n",
+		conn + "read_only = \"hunter2\"\n",
+		conn + "port = 99999999999999999999\n",
+		"max_rows = \"hunter2\"\n",
+		"default = [\"hunter2\"]\n",
+		"connection = \"hunter2\"\n",
+	} {
+		_, err := Load(config(t, in))
+		if err == nil {
+			t.Errorf("%q: no error", in)
+			continue
+		}
+		t.Log(err)
+		for _, secret := range []string{"hunter", "31337", "999999"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%q: %v", in, err)
+			}
+		}
+	}
+}
+
+func TestLoadKeyCase(t *testing.T) {
+	w, err := Load(config(t, "MAX_ROWS = 5\n"))
+	if err != nil || w.MaxRows != 5 {
+		t.Fatal(w, err)
 	}
 }
