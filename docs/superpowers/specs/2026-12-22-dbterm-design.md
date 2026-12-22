@@ -1,0 +1,281 @@
+# dbterm: design
+
+`dbterm` is a working name. Change it before Task 1 if you want a different name.
+
+Items marked **(call)** are choices that the author made. The user did not ask for them. Correct any that are wrong.
+
+## 1. Purpose
+
+dbterm is a database tool for the terminal. It does the daily work of DataGrip or DBeaver: browse, query and edit data.
+The user already works with terminal tools such as resterm and a Docker TUI.
+The assumed reason is one fast tool for the user's own daily work **(call)**.
+
+### Goals
+
+- Open a workspace, which is a folder that contains `.sql` files and connections.
+- Run SQL in four ways: the selection, the statement at the cursor, one line, or a whole file.
+- Browse the schema and the table data of PostgreSQL, MySQL and SQLite.
+- Edit rows, preview the SQL, then write all changes in one transaction.
+- Ship as one program file that needs no database client.
+
+### Not in version 1
+
+ER diagrams, SSH tunnels, schema edit forms, other databases, syntax colors, a command-line run mode, file rename and file delete.
+
+Syntax colors are absent because the Bubbles text area has no support for them. Add them later with a custom editor view.
+
+### Failures to prevent
+
+- The app runs a statement that the user did not choose.
+- The app writes to the wrong database.
+- The app loses or changes text in a user's `.sql` file.
+- A password goes into a file, a log or the history.
+
+## 2. Approaches
+
+| Way | For | Against |
+|---|---|---|
+| **Go + Bubble Tea v2 (chosen)** | One program file. The Bubbles text area has selection. | We write the data grid. |
+| Python + Textual | It has a table and a text editor. | Users need Python. It starts slower. |
+| Extend lazysql | It is the fastest start. | We inherit its design and code. |
+
+The user approved the first way on 2026-12-22. The user also added workspaces, SQL file runs, and a Schema panel that shows only the current database.
+
+## 3. Screen
+
+```
+┌ Files ───────────────┐┌ orders.sql* │ report.sql ──────────────────┐
+│ ▾ reports            ││ SELECT * FROM orders                       │
+│     monthly.sql      ││ WHERE status = 'open';                     │
+│   orders.sql         ││                                            │
+│   seed.sql           ││ SELECT count(*) FROM customers;            │
+├ Schema ──────────────┤├ Results  1/2  3 rows  12 ms ───────────────┤
+│ ▾ shop (postgres)    ││ id    customer   status   total            │
+│   ▾ tables           ││ 101   Asha       open     42.00            │
+│       customers      ││ 102   Ravi       paid *   18.50            │
+│       orders         ││ 103   Mei        open     77.25            │
+└──────────────────────┘└────────────────────────────────────────────┘
+ shop-ws │ shop (postgres) │ TX open │ 1 change │ ? help
+```
+
+The status bar always shows the workspace and the current connection.
+The Schema panel shows only the database of the current connection. It never shows the other connections.
+A read-only connection shows `READ-ONLY`.
+If the terminal is smaller than 80 x 20, the app shows a message that asks for a larger window.
+
+## 4. Workspaces
+
+- A workspace is a folder. `dbterm` opens the current folder. `dbterm <folder>` opens that folder.
+- `dbterm query.sql` opens the folder of the file, and then opens the file.
+- `dbterm app.db` opens the current folder with a temporary connection to that SQLite file. The app identifies SQLite by the file header.
+- One workspace is open at a time. `ctrl+o` shows recent workspaces and lets the user switch.
+- A switch asks about unsaved files, pending changes and open transactions. Then it closes all connections.
+
+### Files
+
+| Location | Content | Share with Git |
+|---|---|---|
+| `<workspace>/.dbterm/workspace.toml` | Connections without passwords, default connection, `max_rows` | Yes |
+| `<user config>/dbterm/state.json` | Recent workspaces. For each one: open files, active file, cursors, chosen connections | No |
+| `<user config>/dbterm/history/<workspace hash>.jsonl` | Time, connection, SQL, duration, error | No |
+
+`<user config>` is the folder that Go returns from `os.UserConfigDir()`. On Windows it is `%AppData%`.
+The app creates `workspace.toml` only when the user saves a connection.
+
+```toml
+default = "shop"
+max_rows = 1000
+
+[[connection]]
+name = "shop"
+driver = "postgres"      # postgres, mysql or sqlite
+host = "localhost"
+port = 5432
+user = "app"
+database = "shop"
+tls = "prefer"           # disable, prefer or require
+read_only = false
+
+[[connection]]
+name = "local"
+driver = "sqlite"
+path = "data/app.db"     # relative to the workspace
+```
+
+The app does not connect when it opens a workspace. It connects when the user runs SQL or opens a schema node.
+
+## 5. SQL files
+
+- The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, and `node_modules`.
+- The user can create, open, edit and save files. Each open file has a tab. An asterisk shows unsaved text.
+- The editor has undo and redo. The Bubbles text area has neither, so the app keeps text snapshots.
+
+### The text must stay the same
+
+- The app keeps the line endings (LF or CRLF) and the byte order mark of the file.
+- The text area changes tabs to spaces. The app shows each tab as `⇥` and changes it back when it saves or runs.
+- A save writes a temporary file, and then renames it over the original.
+- If another program changed the file, the app asks before it replaces the file.
+- Some files cannot stay exact in the editor. The limit is 10,000 lines, valid UTF-8, one line-ending style, and no `⇥` in the text.
+- The app does not open those files for edits. The user can still run them as a file.
+
+### Connection of a file
+
+The app uses the first match:
+
+1. The `-- @conn <name>` comment before the first statement of the file.
+2. The connection that the user picked for this file with `ctrl+t`.
+3. The `default` connection of the workspace.
+
+This connection is the current connection. If no file is open, the current connection is the last one that the user picked, or `default`.
+If the user goes to a tab with a different connection, the Schema panel changes to that database.
+If a file has `@conn`, `ctrl+t` does not replace it. The app shows a message that tells the user to change the comment.
+
+If there is no match, the app shows the connection list. If `@conn` names an unknown connection, the app shows an error and runs nothing.
+
+## 6. Run SQL
+
+| Action | Key | What runs |
+|---|---|---|
+| Run selection | `ctrl+r` with a selection | Exactly the selected text. It can contain many statements. |
+| Run statement | `ctrl+r` without a selection | The full statement at the cursor, also if it has many lines |
+| Run line | `ctrl+l` | Only the text of the current line |
+| Run file | `f5` in the editor | All text in the tab, with unsaved edits |
+| Run file from the panel | `r` in the Files panel | The file on disk, without a tab |
+
+`ctrl+enter` does the same as `ctrl+r`, in terminals that send this key.
+
+### Rules
+
+- If the cursor is on a blank line between statements, nothing runs. The app shows "No statement at the cursor".
+- If a line is only a part of a longer statement, the app asks first. Example: the line `DELETE FROM users` with `WHERE id = 1` on the next line **(call)**.
+- A run from the Files panel asks first. The question shows the file, the connection and the number of statements **(call)**.
+- Statements run in order. The run stops at the first error. The app shows the statement number and the line, and moves the cursor there.
+- Earlier statements stay committed after an error, unless the file has its own `BEGIN` and `COMMIT`.
+- Each statement has its own result. `[` and `]` move between results.
+- One run is active on each connection. `esc` in the Results panel, or `alt+x` anywhere, cancels it.
+
+### Statement split
+
+The app finds statement ends with a small scanner. It ignores semicolons in:
+
+- string and identifier quotes
+- line comments and block comments, with nested block comments in PostgreSQL
+- PostgreSQL dollar quotes such as `$body$`
+- SQLite trigger bodies
+
+It supports the MySQL `DELIMITER` command. It does not support PostgreSQL `BEGIN ATOMIC` function bodies in version 1.
+
+### Session
+
+- Each connection keeps one session for user SQL. Thus `BEGIN`, `SET` and temporary tables work between runs.
+- The status bar shows `TX open` after `BEGIN`, until `COMMIT` or `ROLLBACK`.
+- If the user quits with an open transaction, the app asks. If the user continues, the transaction rolls back.
+- If the session is lost, the app opens a new one and shows "Session restarted. Open transaction is lost."
+- The schema tree uses other connections from the pool.
+
+### Cancel
+
+- PostgreSQL: the driver sends a cancel request, and the session stays open.
+- MySQL: the app sends `KILL QUERY <id>` from a second connection. The driver would close the session if the app cancelled the context.
+- SQLite: the driver interrupts the query.
+
+### Result size
+
+- A query result keeps the first `max_rows` rows. The default is 1,000. The status shows "first 1000 rows".
+- After that limit, the app cancels the query only if it starts with `SELECT` and no transaction is open.
+- In all other cases, the app reads the remaining rows and discards them. A cancel could undo a write such as `UPDATE ... RETURNING`.
+- The table view loads pages of 200 rows with `LIMIT` and `OFFSET`, in primary key order.
+
+## 7. Schema and results
+
+- The Schema panel shows one database: the database of the current connection. Its title is the connection name and the driver.
+- It does not show other connections, or other databases on the same server. PostgreSQL and MySQL connections must name a database.
+- Before the first connect, the panel shows "Press enter to connect".
+- `ctrl+t` opens the connection list. There the user picks, adds, edits or deletes a connection.
+- The schema tree shows schemas, tables, views, columns, indexes and foreign keys. Only PostgreSQL has a schema level.
+- `enter` on a table opens its data. `i` opens its structure: columns, types, null rule, default, keys and indexes.
+- NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
+- Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
+- `enter` on a cell opens the full value. `y` copies the cell.
+- `x` exports the result to CSV or JSON. If a `SELECT` result is not complete, the app runs it again without the row limit.
+- The SQLite driver changes the text of date columns. The table view reads these columns with `CAST(... AS TEXT)` to show the stored text. Results of user SQL show the driver format.
+
+## 8. Edit rows
+
+Rows are editable only if all of these are true:
+
+- The connection is not read-only.
+- The result comes from one table: the table view, or a `SELECT` with plain columns or `*`, and without join, group, distinct or union.
+- The table has a primary key, and the result contains all primary key columns.
+
+Otherwise the status bar gives the reason.
+
+| Key | Action |
+|---|---|
+| `e` | Edit the cell |
+| `n` | Set the cell to NULL |
+| `a` / `d` | Add a row / mark a row for deletion |
+| `u` | Undo the last pending change |
+| `p` | Preview the SQL |
+| `w` | Show the preview, then write after a confirm |
+
+One write is one transaction:
+
+1. Read each changed or deleted row again by its primary key.
+2. If a row is missing, or an original value is different, roll back and show the row.
+3. Run each `UPDATE`, `INSERT` and `DELETE` with parameters. Each `UPDATE` and `DELETE` must change exactly one row.
+4. Commit. If any step fails, roll back. The pending changes stay on the screen.
+
+The app refuses a write while the user has an open transaction. Binary cells are not editable.
+
+## 9. Safety
+
+- Passwords go in the operating system credential store. If the store is not available, the app asks for the password in each session.
+- The credential key contains driver, host, port, user and database, and not the connection name. Thus a workspace from another person cannot send your password to a different server.
+- Errors and history never contain connection strings or passwords. History does contain the SQL text that the user runs.
+- Read-only connections: PostgreSQL uses `default_transaction_read_only`, MySQL uses `SET SESSION TRANSACTION READ ONLY`, and SQLite opens the file with `mode=ro`.
+- Read-only mode prevents accidents. A PostgreSQL or MySQL user can switch it off with SQL. For full protection, use a database user without write rights.
+- A missing SQLite file is an error. The app does not create an empty database.
+
+## 10. Keys
+
+| Key | Action |
+|---|---|
+| `alt+1` to `alt+4` | Go to Files, Schema, Editor or Results |
+| `f6` | Go to the next panel |
+| `ctrl+s` / `ctrl+n` | Save / new file |
+| `ctrl+pgup` / `ctrl+pgdown` | Previous / next tab |
+| `alt+w` | Close the tab |
+| `ctrl+z` / `ctrl+y` | Undo / redo |
+| shift + arrows, `ctrl+g` | Select / select all |
+| `ctrl+t` | Connection list: pick, add, edit or delete |
+| `ctrl+o` | Switch workspace |
+| `ctrl+space` | Autocomplete |
+| `alt+h` | History |
+| `alt+x` | Cancel the active query |
+| `f1`, or `?` outside the editor | Help |
+| `ctrl+q` | Quit |
+
+Autocomplete offers SQL keywords, tables, and the columns of tables in the current statement.
+
+## 11. Structure
+
+| Package | Job | Depends on |
+|---|---|---|
+| `internal/sqltext` | Split and classify SQL. No I/O. | nothing |
+| `internal/workspace` | Workspace file, SQL files, state, history | nothing |
+| `internal/db` | Connections, sessions, schema, row writes, passwords | `sqltext` |
+| `internal/ui` | Bubble Tea screens | all of the above |
+
+Database work runs in Bubble Tea commands, so the screen never blocks.
+
+## 12. Tests
+
+- `sqltext` and `workspace` have plain unit tests.
+- One shared test set runs on all three databases. SQLite always runs. PostgreSQL and MySQL run in Docker.
+- UI tests send key messages to the model and check the view text.
+
+## 13. Left to the builder
+
+Colors, spacing, icons, exact message text where this document gives none, and private function names.
