@@ -1,0 +1,208 @@
+// Package workspace owns the files of a workspace folder.
+package workspace
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+const defaultMaxRows = 1000
+
+// Connection is one database connection. It has no password.
+type Connection struct {
+	Name     string `toml:"name"`
+	Driver   string `toml:"driver"`
+	Host     string `toml:"host,omitempty"`
+	Port     int    `toml:"port,omitzero"`
+	User     string `toml:"user,omitempty"`
+	Database string `toml:"database,omitempty"`
+	Path     string `toml:"path,omitempty"`
+	TLS      string `toml:"tls,omitempty"`
+	ReadOnly bool   `toml:"read_only,omitempty"`
+}
+
+// Workspace is a folder and the content of its .dbterm/workspace.toml file.
+type Workspace struct {
+	Root        string       `toml:"-"`
+	Default     string       `toml:"default,omitempty"`
+	MaxRows     int          `toml:"max_rows"`
+	Connections []Connection `toml:"connection"`
+}
+
+func configPath(root string) string {
+	return filepath.Join(root, ".dbterm", "workspace.toml")
+}
+
+// Load reads the workspace at root. It creates no file.
+func Load(root string) (*Workspace, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	w := &Workspace{Root: root}
+	path := configPath(root)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		w.MaxRows = defaultMaxRows
+		return w, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	meta, err := toml.Decode(string(data), w)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	// Save removes unknown keys, so do not accept them.
+	if keys := meta.Undecoded(); len(keys) > 0 {
+		return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
+	}
+	if !meta.IsDefined("max_rows") {
+		w.MaxRows = defaultMaxRows
+	}
+	if err := w.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return w, nil
+}
+
+func (w *Workspace) check() error {
+	if w.MaxRows < 1 {
+		return errors.New("max_rows must be 1 or more")
+	}
+	seen := map[string]bool{}
+	for i, c := range w.Connections {
+		switch {
+		case c.Name == "":
+			return fmt.Errorf("connection %d has no name", i+1)
+		case seen[c.Name]:
+			return fmt.Errorf("two connections have the name %q", c.Name)
+		case c.Driver != "postgres" && c.Driver != "mysql" && c.Driver != "sqlite":
+			return fmt.Errorf("connection %q: unknown driver %q", c.Name, c.Driver)
+		}
+		seen[c.Name] = true
+	}
+	if w.Default != "" && !seen[w.Default] {
+		return fmt.Errorf("default names the unknown connection %q", w.Default)
+	}
+	return nil
+}
+
+// Save writes the workspace file. It does not keep the comments of the old file.
+func (w *Workspace) Save() error {
+	path := configPath(w.Root)
+	if err := w.check(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(w); err != nil {
+		return err
+	}
+	return writeFile(path, buf.Bytes(), modeOf(path))
+}
+
+// Find returns the connection with the name.
+func (w *Workspace) Find(name string) (Connection, bool) {
+	i := slices.IndexFunc(w.Connections, func(c Connection) bool { return c.Name == name })
+	if i < 0 {
+		return Connection{}, false
+	}
+	return w.Connections[i], true
+}
+
+func isSQL(path string) bool { return strings.EqualFold(filepath.Ext(path), ".sql") }
+
+// SQLFiles returns the .sql files of the workspace, relative to the root, with
+// "/". It skips node_modules, folders that start with a dot, and folders that
+// the user cannot read.
+func (w *Workspace) SQLFiles() ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(w.Root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path != w.Root && errors.Is(err, fs.ErrPermission) {
+				return fs.SkipDir
+			}
+			return err
+		}
+		if d.IsDir() {
+			if path != w.Root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !isSQL(path) {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			if info, err := os.Stat(path); err != nil || info.IsDir() {
+				return nil
+			}
+		}
+		rel, err := filepath.Rel(w.Root, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	slices.Sort(files)
+	return files, err
+}
+
+// ResolveArg reads the command line argument. It returns the workspace root
+// and, if the argument is a file, the SQL file to open or the SQLite database.
+// All paths are absolute.
+func ResolveArg(arg string) (root, openFile, sqlitePath string, err error) {
+	path, err := filepath.Abs(arg) // "" gives the current folder
+	if err != nil {
+		return "", "", "", err
+	}
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return "", "", "", err
+	case info.IsDir():
+		return path, "", "", nil
+	case info.Mode().IsRegular() && isSQL(path):
+		return filepath.Dir(path), path, "", nil
+	case info.Mode().IsRegular():
+		ok, err := isSQLite(path)
+		if err != nil {
+			return "", "", "", err
+		}
+		if ok {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return "", "", "", err
+			}
+			return cwd, "", path, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("%s is not a folder, a .sql file or a SQLite database", path)
+}
+
+func isSQLite(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	const header = "SQLite format 3\x00"
+	buf := make([]byte, len(header))
+	if _, err := io.ReadFull(f, buf); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return string(buf) == header, nil
+}
