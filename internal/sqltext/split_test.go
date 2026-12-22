@@ -1,0 +1,74 @@
+package sqltext
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestSplit(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		d    Dialect
+		src  string
+		want []string
+	}{
+		{"two", SQLite, "SELECT 1;\nSELECT 2", []string{"SELECT 1", "SELECT 2"}},
+		{"empty parts", SQLite, ";;\n -- only a comment\n;", nil},
+		{"quotes", SQLite, `SELECT 'a;''b', "c;d"; SELECT 2`, []string{`SELECT 'a;''b', "c;d"`, "SELECT 2"}},
+		{"comments", SQLite, "SELECT 1 -- x;y\n; /* a;b */ SELECT 2", []string{"SELECT 1 -- x;y", "/* a;b */ SELECT 2"}},
+		{"pg nested comment", Postgres, "/* a /* b; */ c; */ SELECT 1; SELECT 2", []string{"/* a /* b; */ c; */ SELECT 1", "SELECT 2"}},
+		{"pg dollar", Postgres, "DO $x$ BEGIN; $$;$$ END $x$; SELECT $1", []string{"DO $x$ BEGIN; $$;$$ END $x$", "SELECT $1"}},
+		{"pg escape string", Postgres, `SELECT E'a\';b'; SELECT 'c\'; SELECT 3`, []string{`SELECT E'a\';b'`, `SELECT 'c\'`, "SELECT 3"}},
+		{"mysql escape", MySQL, "SELECT 'a\\';b', `c;d`; SELECT 2 # x;y", []string{"SELECT 'a\\';b', `c;d`", "SELECT 2 # x;y"}},
+		{"mysql delimiter", MySQL, "DELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT 1; END//\nDELIMITER ;\nSELECT 2;", []string{"CREATE PROCEDURE p() BEGIN SELECT 1; END", "SELECT 2"}},
+		{"sqlite trigger", SQLite, "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET x = CASE WHEN 1 THEN 2 END; DELETE FROM c; END; SELECT 2", []string{"CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET x = CASE WHEN 1 THEN 2 END; DELETE FROM c; END", "SELECT 2"}},
+		{"sqlite begin", SQLite, "BEGIN; SELECT 1; END;", []string{"BEGIN", "SELECT 1", "END"}},
+		{"open quote", SQLite, "SELECT 'a; SELECT 2", []string{"SELECT 'a; SELECT 2"}},
+
+		// SQLite permits "end" and "begin" as column names.
+		{"sqlite trigger end column", SQLite, "create temp trigger if not exists t after insert on a begin update b set end = 1, begin = 2; delete from c; end; select 2", []string{"create temp trigger if not exists t after insert on a begin update b set end = 1, begin = 2; delete from c; end", "select 2"}},
+		{"mysql dollar delimiter", MySQL, "-- c\ndelimiter $$\r\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\r\nSELECT 2$$", []string{"CREATE PROCEDURE p() BEGIN SELECT 1; END", "SELECT 2"}},
+		{"mysql minus minus", MySQL, "SELECT 1--1; SELECT 2 -- ;\n", []string{"SELECT 1--1", "SELECT 2 -- ;"}},
+		{"mysql executable comment", MySQL, "/*!40101 SET NAMES utf8 */;", []string{"/*!40101 SET NAMES utf8 */"}},
+		{"sqlite identifiers", SQLite, "SELECT [a;b], `c;d`; SELECT 2", []string{"SELECT [a;b], `c;d`", "SELECT 2"}},
+		{"pg dollar in name", Postgres, "SELECT a$$; SELECT $$;$$", []string{"SELECT a$$", "SELECT $$;$$"}},
+		{"pg array and hash", Postgres, "SELECT ARRAY[';'] # 1; SELECT 2", []string{"SELECT ARRAY[';'] # 1", "SELECT 2"}},
+		{"byte order mark", SQLite, "\ufeffSELECT 1;", []string{"SELECT 1"}},
+		{"open comment", SQLite, "SELECT 1; /* ; SELECT 2", []string{"SELECT 1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			for _, s := range Split(c.d, c.src) {
+				got = append(got, s.Text)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("got %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestOffsets(t *testing.T) {
+	src := " SELECT 1 ;SELECT 2 \n"
+	want := []Statement{{"SELECT 1", 1, 11, 1}, {"SELECT 2", 11, 19, 1}}
+	if got := Split(SQLite, src); !slices.Equal(got, want) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestLineSkipsComments(t *testing.T) {
+	s := Split(SQLite, "-- @conn a\n\nSELECT 1;\n\nSELECT 2;")
+	if s[0].Line != 3 || s[1].Line != 5 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestAt(t *testing.T) {
+	src := "SELECT 1;  \n\nSELECT\n 2;"
+	for off, want := range map[int]string{-1: "", 0: "SELECT 1", 9: "SELECT 1", 11: "SELECT 1", 12: "", 13: "SELECT\n 2", 21: "SELECT\n 2", 99: ""} {
+		s, ok := At(SQLite, src, off)
+		if s.Text != want || ok != (want != "") {
+			t.Errorf("offset %d: %q %v", off, s.Text, ok)
+		}
+	}
+}

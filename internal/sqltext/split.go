@@ -1,0 +1,206 @@
+// Package sqltext splits and classifies SQL text. It does no I/O.
+package sqltext
+
+import "strings"
+
+// Dialect selects the quote, comment and delimiter rules.
+type Dialect int
+
+const (
+	SQLite Dialect = iota
+	Postgres
+	MySQL
+)
+
+// Statement is one SQL statement in a source text.
+type Statement struct {
+	Text       string // the statement without the delimiter
+	Start, End int    // byte offsets in the source; End includes the delimiter
+	Line       int    // 1-based line of the first token that is not a comment
+}
+
+const (
+	bom    = "\ufeff"
+	spaces = " \t\r\n\f\v"
+)
+
+// Split returns the statements in src. It drops parts that have only comments.
+func Split(d Dialect, src string) []Statement {
+	var (
+		out          []Statement
+		delim        = ";"
+		start        int       // start of the current part
+		token        = -1      // first token of the current part, -1 if none
+		head         [3]string // first tokens of the current part
+		count        int       // number of tokens in the current part
+		prev, last   string    // last two tokens of the current part
+		line, lineAt = 1, 0    // line number at offset lineAt
+	)
+	// emit adds src[start:stop] and starts the next part at next.
+	emit := func(stop, next int) {
+		if token >= 0 {
+			s := strings.TrimLeft(src[start:stop], spaces+bom)
+			from := stop - len(s)
+			s = strings.TrimRight(s, spaces)
+			end := next
+			if next == stop { // no delimiter
+				end = from + len(s)
+			}
+			line += strings.Count(src[lineAt:token], "\n")
+			lineAt = token
+			out = append(out, Statement{Text: s, Start: from, End: end, Line: line})
+		}
+		start, token, head, count, prev, last = next, -1, [3]string{}, 0, "", ""
+	}
+	for i := 0; i < len(src); {
+		// A SQLite trigger body has semicolons. The trigger ends only at
+		// "; END ;". SQLite uses the same rule in sqlite3_complete.
+		if strings.HasPrefix(src[i:], delim) &&
+			(d != SQLite || !isTrigger(head) || prev == ";" && strings.EqualFold(last, "END")) {
+			emit(i, i+len(delim))
+			i = start
+			continue
+		}
+		end, blank := scan(d, src, i)
+		if !blank {
+			if token < 0 {
+				token = i
+				if d == MySQL && strings.EqualFold(src[i:end], "DELIMITER") {
+					rest, _, _ := strings.Cut(src[end:], "\n")
+					if f := strings.Fields(rest); len(f) > 0 {
+						delim = f[0]
+						i = end + len(rest)
+						start, token = i, -1
+						continue
+					}
+				}
+			}
+			if count < len(head) {
+				head[count] = src[i:end]
+			}
+			count++
+			prev, last = last, src[i:end]
+		}
+		i = end
+	}
+	emit(len(src), len(src))
+	return out
+}
+
+// At returns the statement at the byte offset. After the delimiter, it also
+// accepts spaces up to the end of that line.
+func At(d Dialect, src string, offset int) (Statement, bool) {
+	var found Statement
+	for _, s := range Split(d, src) {
+		if s.Start > offset {
+			break
+		}
+		found = s
+	}
+	if found.Text == "" || offset > len(src) ||
+		offset >= found.End && strings.Trim(src[found.End:offset], " \t\r") != "" {
+		return Statement{}, false
+	}
+	return found, true
+}
+
+func isTrigger(head [3]string) bool {
+	if !strings.EqualFold(head[0], "CREATE") {
+		return false
+	}
+	w := head[1]
+	if strings.EqualFold(w, "TEMP") || strings.EqualFold(w, "TEMPORARY") {
+		w = head[2]
+	}
+	return strings.EqualFold(w, "TRIGGER")
+}
+
+// scan reads the unit that starts at src[i] and returns its end. A unit is a
+// space, a comment, a quoted text, a word or one other byte. blank is true for
+// spaces and comments. A quote or comment that does not close runs to the end.
+func scan(d Dialect, src string, i int) (end int, blank bool) {
+	c, rest := src[i], src[i:]
+	switch {
+	case strings.IndexByte(spaces, c) >= 0:
+		return i + 1, true
+	case strings.HasPrefix(rest, bom):
+		return i + len(bom), true
+	case strings.HasPrefix(rest, "--") && (d != MySQL || len(rest) == 2 || rest[2] <= ' '),
+		c == '#' && d == MySQL:
+		eol := "\n"
+		if d == Postgres {
+			eol = "\r\n"
+		}
+		if n := strings.IndexAny(rest, eol); n >= 0 {
+			return i + n, true
+		}
+		return len(src), true
+	case strings.HasPrefix(rest, "/*"):
+		depth := 1
+		for j := i + 2; j+1 < len(src); j++ {
+			switch {
+			case src[j] == '*' && src[j+1] == '/':
+				depth--
+				j++
+			case d == Postgres && src[j] == '/' && src[j+1] == '*':
+				depth++
+				j++
+			}
+			if depth == 0 {
+				// MySQL runs the text in a "/*!" comment.
+				return j + 1, d != MySQL || !strings.HasPrefix(rest, "/*!")
+			}
+		}
+		return len(src), true
+	case c == '\'' || c == '"':
+		return quoted(src, i, c, d == MySQL), false
+	case c == '`' && d != Postgres:
+		return quoted(src, i, c, false), false
+	case c == '[' && d == SQLite:
+		return quoted(src, i, ']', false), false
+	case (c == 'E' || c == 'e') && d == Postgres && len(rest) > 1 && rest[1] == '\'':
+		return quoted(src, i+1, '\'', true), false
+	case c == '$' && d == Postgres:
+		j := i + 1
+		for j < len(src) && isWord(src[j]) && (j > i+1 || src[j] < '0' || src[j] > '9') {
+			j++
+		}
+		if j < len(src) && src[j] == '$' { // dollar quote
+			tag := src[i : j+1]
+			if n := strings.Index(src[j+1:], tag); n >= 0 {
+				return j + 1 + n + len(tag), false
+			}
+			return len(src), false
+		}
+	}
+	// A word takes its "$" bytes, so "a$$" does not start a dollar quote.
+	// MySQL words do not, because "$$" is a common delimiter.
+	j := i + 1
+	if isWord(c) || c == '$' {
+		for j < len(src) && (isWord(src[j]) || src[j] == '$' && d != MySQL) {
+			j++
+		}
+	}
+	return j, false
+}
+
+// quoted returns the end of the quoted text that opens at src[i]. Two closing
+// quotes together are one quote character.
+func quoted(src string, i int, closing byte, backslash bool) int {
+	for j := i + 1; j < len(src); j++ {
+		switch {
+		case backslash && src[j] == '\\':
+			j++
+		case src[j] == closing:
+			if closing == ']' || j+1 >= len(src) || src[j+1] != closing {
+				return j + 1
+			}
+			j++
+		}
+	}
+	return len(src)
+}
+
+func isWord(c byte) bool {
+	return c == '_' || c >= 0x80 || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
+}
