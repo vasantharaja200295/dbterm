@@ -203,6 +203,20 @@ func (postgresDialect) withAffected(_ context.Context, conn *sql.Conn) (int64, e
 	return 0, sql.ErrConnDone
 }
 
+// canWrite looks for the names in all schemas, because the search path of the
+// session is not known here. A volatile function can write. The server does
+// not know this for an aggregate, so an aggregate of a user also counts.
+func (postgresDialect) canWrite(ctx context.Context, pool *sql.DB, stmt string) bool {
+	names, ok := sqltext.Names(sqltext.Postgres, stmt)
+	return !ok || askWrites(ctx, pool, `SELECT EXISTS (
+		SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE p.proname = ANY($1::text[]::name[]) AND CASE WHEN n.nspname = 'pg_catalog'
+			THEN p.provolatile = 'v' AND p.proname NOT IN ('random', 'random_normal', 'gen_random_uuid', 'clock_timestamp',
+				'timeofday', 'pg_sleep', 'currval', 'lastval', 'pg_table_size', 'pg_indexes_size', 'pg_relation_size',
+				'pg_total_relation_size', 'pg_database_size')
+			ELSE p.provolatile = 'v' OR p.prokind = 'a' END)`, names)
+}
+
 // pgTables selects from the user tables and views. The name of a user schema
 // cannot start with "pg_".
 const pgTables = ` FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

@@ -16,6 +16,8 @@ const (
 	// pingGrace is the time that a ping has to end after a cancel. A cancel of
 	// the ping costs the session, also on a network that works.
 	pingGrace = 500 * time.Millisecond
+	// askLimit is the time for the question if a function writes.
+	askLimit = 2 * time.Second
 	// maxConns has space for the session and for a few schema reads.
 	maxConns = 4
 )
@@ -103,6 +105,21 @@ func serverLost(ctx context.Context, conn *sql.Conn) bool {
 	stop := context.AfterFunc(ctx, func() { time.AfterFunc(pingGrace, cancel) })
 	defer stop()
 	return conn.PingContext(ping) != nil
+}
+
+// askWrites runs a query that tells if one of the functions writes. It returns
+// true if there is no answer in time.
+//
+// ponytail: the question does not find code that writes behind a view, an
+// operator, a cast, a loadable function, or a function that is not volatile.
+// The cancel after the row limit then undoes these writes. Read the full
+// result, or resolve the calls of the statement, if this matters.
+func askWrites(ctx context.Context, pool *sql.DB, query string, args ...any) bool {
+	ctx, cancel := context.WithTimeout(ctx, askLimit)
+	defer cancel()
+	var writes bool
+	err := pool.QueryRowContext(ctx, query, args...).Scan(&writes)
+	return err != nil || writes
 }
 
 // discard closes the connection. It does not go back to the pool.

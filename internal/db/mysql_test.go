@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -133,12 +134,10 @@ func TestMySQLGlobalAutocommit(t *testing.T) {
 // The check of the state must not change what the next statement reads.
 func TestMySQLDiagnostics(t *testing.T) {
 	t.Parallel()
-	d := rootDB(t)
+	d, root := rootDB(t), rootDB(t)
 	for _, sql := range []string{"DROP DATABASE IF EXISTS diag_db", "CREATE DATABASE diag_db", "USE diag_db", "CREATE TABLE t (x INT)",
 		"INSERT INTO t VALUES (1), (2)", "PREPARE p FROM 'UPDATE t SET x = x + 1'",
 		"CREATE PROCEDURE warns() BEGIN START TRANSACTION; SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'careful'; END",
-		"CREATE TABLE w (i INT)", "INSERT INTO w SELECT x FROM JSON_TABLE(CONCAT('[0', REPEAT(',0', 2999), ']'), '$[*]' COLUMNS (x FOR ORDINALITY)) j",
-		"CREATE FUNCTION write_it(i INT) RETURNS INT DETERMINISTIC BEGIN INSERT INTO t VALUES (i); RETURN i; END",
 	} {
 		mustRun(t, d, sql)
 	}
@@ -173,10 +172,51 @@ func TestMySQLDiagnostics(t *testing.T) {
 	}
 	mustRun(t, d, "ROLLBACK")
 
-	// The limit must not undo the writes of a function.
-	mustRun(t, d, "DELETE FROM t")
-	if r := mustRun(t, d, "SELECT write_it(i) FROM w"); len(r.Rows) != 1000 || !r.More || count(t, d, "t") != "3000" {
-		t.Errorf("%d rows, %s written", len(r.Rows), count(t, d, "t"))
+	// The app refuses the last statement, so the state must come from the server.
+	err := d.RunAll(context.Background(), []sqltext.Statement{stmt("CALL warns()"),
+		stmt("LOAD DATA LOCAL INFILE 'x' INTO TABLE t (x, error_count)")}, 0, func(int, Result) {})
+	if err == nil || !d.TxOpen() {
+		t.Errorf("open %v after %v", d.TxOpen(), err)
+	}
+	mustRun(t, d, "ROLLBACK")
+
+	// The session is lost before the app knows the state.
+	id := sessionID(t, d)
+	err = d.RunAll(context.Background(), []sqltext.Statement{stmt("CALL warns()"), stmt("SHOW WARNINGS")}, 0, func(i int, _ Result) {
+		if i == 0 {
+			mustRun(t, root, "KILL "+id)
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	want := "Session restarted. An open transaction can be lost." + lostRun
+	if !errors.Is(err, ErrSessionLost) || !strings.HasPrefix(err.Error(), want) || d.TxOpen() {
+		t.Errorf("got %v, want %q", err, want)
+	}
+}
+
+// The row limit must not undo the writes of a function.
+func TestMySQLLimitKeepsWrites(t *testing.T) {
+	t.Parallel()
+	d := rootDB(t)
+	write := " RETURNS INT DETERMINISTIC BEGIN INSERT INTO written VALUES (i); RETURN i; END"
+	for _, sql := range []string{"DROP DATABASE IF EXISTS limit_db", "CREATE DATABASE limit_db", "USE limit_db", "CREATE TABLE written (i INT)",
+		"CREATE TABLE w (i INT)", "INSERT INTO w SELECT x FROM JSON_TABLE(CONCAT('[0', REPEAT(',0', 2999), ']'), '$[*]' COLUMNS (x FOR ORDINALITY)) j",
+		"CREATE FUNCTION sum (i INT)" + write, "CREATE FUNCTION écrire(i INT)" + write, "CREATE FUNCTION `odd ``name`(i INT)" + write,
+		"CREATE FUNCTION a$b(i INT)" + write,
+	} {
+		mustRun(t, d, sql)
+	}
+	for _, sql := range []string{"SELECT sum (i) FROM w", "SELECT SUM (i) FROM w", "SELECT limit_db.sum(i) FROM w", "SELECT ÉCRIRE(i) FROM w",
+		"SELECT `odd ``name`(i) FROM w", "SELECT a$b(i) FROM w", "SELECT 1 /*!80000 , écrire(i) */ FROM w"} {
+		mustRun(t, d, "DELETE FROM written")
+		if r := mustRun(t, d, sql); len(r.Rows) != 1000 || !r.More || count(t, d, "written") != "3000" {
+			t.Errorf("%s: %d rows, %s written", sql, len(r.Rows), count(t, d, "written"))
+		}
+	}
+	mustRun(t, d, "SET @n = 0")
+	mustRun(t, d, "SELECT @n := @n + 1 FROM w")
+	if got := rowText(mustRun(t, d, "SELECT @n")); !slices.Equal(got, []string{"3000"}) {
+		t.Errorf("variable %q", got)
 	}
 }
 

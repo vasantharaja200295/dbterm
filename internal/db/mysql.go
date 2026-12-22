@@ -163,6 +163,21 @@ func (*mysqlDialect) txOpen(conn *sql.Conn) bool {
 	return !errors.Is(err, &mysql.MySQLError{Number: 1305}) // it does not exist
 }
 
+// canWrite looks for the names in all databases. The server does not check what
+// a function says about its writes, so each stored function counts.
+func (*mysqlDialect) canWrite(ctx context.Context, pool *sql.DB, stmt string) bool {
+	names, ok := sqltext.Names(sqltext.MySQL, stmt)
+	if !ok {
+		return true
+	}
+	args := make([]any, len(names))
+	for i, n := range names {
+		args[i] = n
+	}
+	return askWrites(ctx, pool, `SELECT EXISTS (SELECT 1 FROM information_schema.routines
+		WHERE routine_type = 'FUNCTION' AND routine_name IN (?`+strings.Repeat(", ?", len(names)-1)+"))", args...)
+}
+
 func (*mysqlDialect) withAffected(ctx context.Context, conn *sql.Conn) (n int64, err error) {
 	err = conn.QueryRowContext(ctx, "SELECT ROW_COUNT()").Scan(&n)
 	return n, err

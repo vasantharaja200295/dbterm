@@ -131,74 +131,47 @@ func ReadsDiagnostics(d Dialect, stmt string) bool {
 	return false
 }
 
-// harmless has the words that can come before "(" in a SELECT that does not
-// write: keywords, types, and functions of the server. The words of one
-// database are not in the list of the other, because there the user can have a
-// function with this name.
-var harmless = func() map[Dialect]map[string]bool {
-	const both = `SELECT DISTINCT ALL FROM JOIN LATERAL ON USING WHERE HAVING BY AS IN VALUES EXISTS ANY SOME AND OR NOT
-		LIKE BETWEEN IS CASE WHEN THEN ELSE UNION INTERSECT EXCEPT LIMIT GROUP ROLLUP GROUPING INTERVAL ROW
-		NUMERIC DECIMAL CHAR VARCHAR FLOAT TIME TIMESTAMP CAST EXTRACT
-		COUNT SUM AVG MIN MAX STDDEV STDDEV_POP STDDEV_SAMP VARIANCE VAR_POP VAR_SAMP BIT_AND BIT_OR
-		ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST NTILE LAG LEAD FIRST_VALUE LAST_VALUE NTH_VALUE
-		COALESCE NULLIF GREATEST LEAST ABS ROUND CEIL CEILING FLOOR MOD POWER SQRT EXP LN LOG SIGN
-		LOWER UPPER LENGTH CHAR_LENGTH OCTET_LENGTH POSITION SUBSTRING SUBSTR LEFT RIGHT TRIM LTRIM RTRIM LPAD RPAD
-		REPLACE REPEAT REVERSE CONCAT CONCAT_WS ASCII FORMAT MD5 REGEXP_REPLACE REGEXP_SUBSTR REGEXP_INSTR
-		NOW CURRENT_TIME CURRENT_TIMESTAMP LOCALTIME LOCALTIMESTAMP`
-	const postgres = `ILIKE OFFSET ARRAY SETS VARYING CHARACTER BIT BPCHAR TIMESTAMPTZ TIMETZ TRUNC RANDOM DIV
-		STRING_AGG ARRAY_AGG BOOL_AND BOOL_OR EVERY JSON_AGG JSONB_AGG JSON_OBJECT_AGG JSONB_OBJECT_AGG
-		JSON_BUILD_OBJECT JSONB_BUILD_OBJECT JSON_BUILD_ARRAY JSONB_BUILD_ARRAY TO_JSON TO_JSONB ROW_TO_JSON JSONB_PRETTY
-		JSON_ARRAY_ELEMENTS JSON_ARRAY_ELEMENTS_TEXT JSONB_ARRAY_ELEMENTS JSONB_ARRAY_ELEMENTS_TEXT JSON_EACH JSONB_EACH
-		JSON_EACH_TEXT JSONB_EACH_TEXT JSONB_ARRAY_LENGTH JSONB_OBJECT_KEYS GENERATE_SERIES UNNEST ARRAY_LENGTH
-		CARDINALITY ARRAY_POSITION ARRAY_TO_STRING STRING_TO_ARRAY SPLIT_PART REGEXP_MATCH REGEXP_MATCHES
-		REGEXP_SPLIT_TO_TABLE REGEXP_SPLIT_TO_ARRAY INITCAP STRPOS BTRIM TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER
-		DATE_TRUNC DATE_PART DATE_BIN AGE MAKE_DATE MAKE_INTERVAL PG_TYPEOF PG_SIZE_PRETTY PG_TABLE_SIZE
-		PG_RELATION_SIZE PG_TOTAL_RELATION_SIZE PG_DATABASE_SIZE`
-	const mysql = `DISTINCTROW DIV XOR REGEXP RLIKE BINARY SIGNED UNSIGNED DATETIME NCHAR INDEX KEY PARTITION COLUMNS JSON_TABLE
-		IF IFNULL ISNULL GROUP_CONCAT ANY_VALUE JSON_ARRAYAGG JSON_OBJECTAGG JSON_OBJECT JSON_ARRAY JSON_EXTRACT
-		JSON_UNQUOTE JSON_LENGTH JSON_CONTAINS JSON_KEYS JSON_VALUE CONVERT TRUNCATE POW RAND CRC32 HEX UNHEX
-		LCASE UCASE INSTR LOCATE SUBSTRING_INDEX FIELD FIND_IN_SET ELT REGEXP_LIKE UUID BIN_TO_UUID UUID_TO_BIN
-		CURDATE CURTIME UTC_DATE UTC_TIME UTC_TIMESTAMP DATE YEAR QUARTER MONTH WEEK DAY HOUR MINUTE SECOND
-		DAYOFWEEK DAYOFMONTH DAYOFYEAR WEEKDAY DAYNAME MONTHNAME LAST_DAY DATE_ADD DATE_SUB ADDDATE SUBDATE DATEDIFF
-		TIMEDIFF TIMESTAMPDIFF TIMESTAMPADD DATE_FORMAT STR_TO_DATE UNIX_TIMESTAMP FROM_UNIXTIME DATABASE VERSION`
-	set := func(words string) map[string]bool {
-		m := map[string]bool{}
-		for _, w := range strings.Fields(both + " " + words) {
-			m[w] = true
-		}
-		return m
+// Names returns the names and keywords in the statement, without quotes. ok is
+// false if the statement can write with something that is not in the names.
+func Names(d Dialect, stmt string) (names []string, ok bool) {
+	if d == MySQL && strings.Contains(stmt, "/*M!") { // MariaDB runs this comment
+		return nil, false
 	}
-	return map[Dialect]map[string]bool{Postgres: set(postgres), MySQL: set(mysql)}
-}()
-
-// CallsUnknown tells if the statement calls a function that can write. This is
-// each function that is not in the list, or that has a schema or quotes.
-//
-// ponytail: a view, an operator, a cast and "row.function" can also call a
-// function that writes. Ask the server for volatile functions if this matters.
-func CallsUnknown(d Dialect, stmt string) bool {
+	seen := map[string]bool{}
 	t := tokens(d, stmt)
 	for i := range t {
-		if strings.HasPrefix(t[i].text, "/*") { // MySQL runs this comment
-			return true
+		s := t[i].text
+		n, found := name(d, t, i)
+		switch {
+		case d == MySQL && (strings.HasPrefix(s, "/*") || // the server runs this comment
+			s[0] == '$' || // a part of a name such as a$b
+			s == ":" && word(t, i+1) == "="): // a user variable changes
+			return nil, false
+		case d == Postgres && s[0] == '"' && i > 1 && t[i-1].text == "&" && word(t, i-2) == "U":
+			return nil, false // a name with escape codes
+		case d == MySQL && s[0] == '"' && len(s) > 2: // a name in the ANSI_QUOTES mode
+			n, found = strings.ReplaceAll(s[1:len(s)-1], `""`, `"`), true
+		case !found && d == MySQL && isWord(s[0]): // 1f is a name in MySQL
+			n, found = s, true
 		}
-		if i == 0 || t[i].text != "(" {
-			continue
+		if found && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
 		}
-		c := t[i-1].text[0]
-		switch before := word(t, i-1); {
-		case c == '"' || c == '`':
-			return true
-		case !isWord(c) && c != '$': // an operator, or "(" or ","
-		case i > 1 && t[i-2].text == ".":
-			return true
-		case before == "OVER" || before == "FILTER":
-			if i < 2 || t[i-2].text != ")" { // a function with this name
-				return true
-			}
-		case !harmless[d][before]:
-			return true
-		}
+	}
+	return names, true
+}
+
+// Commits tells if the statement is a COMMIT or one of its other forms.
+func Commits(d Dialect, stmt string) bool {
+	t := tokens(d, stmt)
+	switch word(t, 0) {
+	case "COMMIT", "END":
+		return true
+	case "PREPARE":
+		return word(t, 1) == "TRANSACTION"
+	case "XA":
+		return word(t, 1) == "COMMIT"
 	}
 	return false
 }

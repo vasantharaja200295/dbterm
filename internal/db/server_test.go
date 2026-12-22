@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -305,6 +306,95 @@ func testServer(t *testing.T, c Config) {
 		}
 	})
 
+	t.Run("limit with server functions", func(t *testing.T) {
+		id := sessionID(t, d)
+		start := time.Now()
+		r := d.Run(ctx, stmt("SELECT a.x, lower('A'), now(), (SELECT count(*) FROM many) FROM many a, many b, many c"), 10)
+		if r.Err != nil || len(r.Rows) != 10 || !r.More || time.Since(start) > 2*time.Second || sessionID(t, d) != id {
+			t.Fatalf("%d rows, %v after %v", len(r.Rows), r.Err, time.Since(start))
+		}
+	})
+
+	t.Run("limit with a full pool", func(t *testing.T) {
+		const endless = "SELECT a.x FROM many a, many b, many c"
+		fill := func(d *DB) {
+			for range maxConns - 1 {
+				conn, err := d.pool.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { conn.Close() })
+			}
+		}
+		d := open(t, c, testPassword)
+		id := sessionID(t, d)
+		fill(d)
+		// The question gets no connection, so the app reads all rows.
+		start := time.Now()
+		r := d.Run(ctx, stmt("SELECT a.x FROM many a"), 10)
+		if took := time.Since(start); r.Err != nil || !r.More || took < time.Second || took > 5*time.Second {
+			t.Errorf("%v after %v", r.Err, took)
+		}
+		run, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		start = time.Now()
+		if err := d.Run(run, stmt(endless), 10).Err; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 1500*time.Millisecond {
+			t.Errorf("cancel: %v after %v", err, time.Since(start))
+		}
+		if sessionID(t, d) != id {
+			t.Error("a new session")
+		}
+		done := make(chan Result)
+		go func() { done <- d.Run(ctx, stmt(endless), 10) }()
+		time.Sleep(500 * time.Millisecond)
+		start = time.Now()
+		d.Close()
+		if r := <-done; r.Err == nil || time.Since(start) > time.Second {
+			t.Errorf("Close: %v after %v", r.Err, time.Since(start))
+		}
+	})
+
+	t.Run("lost during a COMMIT", func(t *testing.T) {
+		const commit = "Session restarted. The COMMIT may have worked. Check the data first."
+		for _, canceled := range []bool{true, false} {
+			recreate(t, other, "sure_t", "x INTEGER")
+			c, p := throughProxy(t, c)
+			d := open(t, c, testPassword)
+			mustRun(t, d, "BEGIN")
+			mustRun(t, d, "INSERT INTO sure_t VALUES (1)")
+			run, cancel := context.WithCancel(ctx)
+			defer cancel()
+			err := d.RunAll(run, []sqltext.Statement{stmt("SELECT 1"), stmt("COMMIT")}, 0, func(i int, _ Result) {
+				if i > 0 {
+					return
+				}
+				// The COMMIT arrives, the answer does not. PostgreSQL first
+				// confirms the text of the statement.
+				p.answers.Store(map[string]int64{"postgres": 1}[c.Driver])
+				p.Close()
+				if canceled {
+					time.AfterFunc(200*time.Millisecond, cancel)
+				} else {
+					time.AfterFunc(200*time.Millisecond, p.cut)
+				}
+			})
+			want := commit
+			if canceled {
+				want = "Cancelled. " + commit
+			}
+			if !errors.Is(err, ErrSessionLost) || !strings.HasPrefix(err.Error(), want) || errors.Is(err, context.Canceled) != canceled || d.TxOpen() {
+				t.Errorf("got %v, want %q", err, want)
+			}
+			if got := count(t, other, "sure_t"); got != "1" {
+				t.Errorf("%s rows: the test does not cover a saved COMMIT", got)
+			}
+		}
+		// A COMMIT that the app did not send did not work.
+		mustRun(t, d, "BEGIN")
+		kill(sessionID(t, d))
+		isLost(t, d.Run(ctx, stmt("COMMIT"), 0).Err, lostTx)
+	})
+
 	t.Run("client data", func(t *testing.T) {
 		sql := "COPY lost_t FROM STDIN"
 		if c.Driver == "mysql" {
@@ -396,6 +486,19 @@ func testServer(t *testing.T, c Config) {
 type proxy struct {
 	net.Listener
 	dead atomic.Bool // the data does not arrive
+	// answers is the number of packets of the server that still arrive.
+	answers atomic.Int64
+	mu      sync.Mutex
+	open    []net.Conn
+}
+
+// cut closes all connections.
+func (p *proxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.open {
+		c.Close()
+	}
 }
 
 func throughProxy(t *testing.T, c Config) (Config, *proxy) {
@@ -405,9 +508,10 @@ func throughProxy(t *testing.T, c Config) (Config, *proxy) {
 		t.Fatal(err)
 	}
 	p := &proxy{Listener: l}
+	p.answers.Store(1 << 40)
 	t.Cleanup(func() { l.Close() })
 	server := net.JoinHostPort(c.Host, fmt.Sprint(c.Port))
-	move := func(to, from net.Conn) {
+	move := func(to, from net.Conn, server bool) {
 		defer to.Close()
 		buf := make([]byte, 32<<10)
 		for {
@@ -415,7 +519,7 @@ func throughProxy(t *testing.T, c Config) (Config, *proxy) {
 			if err != nil {
 				return
 			}
-			if !p.dead.Load() {
+			if !p.dead.Load() && !(server && p.answers.Add(-1) < 0) {
 				to.Write(buf[:n])
 			}
 		}
@@ -431,8 +535,11 @@ func throughProxy(t *testing.T, c Config) (Config, *proxy) {
 				app.Close()
 				continue
 			}
-			go move(db, app)
-			go move(app, db)
+			p.mu.Lock()
+			p.open = append(p.open, app, db)
+			p.mu.Unlock()
+			go move(db, app, false)
+			go move(app, db, true)
 		}
 	}()
 	c.Port = l.Addr().(*net.TCPAddr).Port

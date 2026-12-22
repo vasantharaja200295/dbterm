@@ -28,6 +28,9 @@ type dialect interface {
 	// lost tells if the server closed the session, or does not answer. The end
 	// of ctx stops the test.
 	lost(ctx context.Context, conn *sql.Conn) bool
+	// canWrite tells if a SELECT can write, because it calls a function that
+	// writes. In doubt it returns true. The end of ctx stops the question.
+	canWrite(ctx context.Context, pool *sql.DB, stmt string) bool
 	// withAffected returns the row count of a WITH statement that writes.
 	withAffected(ctx context.Context, conn *sql.Conn) (int64, error)
 	// binary tells if a []byte value of this column type is binary data.

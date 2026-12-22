@@ -231,6 +231,29 @@ func TestPostgresSchema(t *testing.T) {
 	}
 }
 
+// The row limit must not undo the writes of a function.
+func TestPostgresLimitKeepsWrites(t *testing.T) {
+	t.Parallel()
+	d := open(t, dockerConfig(t, "postgres"), testPassword)
+	long := strings.Repeat("n", 70) // the server cuts names at 63 bytes
+	body := " LANGUAGE sql AS 'INSERT INTO written VALUES (1) RETURNING 1'"
+	for _, sql := range []string{"DROP SCHEMA IF EXISTS limit_s CASCADE", "CREATE SCHEMA limit_s", "SET search_path = limit_s",
+		"CREATE TABLE written (i int)", "CREATE TABLE src (m text, i int)", "INSERT INTO src SELECT 'x', generate_series(1, 20000)",
+		"CREATE FUNCTION log(text) RETURNS int" + body, "CREATE FUNCTION f(src) RETURNS int" + body,
+		`CREATE FUNCTION "Odd ""name"(int) RETURNS int` + body, "CREATE FUNCTION " + long + "(int) RETURNS int" + body,
+		"CREATE FUNCTION step(int, int) RETURNS int" + body, "CREATE AGGREGATE agg_it(int) (SFUNC = step, STYPE = int, INITCOND = '0')",
+	} {
+		mustRun(t, d, sql)
+	}
+	for _, sql := range []string{"SELECT log(m) FROM src", "SELECT s.f FROM src s", "SELECT LIMIT_S.Log(m) FROM src", `SELECT "Odd ""name"(i) FROM src`,
+		`SELECT U&"\006cog"(m) FROM src`, "SELECT " + long + "(i) FROM src", "SELECT agg_it(i) FROM src GROUP BY i"} {
+		mustRun(t, d, "TRUNCATE written")
+		if r := mustRun(t, d, sql); len(r.Rows) != 1000 || !r.More || count(t, d, "written") != "20000" {
+			t.Errorf("%s: %d rows, %s written", sql, len(r.Rows), count(t, d, "written"))
+		}
+	}
+}
+
 func TestPostgresSession(t *testing.T) {
 	t.Parallel()
 	c := dockerConfig(t, "postgres")
@@ -268,13 +291,6 @@ func TestPostgresSession(t *testing.T) {
 		d.Run(context.Background(), stmt("SELECT 1/0"), 0)
 		mustRun(t, d, sql)
 		mustRun(t, d, "ROLLBACK")
-	}
-
-	// The limit must not undo the writes of a function.
-	recreate(t, d, "written", "i INTEGER")
-	mustRun(t, d, `CREATE OR REPLACE FUNCTION write_it(i int) RETURNS int LANGUAGE sql AS 'INSERT INTO written VALUES (i) RETURNING i'`)
-	if r := mustRun(t, d, "SELECT write_it(i) FROM generate_series(1, 20000) i"); len(r.Rows) != 1000 || !r.More || count(t, d, "written") != "20000" {
-		t.Errorf("%d rows, %s written", len(r.Rows), count(t, d, "written"))
 	}
 
 	// The server must see one statement only.

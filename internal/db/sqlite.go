@@ -25,6 +25,9 @@ func (sqliteDialect) placeholder(int) string               { return "?" }
 func (sqliteDialect) binary(string) bool                   { return true } // SQLite types each value
 func (sqliteDialect) lost(context.Context, *sql.Conn) bool { return false }
 
+// canWrite is false, because SQLite has no stored functions.
+func (sqliteDialect) canWrite(context.Context, *sql.DB, string) bool { return false }
+
 // SAVEPOINT and RELEASE can start and end a transaction. The keyword does not
 // tell.
 func (sqliteDialect) txUnsure(keyword string, _ bool) bool {

@@ -204,7 +204,7 @@ func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
 			q += " ORDER BY " + strings.Join(order, ", ")
 		}
 		q += " LIMIT " + d.dl.placeholder(1) + " OFFSET " + d.dl.placeholder(2)
-		r, lost := d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, false, limit, offset)
+		r, lost := d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, nil, limit, offset)
 		if lost {
 			discard(conn)
 		}
