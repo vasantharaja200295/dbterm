@@ -250,3 +250,8 @@ func quoted(src string, i int, closing byte, backslash bool) int {
 func isWord(c byte) bool {
 	return c == '_' || c >= 0x80 || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
 }
+
+// Scan reads the unit that starts at src[i] and returns its end. A unit is a
+// space, a comment, a quoted text, a word or one other byte. blank is true for
+// spaces and comments. A quote or comment that does not close runs to the end.
+func Scan(d Dialect, src string, i int) (end int, blank bool) { return scan(d, src, i) }

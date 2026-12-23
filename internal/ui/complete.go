@@ -1,0 +1,607 @@
+package ui
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+
+	"dbterm/internal/db"
+	"dbterm/internal/sqltext"
+)
+
+const (
+	noneText     = "Nothing to complete"
+	completeRows = 8
+)
+
+const (
+	commonWords = `ALL ALTER ANALYZE AND ANY AS ASC BEGIN BETWEEN BY CASCADE CASE CAST CHECK COLLATE COLUMN
+		COMMIT CONSTRAINT CREATE CROSS CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATABASE DEFAULT DELETE
+		DESC DISTINCT DROP ELSE END EXCEPT EXISTS EXPLAIN FALSE FOR FOREIGN FROM FULL GRANT GROUP HAVING IN
+		INDEX INNER INSERT INTERSECT INTO IS JOIN KEY LEFT LIKE LIMIT NATURAL NOT NULL OFFSET ON OR ORDER
+		OUTER PRIMARY REFERENCES RIGHT ROLLBACK SAVEPOINT SELECT SET TABLE THEN TO TRIGGER TRUE UNION UNIQUE
+		UPDATE USING VALUES VIEW WHEN WHERE WINDOW WITH`
+	pgWords = `ARRAY CONCURRENTLY CURRENT_USER DO EXTENSION FETCH ILIKE LATERAL LOCALTIME LOCALTIMESTAMP
+		MATERIALIZED ONLY RETURNING SCHEMA SEQUENCE SESSION_USER SIMILAR SOME TRUNCATE USER VACUUM VARIADIC`
+	mysqlWords = `AUTO_INCREMENT BINARY CALL CHANGE DATABASES DELIMITER DESCRIBE DIV ENGINE FORCE IGNORE
+		KEYS MOD MODIFY PARTITION PROCEDURE RANGE REGEXP RENAME REPLACE RLIKE SHOW STRAIGHT_JOIN TABLES
+		TRUNCATE USE XOR`
+	sqliteWords = `ATTACH AUTOINCREMENT DETACH GLOB IF INDEXED PRAGMA REPLACE RETURNING VACUUM VIRTUAL WITHOUT`
+	// These are also reserved in one of the databases.
+	otherReserved = `ACCESSIBLE ADD ANALYSE ASENSITIVE ASYMMETRIC AUTHORIZATION BEFORE BIGINT BLOB BOTH CHAR
+		CHARACTER CONDITION CONTINUE CONVERT CUBE CUME_DIST CURRENT_CATALOG CURRENT_ROLE CURRENT_SCHEMA CURSOR
+		DECIMAL DECLARE DEFERRABLE DELAYED DENSE_RANK DOUBLE DUAL EACH ELSEIF EMPTY ENCLOSED ESCAPED EXCLUDE
+		EXIT FILTER FIRST_VALUE FLOAT FREEZE FUNCTION GENERATED GROUPS HIGH_PRIORITY INFILE INITIALLY INOUT INT
+		INTEGER INTERVAL ISNULL ITERATE JSON_TABLE KILL LAG LAST_VALUE LEAD LEADING LEAVE LINEAR LINES LOAD LOCK
+		LONG LOOP MATCH MAXVALUE NOTNULL NTH_VALUE NTILE NUMERIC OF OPTIMIZE OPTION OUT OUTFILE OVER OVERLAPS
+		PERCENT_RANK PLACING PRECISION PURGE RAISE RANK READ REAL RECURSIVE RELEASE REQUIRE RESIGNAL RESTRICT
+		RETURN REVOKE ROLLUP ROW ROWS ROW_NUMBER SCHEMAS SENSITIVE SEPARATOR SIGNAL SMALLINT SPATIAL SPECIFIC
+		SQL SQLEXCEPTION SQLSTATE SQLWARNING SSL STARTING STORED SYMMETRIC SYSDATE SYSTEM TERMINATED TINYINT
+		TRAILING UNDO UNLOCK UNSIGNED USAGE UTC_DATE UTC_TIME UTC_TIMESTAMP VARCHAR VARYING VERBOSE WHILE WRITE
+		ZEROFILL`
+)
+
+var (
+	keywords = map[sqltext.Dialect][]string{
+		sqltext.SQLite:   strings.Fields(commonWords + " " + sqliteWords),
+		sqltext.Postgres: strings.Fields(commonWords + " " + pgWords),
+		sqltext.MySQL:    strings.Fields(commonWords + " " + mysqlWords),
+	}
+	// One list for all dialects: quotes that are not necessary do no harm.
+	reserved = func() map[string]bool {
+		out := map[string]bool{}
+		for _, w := range strings.Fields(commonWords + " " + pgWords + " " + mysqlWords + " " + sqliteWords + " " + otherReserved) {
+			out[w] = true
+		}
+		return out
+	}()
+)
+
+// The kinds of a candidate.
+const (
+	kindColumn = iota
+	kindTable
+	kindKeyword
+)
+
+type candidate struct {
+	name        string // what the typed text must match
+	text        string // what an accept puts in the text
+	kind, order int
+}
+
+// quoteName returns the name as the dialect reads it.
+func quoteName(d sqltext.Dialect, name string) string {
+	plain := name != "" && !reserved[strings.ToUpper(name)]
+	for i, r := range name {
+		switch {
+		case r == '_' || unicode.IsLetter(r):
+			// PostgreSQL changes a name without quotes to lower case.
+			plain = plain && !(d == sqltext.Postgres && unicode.IsUpper(r))
+		case i == 0 || !unicode.IsDigit(r):
+			plain = false
+		}
+	}
+	if plain {
+		return name
+	}
+	return quoted(nameQuote(d), name)
+}
+
+func nameQuote(d sqltext.Dialect) byte {
+	if d == sqltext.MySQL {
+		return '`'
+	}
+	return '"'
+}
+
+func closingQuote(q byte) string {
+	if q == '[' {
+		return "]"
+	}
+	return string(q)
+}
+
+func quoted(q byte, name string) string {
+	c := closingQuote(q)
+	return string(q) + strings.ReplaceAll(name, c, c+c) + c
+}
+
+// isNameQuote tells if the byte opens a quoted name.
+func isNameQuote(d sqltext.Dialect, c byte) bool {
+	return c == '"' && d != sqltext.MySQL || c == '`' && d != sqltext.Postgres || c == '[' && d == sqltext.SQLite
+}
+
+// unit is a part of the text that is not a space or a comment.
+type unit struct {
+	text       string
+	start, end int
+}
+
+func units(d sqltext.Dialect, src string) []unit {
+	var out []unit
+	for i := 0; i < len(src); {
+		end, blank := sqltext.Scan(d, src, i)
+		if !blank {
+			out = append(out, unit{src[i:end], i, end})
+		}
+		i = end
+	}
+	return out
+}
+
+// plainName returns the name of a unit, without quotes. ok is false for a unit
+// that is not a name.
+func plainName(d sqltext.Dialect, s string) (name string, isQuoted, ok bool) {
+	if s == "" {
+		return "", false, false
+	}
+	if isNameQuote(d, s[0]) {
+		c := closingQuote(s[0])
+		if len(s) < 3 || !strings.HasSuffix(s, c) {
+			return "", false, false
+		}
+		return strings.ReplaceAll(s[1:len(s)-1], c+c, c), true, true
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return s, false, (r == '_' || unicode.IsLetter(r)) && !reserved[strings.ToUpper(s)]
+}
+
+func wordByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 0x80 || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
+}
+
+// cursorWord finds the part of src that an accept replaces. quote is the quote
+// that the user opened, or 0. ok is false in a string or a comment.
+func cursorWord(d sqltext.Dialect, src string, offset int) (from, to int, quote byte, ok bool) {
+	from, to = offset, offset
+	for to < len(src) && wordByte(src[to]) {
+		to++
+	}
+	for i := 0; i < offset; {
+		end, blank := sqltext.Scan(d, src, i)
+		if end < offset {
+			i = end
+			continue
+		}
+		s := src[i:end]
+		// A space after an open quote or comment is a part of it.
+		longer, _ := sqltext.Scan(d, s+" ", 0)
+		open := longer > len(s)
+		inside := offset < end || open
+		switch c := s[0]; {
+		case isNameQuote(d, c):
+			if !inside || strings.ContainsAny(src[i:offset], "\r\n") {
+				return 0, 0, 0, false
+			}
+			if to < len(src) && src[to:to+1] == closingQuote(c) {
+				to++
+			}
+			return i, to, c, true
+		case strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "--") && (blank || open) || c == '#' && d == sqltext.MySQL:
+			if inside {
+				return 0, 0, 0, false
+			}
+		case c == '\'' || c == '"' || c == '$' && strings.Count(s, "$") > 1 || (c == 'E' || c == 'e') && len(s) > 1 && s[1] == '\'':
+			if inside {
+				return 0, 0, 0, false
+			}
+		}
+		break
+	}
+	for from > 0 && wordByte(src[from-1]) {
+		from--
+	}
+	return from, to, 0, true
+}
+
+// statementUnits returns the units of the statement at the offset.
+func statementUnits(d sqltext.Dialect, src string, offset int) []unit {
+	ss := sqltext.Split(d, src)
+	for i, s := range ss {
+		open := s.End == s.Start+len(s.Text) // no delimiter
+		if offset < s.End || i == len(ss)-1 && open {
+			return units(d, src[s.Start:s.End])
+		}
+	}
+	return nil
+}
+
+type tableRef struct {
+	schema, name, alias string
+	quoted              bool // the name has quotes
+}
+
+// tableRefs returns the tables after FROM, JOIN, UPDATE, INTO and TABLE.
+func tableRefs(d sqltext.Dialect, us []unit) []tableRef {
+	var out []tableRef
+	text := func(i int) string {
+		if i < len(us) {
+			return us[i].text
+		}
+		return ""
+	}
+	for i := 0; i < len(us); i++ {
+		switch strings.ToUpper(us[i].text) {
+		case "FROM", "JOIN", "UPDATE", "INTO", "TABLE":
+		default:
+			continue
+		}
+		for {
+			name, q, ok := plainName(d, text(i+1))
+			if !ok {
+				break
+			}
+			i++
+			r := tableRef{name: name, quoted: q}
+			if text(i+1) == "." {
+				if name, q, ok = plainName(d, text(i+2)); ok {
+					r.schema, r.name, r.quoted = r.name, name, q
+					i += 2
+				}
+			}
+			if strings.EqualFold(text(i+1), "AS") {
+				i++
+			}
+			if alias, _, ok := plainName(d, text(i+1)); ok {
+				r.alias = alias
+				i++
+			}
+			out = append(out, r)
+			if text(i+1) != "," {
+				break
+			}
+			i++
+		}
+	}
+	return out
+}
+
+// findTable returns the table that the name means, or false.
+func findTable(d sqltext.Dialect, tables []db.Table, r tableRef) (db.Table, bool) {
+	var found db.Table
+	ok := false
+	for _, t := range tables {
+		same := strings.EqualFold(t.Name, r.name)
+		if d == sqltext.Postgres {
+			name := r.name
+			if !r.quoted {
+				name = strings.ToLower(name)
+			}
+			same = t.Name == name && (r.schema == "" || strings.EqualFold(t.Schema, r.schema))
+		}
+		if same && (!ok || t.Schema == "public") {
+			found, ok = t, true
+		}
+	}
+	return found, ok
+}
+
+// suggestion is what the app offers at the cursor.
+type suggestion struct {
+	from, to int // an accept replaces src[from:to]
+	items    []candidate
+	need     []db.Table // the tables whose columns are part of the items
+}
+
+// suggest finds the names and keywords for the cursor. The columns of the
+// tables can be empty; need tells which of them it wants.
+func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) suggestion {
+	from, to, quote, ok := cursorWord(d, src, offset)
+	if !ok {
+		return suggestion{}
+	}
+	prefix := src[from:offset]
+	if quote != 0 {
+		prefix = prefix[1:]
+	}
+	// The statement without the word at the cursor: an open quote there would
+	// take the rest of the text.
+	rest := src[:from] + " " + src[to:]
+	us := statementUnits(d, rest, from)
+	refs := tableRefs(d, us)
+
+	var qualifier []tableRef // the names before the "."
+	before := units(d, src[:from])
+	dot := len(before) - 1
+	qualified := dot >= 0 && before[dot].text == "." && before[dot].end == from
+	for i := dot; qualified && i > 0 && before[i].text == "." && before[i-1].end == before[i].start && len(qualifier) < 2; i -= 2 {
+		name, q, ok := plainName(d, before[i-1].text)
+		if !ok {
+			break
+		}
+		qualifier = append([]tableRef{{name: name, quoted: q}}, qualifier...)
+	}
+
+	s := suggestion{from: from, to: to}
+	tablePosition := false
+	if dot >= 0 {
+		switch strings.ToUpper(before[dot].text) {
+		case "FROM", "JOIN", "UPDATE", "INTO", "TABLE":
+			tablePosition = true
+		}
+	}
+	add := func(name, text string, kind int) {
+		order := kind
+		if tablePosition && kind != kindKeyword {
+			order = 1 - kind // the tables come before the columns
+		}
+		s.items = append(s.items, candidate{name, text, kind, order})
+	}
+	written := func(name string) string {
+		if quote != 0 {
+			return quoted(quote, name)
+		}
+		return quoteName(d, name)
+	}
+	columns := func(r tableRef) bool {
+		t, ok := findTable(d, tables, r)
+		if !ok || slices.ContainsFunc(s.need, func(n db.Table) bool { return n.Schema == t.Schema && n.Name == t.Name }) {
+			return ok
+		}
+		s.need = append(s.need, t)
+		for _, c := range t.Columns {
+			add(c.Name, written(c.Name), kindColumn)
+		}
+		return true
+	}
+
+	switch {
+	case qualified && len(qualifier) == 0:
+	case len(qualifier) == 2:
+		r := qualifier[1]
+		r.schema = qualifier[0].name
+		columns(r)
+	case len(qualifier) == 1:
+		q := qualifier[0]
+		i := slices.IndexFunc(refs, func(r tableRef) bool { return strings.EqualFold(r.alias, q.name) })
+		if i < 0 {
+			i = slices.IndexFunc(refs, func(r tableRef) bool { return r.alias == "" && strings.EqualFold(r.name, q.name) })
+		}
+		switch {
+		case i >= 0 && columns(refs[i]): // "schema." is also a ref
+		case i < 0 && columns(q):
+		case d == sqltext.Postgres:
+			for _, t := range tables {
+				if strings.EqualFold(t.Schema, q.name) {
+					add(t.Name, written(t.Name), kindTable)
+				}
+			}
+		}
+	default:
+		for _, r := range refs {
+			columns(r)
+		}
+		for _, t := range tables {
+			text := written(t.Name)
+			if t.Schema != "" && t.Schema != "public" {
+				text = written(t.Schema) + "." + text
+			}
+			add(t.Name, text, kindTable)
+		}
+		if quote == 0 {
+			for _, k := range keywords[d] {
+				add(k, k, kindKeyword)
+			}
+		}
+	}
+
+	// The names that start with the typed text come first. A name can also
+	// contain it.
+	want := strings.ToLower(prefix)
+	starts := func(c candidate) bool { return strings.HasPrefix(strings.ToLower(c.name), want) }
+	s.items = slices.DeleteFunc(s.items, func(c candidate) bool {
+		return !starts(c) && (c.kind == kindKeyword || !strings.Contains(strings.ToLower(c.name), want))
+	})
+	rank := func(c candidate) int {
+		if starts(c) {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(s.items, func(x, y candidate) int {
+		return cmp.Or(rank(x)-rank(y), x.order-y.order,
+			strings.Compare(strings.ToLower(x.name), strings.ToLower(y.name)), strings.Compare(x.text, y.text))
+	})
+	seen := map[string]bool{}
+	s.items = slices.DeleteFunc(s.items, func(c candidate) bool {
+		had := seen[c.text]
+		seen[c.text] = true
+		return had
+	})
+
+	// A quoted name that is complete goes away as one part.
+	if quote != 0 {
+		end, _ := sqltext.Scan(d, src, from)
+		if name, _, ok := plainName(d, src[from:end]); ok && end > s.to &&
+			slices.ContainsFunc(s.items, func(c candidate) bool { return c.name == name }) {
+			s.to = end
+		}
+	}
+	return s
+}
+
+// complete returns the texts that the app offers at the offset.
+func complete(d sqltext.Dialect, src string, offset int, tables []db.Table) []string {
+	var out []string
+	for _, c := range suggest(d, src, offset, tables).items {
+		out = append(out, c.text)
+	}
+	return out
+}
+
+// completion is the open list. It belongs to one text, cursor and connection.
+type completion struct {
+	list
+	tab      *tab
+	text     string
+	offset   int
+	conn     string
+	state    *connState
+	from, to int
+	items    []candidate
+	loading  bool
+}
+
+// openComplete handles ctrl+space. It never opens a connection.
+func (a *App) openComplete() tea.Cmd {
+	t := a.tab()
+	t.ta.ClearSelection()
+	t.shown = nil
+	return a.fill(&completion{tab: t, text: t.Text(), offset: t.Offset()}, true)
+}
+
+// fill sets the items of the list and shows it. It returns the command that
+// loads the missing columns. retry also loads the columns that failed before.
+func (a *App) fill(c *completion, retry bool) tea.Cmd {
+	name, _ := a.connOf(c.tab.connKey, c.text)
+	conn, _ := a.lookup(name)
+	d := dialectOf(conn)
+	c.conn, c.state = name, a.conns[name]
+
+	var tables []db.Table
+	if s := c.state; s != nil {
+		tables = slices.Clone(s.schema.tables)
+		for i := range tables {
+			if detail := s.schema.details[tableKey(tables[i])]; detail != nil {
+				tables[i].Columns = detail.table.Columns
+			}
+		}
+	}
+	found := suggest(d, c.text, c.offset, tables)
+	var cmds []tea.Cmd
+	c.loading = false
+	for _, t := range found.need {
+		detail := c.state.schema.details[tableKey(t)]
+		if c.state.db != nil && (detail == nil || retry && detail.err != "") {
+			cmds = append(cmds, a.loadDetail(name, tableKey(t), t.Schema, t.Name))
+			detail = c.state.schema.details[tableKey(t)]
+		}
+		c.loading = c.loading || detail != nil && detail.loading
+	}
+
+	// The selected item stays selected.
+	selected := ""
+	if c.cursor < len(c.items) {
+		selected = c.items[c.cursor].text
+	}
+	c.from, c.to, c.items = found.from, found.to, found.items
+	if c.cursor > 0 {
+		c.cursor = max(slices.IndexFunc(c.items, func(i candidate) bool { return i.text == selected }), 0)
+	}
+	a.comp = c
+	if len(c.items) == 0 && !c.loading {
+		a.comp = nil
+		a.msg = noneText
+	}
+	return tea.Batch(cmds...)
+}
+
+// compValid tells if the list still belongs to what is on the screen.
+func (a *App) compValid() bool {
+	c := a.comp
+	return a.dialog == nil && !a.quitting && a.focus == editorID && a.tab() == c.tab &&
+		c.tab.Offset() == c.offset && c.tab.Text() == c.text &&
+		a.current() == c.conn && a.conns[c.conn] == c.state
+}
+
+// checkComplete closes or updates the list after a message.
+func (a *App) checkComplete(msg tea.Msg) tea.Cmd {
+	if a.comp == nil {
+		return nil
+	}
+	switch msg.(type) {
+	case tea.PasteMsg, tea.MouseMsg, clipMsg:
+		a.comp = nil
+		return nil
+	}
+	if !a.compValid() {
+		a.comp = nil
+		return nil
+	}
+	switch msg.(type) {
+	case detailMsg, tablesMsg: // a late answer
+		return a.fill(a.comp, false)
+	}
+	return nil
+}
+
+// filters tells if the key changes the typed name.
+func filters(m tea.KeyPressMsg) bool {
+	return m.String() == "backspace" || m.Text != "" && !strings.ContainsFunc(m.Text, func(r rune) bool {
+		return r != '_' && r != '$' && r != '.' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+// compKey handles a key while the list is open. done is false if the key has
+// more work: the list is closed then.
+func (a *App) compKey(m tea.KeyPressMsg) (cmd tea.Cmd, done bool) {
+	c := a.comp
+	if !a.compValid() {
+		a.comp = nil
+		return nil, false
+	}
+	switch k := m.String(); {
+	case k == "up" || k == "down":
+		c.key(k, len(c.items), completeRows)
+		return nil, true
+	case (k == "tab" || k == "enter") && len(c.items) > 0:
+		a.comp = nil
+		a.msg = c.tab.replace(c.from, c.to, c.items[c.cursor].text)
+		return nil, true
+	case k == "esc":
+		a.comp = nil
+		return nil, true
+	case filters(m):
+		cmd = a.editorKey(m)
+		c.text, c.offset, c.list, c.items = c.tab.Text(), c.tab.Offset(), list{}, nil
+		return tea.Batch(cmd, a.fill(c, true)), true
+	}
+	a.comp = nil
+	return nil, false
+}
+
+// popup draws the list at the cursor, over the lines of the screen.
+func (a *App) popup(lines []string) {
+	c := a.comp
+	area := c.tab.ta // a copy, to read the place of the cursor
+	area.SetVirtualCursor(false)
+	cursor := area.Cursor()
+	if cursor == nil {
+		return
+	}
+	leftW, _, _, _, _, _ := a.layout()
+	x, y := leftW+1+cursor.X, 1+cursor.Y
+
+	w := 20
+	for _, item := range c.items {
+		w = max(w, widths.StringWidth(cleanCell(head(item.text, 40)))+4)
+	}
+	w = min(w, 44)
+	h := max(min(len(c.items), completeRows), 1)
+	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + c.items[i].text })
+	title := "Complete"
+	if c.loading {
+		if len(rows) == 0 {
+			rows = []string{fit(" Loading…", w-2)}
+		} else {
+			title += "  loading…"
+		}
+	}
+	box := frame(title, w, h+2, true, rows)
+	top := y + 1
+	if top+len(box) > len(lines)-1 { // the last line is the status bar
+		top = max(y-len(box), 0)
+	}
+	x = max(min(x, a.width-w), 0)
+	for i, line := range box {
+		if at := top + i; at < len(lines) {
+			left, _ := fitStyled(lines[at], x)
+			lines[at] = left + reset + line + skipStyled(lines[at], x+w)
+		}
+	}
+}

@@ -55,7 +55,7 @@ The user approved the first way on 2026-12-22. The user also added workspaces, S
 │       customers      ││ 102   Ravi       paid *   18.50            │
 │       orders         ││ 103   Mei        open     77.25            │
 └──────────────────────┘└────────────────────────────────────────────┘
- shop-ws │ shop (postgres) │ TX open │ 1 change │ ? help
+ shop-ws │ shop (postgres) │ TX open │ 1 change          f1 help
 ```
 
 The status bar always shows the workspace and the current connection.
@@ -152,7 +152,7 @@ If there is no match, the app shows the connection list. If `@conn` names an unk
 - A run from the Files panel asks first. The question shows the file, the connection and the number of statements **(call)**.
 - Statements run in order. The run stops at the first error. The app shows the statement number and the line, and moves the cursor there.
 - Earlier statements stay committed after an error, unless the file has its own `BEGIN` and `COMMIT`.
-- Each statement has its own result. `[` and `]` move between results.
+- Each statement has its own result. `[` and `]` move between results. The app keeps the last 50.
 - One run is active on each connection. `esc` in the Results panel, or `alt+x` anywhere, cancels it.
 
 ### Statement split
@@ -176,14 +176,17 @@ It supports the MySQL `DELIMITER` command. It does not support PostgreSQL `BEGIN
 
 ### Cancel
 
-- PostgreSQL: the driver sends a cancel request, and the session stays open.
+- PostgreSQL: the app sends a cancel request, and the session stays open.
 - MySQL: the app sends `KILL QUERY <id>` from a second connection. The driver would close the session if the app cancelled the context.
-- SQLite: the driver interrupts the query.
+- SQLite: the app and the driver interrupt the query.
+- If a server does not stop the statement in 5 seconds, the app closes the session.
+- If a cancelled statement can have changed data, the message tells the user to check it.
 
 ### Result size
 
 - A query result keeps the first `max_rows` rows. The default is 1,000. The status shows "first 1000 rows".
 - After that limit, the app cancels the query only if it starts with `SELECT` and no transaction is open.
+- On PostgreSQL and MySQL, the app also asks the server if the `SELECT` calls a function that can write. If yes, or in doubt, it reads and discards the remaining rows.
 - In all other cases, the app reads the remaining rows and discards them. A cancel could undo a write such as `UPDATE ... RETURNING`.
 - The table view loads pages of 200 rows with `LIMIT` and `OFFSET`, in primary key order.
 
@@ -198,7 +201,7 @@ It supports the MySQL `DELIMITER` command. It does not support PostgreSQL `BEGIN
 - NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
 - Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
 - `enter` on a cell opens the full value. `y` copies the cell.
-- `x` exports the result to CSV or JSON. If a `SELECT` result is not complete, the app runs it again without the row limit.
+- `x` exports the result to CSV or JSON. If the last result of a run is a `SELECT` that is not complete, the app runs it again without the row limit. For other results, it exports the rows that it has.
 - The SQLite driver changes the text of date columns. The table view reads these columns with `CAST(... AS TEXT)` to show the stored text. Results of user SQL show the driver format.
 
 ## 8. Edit rows
@@ -206,7 +209,7 @@ It supports the MySQL `DELIMITER` command. It does not support PostgreSQL `BEGIN
 Rows are editable only if all of these are true:
 
 - The connection is not read-only.
-- The result comes from one table: the table view, or a `SELECT` with plain columns or `*`, and without join, group, distinct or union.
+- The result comes from one table: the table view, or the last result of a run that is a `SELECT` with plain columns or `*`, and without join, group, distinct or union.
 - The table has a primary key, and the result contains all primary key columns.
 
 Otherwise the status bar gives the reason.
@@ -227,7 +230,7 @@ One write is one transaction:
 3. Run each `UPDATE`, `INSERT` and `DELETE` with parameters. Each `UPDATE` and `DELETE` must change exactly one row.
 4. Commit. If any step fails, roll back. The pending changes stay on the screen.
 
-The app refuses a write while the user has an open transaction. Binary cells are not editable.
+The app refuses a write while the user has an open transaction. The user can set a binary cell to NULL, but cannot type a value.
 
 ## 9. Safety
 
@@ -254,10 +257,18 @@ The app refuses a write while the user has an open transaction. Binary cells are
 | `ctrl+space` | Autocomplete |
 | `alt+h` | History |
 | `alt+x` | Cancel the active query |
-| `f1`, or `?` outside the editor | Help |
+| `f1`, or `?` outside the editor | Help. `f1` does not work in a dialog. |
 | `ctrl+q` | Quit |
+| `ctrl+r`, `ctrl+enter`, `ctrl+l`, `f5` | Run (section 6) |
+| `ctrl+c` / `ctrl+v` | Copy the selection / paste, in the editor |
+| `enter`, `i`, `y`, `x` | Open, structure, copy the cell, export |
+| `[` / `]`, `esc` | Previous or next result, cancel, in Results |
+| `r` | Run a file, in Files |
+| `e`, `n`, `a`, `d`, `u`, `p`, `w` | Row edits (section 8) |
 
-Autocomplete offers SQL keywords, tables, and the columns of tables in the current statement.
+The connection list and the connection form have their own keys. The help shows them.
+
+Autocomplete opens only with `ctrl+space`. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment.
 
 ## 11. Structure
 

@@ -237,6 +237,35 @@ func (t *tab) updateFrom(row, col int, msg tea.Msg) (tea.Cmd, string) {
 	return cmd, ""
 }
 
+// replace puts s in the place of Text()[from:to] as one edit, and the cursor
+// after it. The part is on one line. No other text changes.
+func (t *tab) replace(from, to int, s string) (note string) {
+	text := t.Text()
+	want := text[:from] + s + text[to:]
+	switch {
+	case badText(s):
+		return badCharText
+	case strings.Count(want, "\n") >= maxLines:
+		return limitText
+	}
+	row, col := t.ta.Line(), t.ta.Column()
+	line := strings.LastIndexByte(text[:from], '\n') + 1
+	first := utf8.RuneCountInString(text[line:from])
+	t.ta.ClearSelection()
+	t.ta.SetCursorColumn(first)
+	if to > from { // a selection keeps the scroll position
+		t.arrow(true, true)
+		t.ta.SetCursorColumn(first + utf8.RuneCountInString(text[from:to]) - 1)
+		t.arrow(true, true)
+	}
+	t.updateFrom(row, col, tea.PasteMsg{Content: toView(s)})
+	// The text area moves over a full character, so test the result.
+	if t.Text() != want || t.Offset() != from+len(s) {
+		t.set(snapshot{want, from + len(s)})
+	}
+	return ""
+}
+
 // paste puts s at the cursor, or in the place of the selection.
 func (t *tab) paste(s string) string {
 	s = lf(s)
@@ -455,6 +484,32 @@ func fitStyled(s string, w int) (line string, lost bool) {
 		}
 	}
 	return b.String() + strings.Repeat(" ", w-used), lost
+}
+
+// skipStyled returns the line without its first n columns. It keeps all style
+// codes, so the rest has the same style.
+func skipStyled(s string, n int) string {
+	var b strings.Builder
+	for used := 0; len(s) > 0; {
+		if s[0] == 0x1b {
+			end := strings.IndexByte(s, 'm') + 1
+			if end == 0 {
+				end = len(s)
+			}
+			b.WriteString(s[:end])
+			s = s[end:]
+			continue
+		}
+		cluster, cw := ansi.FirstGraphemeCluster(s, widths)
+		s = s[len(cluster):]
+		if used >= n {
+			b.WriteString(cluster)
+		} else if used+cw > n { // a wide character that is partly covered
+			b.WriteString(strings.Repeat(" ", used+cw-n))
+		}
+		used += cw
+	}
+	return b.String()
 }
 
 func (t *tab) view(w int, focused bool) []string {
@@ -677,6 +732,8 @@ func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
 	switch k := m.String(); k {
 	case "ctrl+r", "ctrl+enter", "ctrl+l", "f5":
 		return a.runEditor(k)
+	case "ctrl+space":
+		return a.openComplete()
 	}
 	cmd, note := t.key(m)
 	a.msg = note

@@ -89,6 +89,7 @@ type App struct {
 
 	files  filesPanel
 	dialog *dialog
+	comp   *completion // the open autocomplete list, or nil
 
 	choices map[string]string // the ctrl+t choice for each file, by choiceKey
 	picked  string            // the last ctrl+t choice
@@ -652,6 +653,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case loadedMsg:
 		cmd = a.loaded(m)
 	}
+	if late := a.checkComplete(msg); late != nil {
+		cmd = tea.Batch(cmd, late)
+	}
 	return a, a.tag(cmd)
 }
 
@@ -669,6 +673,15 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return a.dialogKey(m)
 	}
 	a.msg = ""
+	if a.comp != nil {
+		if cmd, done := a.compKey(m); done {
+			return cmd
+		}
+	}
+	if k == "f1" || k == "?" && a.focus != editorID {
+		a.showHelp()
+		return nil
+	}
 	switch k {
 	case "ctrl+q":
 		return a.askQuit()
@@ -781,14 +794,15 @@ func (a *App) render() string {
 	right := append(
 		box(editorID, a.editorTitle(rightW-4), rightW, editorH, a.editorView(rightW-2, editorH-2)),
 		box(resultsID, c.resultsTitle(), rightW, resultsH, c.resultsView(rightW-2, resultsH-2))...)
-	var b strings.Builder
+	lines := make([]string, len(left), len(left)+1)
 	for i := range left {
-		b.WriteString(left[i])
-		b.WriteString(right[i])
-		b.WriteByte('\n')
+		lines[i] = left[i] + right[i]
 	}
-	b.WriteString(a.status(c))
-	return b.String()
+	lines = append(lines, a.status(c))
+	if a.comp != nil {
+		a.popup(lines)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // frame draws a border around the lines. Each line must have the width w-2.
@@ -814,7 +828,7 @@ func frame(title string, w, h int, focused bool, lines []string) []string {
 }
 
 func (a *App) status(c shownConn) string {
-	const hint = "  alt+1-4 panel  f6 next  ctrl+q quit "
+	const hint, short = "  alt+1-4 panel  f6 next  f1 help  ctrl+q quit ", "  f1 help "
 	text, state := "no connection", ""
 	if c.err != nil {
 		text = c.err.Error()
@@ -853,6 +867,8 @@ func (a *App) status(c shownConn) string {
 		text += msg
 	case free >= len(hint):
 		text += strings.Repeat(" ", free-len(hint)) + hint
+	case free >= len(short):
+		text += strings.Repeat(" ", free-len(short)) + short
 	}
 	return reverse + fit(text, a.width) + reset
 }
