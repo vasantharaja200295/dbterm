@@ -594,6 +594,29 @@ func (c shownConn) resultsTitle() string {
 	return title
 }
 
+var logo = []string{
+	"█▀▄ █▀▄ ▀█▀ █▀▀ █▀█ █▀▄▀█",
+	"█ █ █▀▄  █  █▀▀ █▀▄ █ ▀ █",
+	"▀▀  ▀▀   ▀  ▀▀▀ ▀ ▀ ▀   ▀",
+}
+
+// emptyView shows what the user can do, and the logo if there is room.
+func emptyView(w, h int) []string {
+	const text = "Click a table to see its rows, or run SQL with ctrl+r"
+	if w < len(text) || h < len(logo)+2 {
+		return wrap(text, w, h)
+	}
+	out := make([]string, (h-len(logo)-2)/2)
+	for i := range out {
+		out[i] = strings.Repeat(" ", w)
+	}
+	for _, line := range append(slices.Clone(logo), "", text) {
+		line, _ = fitStyled(strings.Repeat(" ", (w-widths.StringWidth(line))/2)+paint(th.muted, line), w)
+		out = append(out, line)
+	}
+	return out
+}
+
 func (c shownConn) resultsView(w, h int) []string {
 	s := c.state
 	v := &s.table
@@ -601,7 +624,7 @@ func (c shownConn) resultsView(w, h int) []string {
 		if s.run != nil {
 			return s.runView(dialectOf(c.Connection), w, h)
 		}
-		return wrap("Click a table to see its rows, or run SQL with ctrl+r", w, h)
+		return emptyView(w, h)
 	}
 	var message []string
 	if v.err != "" {

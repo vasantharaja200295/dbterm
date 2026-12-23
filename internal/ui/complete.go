@@ -466,6 +466,21 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 	return s
 }
 
+// label tells the user what the item is.
+func (c candidate) label() string {
+	switch {
+	case c.kind == kindColumn:
+		return "column"
+	case c.kind == kindTable:
+		return "table"
+	case typeWords[strings.ToUpper(c.text)]:
+		return "type"
+	case c.text == strings.ToLower(c.text): // the names of the functions
+		return "function"
+	}
+	return "keyword"
+}
+
 // completion is the open list. It belongs to one text, cursor and connection.
 type completion struct {
 	list
@@ -655,11 +670,14 @@ func (a *App) popup(lines []string) {
 
 	w := 20
 	for _, item := range c.items {
-		w = max(w, widths.StringWidth(cleanCell(head(item.text, 40)))+4)
+		w = max(w, widths.StringWidth(cleanCell(head(item.text, 40)))+5+len("function"))
 	}
-	w = min(w, 44)
+	w = min(w, 54)
 	h := max(min(len(c.items), completeRows), 1)
-	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + safe(c.items[i].text, 44) })
+	rows := c.view(len(c.items), w-2, h, true, func(i int) string {
+		kind := c.items[i].label()
+		return " " + fit(c.items[i].text, w-5-len(kind)) + " " + paint(th.muted, kind)
+	})
 	title := "tab/enter"
 	if c.loading {
 		if len(rows) == 0 {

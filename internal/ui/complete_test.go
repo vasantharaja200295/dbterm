@@ -545,7 +545,7 @@ func TestPopupRows(t *testing.T) {
 		var rows []string
 		for line := range strings.SplitSeq(screen(a), "\n") {
 			if inside := strings.Split(line, "│ "); len(inside) > 1 && slices.ContainsFunc(a.comp.items, func(c candidate) bool {
-				return slices.ContainsFunc(inside, func(s string) bool { return strings.TrimSpace(strings.Split(s, "│")[0]) == c.text })
+				return slices.ContainsFunc(inside, func(s string) bool { return strings.HasPrefix(s, c.text+" ") && strings.Contains(s, " "+c.label()+" ") })
 			}) {
 				rows = append(rows, line)
 			}

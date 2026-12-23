@@ -55,6 +55,7 @@ A new SQL tab needs no file. You can run its SQL at once. The first `ctrl+s` ask
 
 The app saves the sizes of the panels. To select text with the terminal itself, hold `shift` in most terminals.
 
+The colors are One Dark. The app also sets the background of the terminal while it runs.
 The icons need a Nerd Font in the terminal. Without one, set the variable `DBTERM_ICONS` to `off`.
 
 ## First connection

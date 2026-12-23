@@ -1,6 +1,7 @@
 package ui
 
 import (
+	imagecolor "image/color"
 	"math/rand/v2"
 	"path/filepath"
 	"strings"
@@ -703,5 +704,27 @@ func TestCutCopyPaste(t *testing.T) {
 	paste(a, "\x00S\x00ELECT\r\x00\n1")
 	if got := a.tab().Text(); got != "SELECT\n1" {
 		t.Errorf("%q", got)
+	}
+}
+
+// The screen has the colors of One Dark, also behind the text without a style.
+func TestOneDark(t *testing.T) {
+	a := completeApp(t, "SELECT 1;\n|")
+	v := a.View()
+	for c, want := range map[imagecolor.Color]uint32{v.BackgroundColor: 0x282c34, v.ForegroundColor: 0xabb2bf} {
+		r, g, b, _ := c.RGBA()
+		if got := r>>8<<16 | g>>8<<8 | b>>8; got != want {
+			t.Errorf("%06x, want %06x", got, want)
+		}
+	}
+	typeText(a, "te")
+	shows(t, a, "text", "type")
+	exactSize(t, a)
+	send(a, "esc")
+	// The color of the current line goes to the end of the text, and not into the border.
+	r := a.areas().text
+	line := strings.Split(a.View().Content, "\n")[r.y+1]
+	if !strings.Contains(line, th.current) || !strings.HasSuffix(line, " "+reset+th.accent+"│"+reset) {
+		t.Errorf("%q", line)
 	}
 }

@@ -60,7 +60,7 @@ The user approved the first way on 2026-12-22. The user also added workspaces, S
  shop-ws │ shop (postgres) │ TX open │ 1 change            Ln 1, Col 8
 ```
 
-The user asked for this screen on 2026-12-23. One side bar has the Schema panel at the top and the Files panel below. The top bar, the tabs, the lists, the grid, the legend and the dialogs work with the mouse. The user can move the lines between the panels, and the app saves the sizes. The editor has line numbers and SQL colors. The icons come from a Nerd Font, and `DBTERM_ICONS=off` removes them.
+The user asked for this screen on 2026-12-23. One side bar has the Schema panel at the top and the Files panel below. The top bar, the tabs, the lists, the grid, the legend and the dialogs work with the mouse. The user can move the lines between the panels, and the app saves the sizes. The editor has line numbers and SQL colors. The colors are always One Dark, also on a light terminal. The user asked for this on 2026-12-24. The name badge, the segments of the status line, the highlighted current line, the kind of each suggestion and the logo in empty Results follow resterm. The icons come from a Nerd Font, and `DBTERM_ICONS=off` removes them.
 
 The status bar shows the workspace and the current connection. A long message can take their place until the next key.
 If a run changed the database (MySQL) or the search path (PostgreSQL) of the session, the status bar shows the new value directly after the connection: `shop (mysql) → final_two`. This part, `READ-ONLY`, `TX open` and the number of changes are always visible.

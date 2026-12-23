@@ -75,7 +75,6 @@ type drawState struct {
 	focused bool
 	widths  ansi.Method
 	dialect sqltext.Dialect
-	th      *theme
 }
 
 // gutterW is the width of the line numbers.
@@ -558,7 +557,7 @@ func skipStyled(s string, n int) string {
 
 // view draws the visible lines in w columns.
 func (t *tab) view(w int, focused bool) []string {
-	d := drawState{w, focused, widths, t.dialect, th}
+	d := drawState{w, focused, widths, t.dialect}
 	if t.shown != nil && t.draw == d {
 		return t.shown
 	}
@@ -689,13 +688,19 @@ func (t *tab) row(p rowPart) string {
 	}
 	at := p.offset
 	at += len(toText(string(p.line[:p.from])))
-	last := ""
+	base := ""
+	if p.current && t.code {
+		base = th.current
+	}
+	last, used := "", 0
+	b.WriteString(base)
 	put := func(style, s string) {
 		if style != last {
-			b.WriteString(reset + style)
+			b.WriteString(reset + base + style)
 			last = style
 		}
 		b.WriteString(s)
+		used += widths.StringWidth(s)
 	}
 	rest := string(p.line[p.from:p.to])
 	for col := p.from; rest != ""; {
@@ -726,6 +731,10 @@ func (t *tab) row(p rowPart) string {
 		put(reverse, " ")
 	}
 	put("", "")
+	if base != "" {
+		put("", strings.Repeat(" ", max(w-used, 0)))
+		b.WriteString(reset)
+	}
 	return fitMark(b.String(), p.w)
 }
 

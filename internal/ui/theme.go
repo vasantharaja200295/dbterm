@@ -21,11 +21,13 @@ type theme struct {
 	accent, border, muted string
 	ok, warn, bad         string
 	bar, button           string // the top bar and the input lines; the buttons of a dialog
-	status, statusWarn    string // the last line
+	badge, root           string // the name of the app, and of the workspace
+	status, statusWarn    string // the last line, and what the user must see in it
+	message, place        string // in the last line
 	tabOn, tabOff         string
 	chip                  string // a key in the legend
 	selected, selectedOff string // a row of a list, with and without the focus
-	marked                string // selected text
+	marked, current       string // selected text, and the line of the cursor
 	lineNo, lineNoOn      string
 	folder, file, table   string
 	view, column, key     string
@@ -38,15 +40,21 @@ func color(kind, rgb int) string {
 	return fmt.Sprintf("\x1b[%d;2;%d;%d;%dm", kind, rgb>>16&255, rgb>>8&255, rgb&255)
 }
 
-var dark = theme{
-	accent: fg(0x56b6c2), border: fg(0x4b5263), muted: fg(0x7f848e),
+// The background and the text of One Dark. View gives them to the terminal.
+const backColor, textColor = 0x282c34, 0xabb2bf
+
+// th has the colors of the One Dark theme of Atom.
+var th = theme{
+	accent: fg(0x61afef), border: fg(0x4b5263), muted: fg(0x7f848e),
 	ok: fg(0x98c379), warn: fg(0xe5c07b), bad: fg(0xe06c75),
-	bar: bg(0x2c313a) + fg(0xd7dae0), button: bg(0x3e4451) + fg(0xd7dae0),
-	status: bg(0x2b5b84) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
+	bar: bg(0x21252b) + fg(textColor), button: bg(0x3e4451) + fg(0xd7dae0),
+	badge: bg(0x98c379) + fg(backColor) + bold, root: bg(0x61afef) + fg(backColor) + bold,
+	status: bg(0x21252b) + fg(textColor), statusWarn: bg(0xd19a66) + fg(backColor) + bold,
+	message: bg(0x21252b) + fg(0xe5c07b), place: bg(0x3e4451) + fg(0xd7dae0),
 	tabOn: bg(0x3e4451) + fg(0xffffff) + bold, tabOff: bg(0x21252b) + fg(0x9da5b4),
-	chip:     fg(0x56b6c2) + bold,
-	selected: bg(0x2b5b84) + fg(0xffffff) + bold, selectedOff: bg(0x3e4451) + fg(0xffffff),
-	marked: bg(0x3a5a8c) + fg(0xffffff),
+	chip:     fg(0x61afef) + bold,
+	selected: bg(0x3e4451) + fg(0x61afef) + bold, selectedOff: bg(0x2c313a) + fg(0xd7dae0),
+	marked: bg(0x3e4451) + fg(0xffffff), current: bg(0x2c313a),
 	lineNo: fg(0x5c6370), lineNoOn: fg(0xe5c07b) + bold,
 	folder: fg(0xe5c07b), file: fg(0x61afef), table: fg(0x98c379),
 	view: fg(0xc678dd), column: fg(0x7f848e), key: fg(0xe5c07b),
@@ -54,27 +62,6 @@ var dark = theme{
 		classString: fg(0x98c379), classNumber: fg(0xd19a66), classComment: fg(0x7f848e), className: fg(0xe06c75),
 		classOperator: fg(0x56b6c2), classConn: fg(0x56b6c2) + bold},
 }
-
-var light = theme{
-	accent: fg(0x0184bc), border: fg(0xb0b4ba), muted: fg(0x8a8d94),
-	ok: fg(0x3f8a3d), warn: fg(0xa86a00), bad: fg(0xd1383d),
-	bar: bg(0xe4e6ea) + fg(0x383a42), button: bg(0xd2d6dc) + fg(0x26282e),
-	status: bg(0x0184bc) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
-	tabOn: bg(0xc8ccd4) + fg(0x101114) + bold, tabOff: bg(0xeceef1) + fg(0x5b5e66),
-	chip:     fg(0x00628c) + bold,
-	selected: bg(0x0184bc) + fg(0xffffff) + bold, selectedOff: bg(0xd2d6dc) + fg(0x101114),
-	marked: bg(0xadd0f5) + fg(0x101114),
-	lineNo: fg(0xa0a4ab), lineNoOn: fg(0xa86a00) + bold,
-	folder: fg(0xa86a00), file: fg(0x2f5fd0), table: fg(0x3f8a3d),
-	view: fg(0xa626a4), column: fg(0x8a8d94), key: fg(0xa86a00),
-	syntax: [classCount]string{classKeyword: fg(0xa626a4) + bold, classType: fg(0xa86a00), classFunction: fg(0x2f5fd0),
-		classString: fg(0x3f8a3d), classNumber: fg(0x986801), classComment: fg(0x8a8d94), className: fg(0xc4342b),
-		classOperator: fg(0x0184bc), classConn: fg(0x0184bc) + bold},
-}
-
-// th is the theme of the terminal. The app changes it if the terminal reports a
-// light background.
-var th = &dark
 
 // iconSet has the pictures. Each one ends with a space, or is empty.
 type iconSet struct {
@@ -103,13 +90,6 @@ var icons = func() iconSet {
 
 // paint gives s a style. s has no style of its own.
 func paint(style, s string) string { return style + s + reset }
-
-func setTheme(isDark bool) {
-	th = &light
-	if isDark {
-		th = &dark
-	}
-}
 
 // class is the kind of a part of the SQL text.
 type class byte

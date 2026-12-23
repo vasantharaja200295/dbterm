@@ -107,6 +107,8 @@ func (a *App) setSchema(rows int) {
 func (a *App) View() tea.View {
 	v := tea.NewView(a.render())
 	v.AltScreen = true
+	// ponytail: a terminal that ignores these keeps its own background.
+	v.BackgroundColor, v.ForegroundColor = ansi.TrueColor(backColor), ansi.TrueColor(textColor)
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "dbterm - " + cleanCell(head(filepath.Base(a.w.Root), 40))
 	return v
@@ -206,8 +208,8 @@ func (a *App) topBar(c shownConn) string {
 	inEditor := func(k string) func() tea.Cmd {
 		return func() tea.Cmd { a.focus = editorID; return a.key(keyPress(k)) }
 	}
-	s.add(th.bar+th.accent+bold, " "+icons.app+"dbterm  ", a.press("f1"))
-	s.add(th.bar, icons.workspace+safe(filepath.Base(a.w.Root), 20)+"   ", a.press("ctrl+o"))
+	s.add(th.badge, " "+icons.app+"dbterm ", a.press("f1"))
+	s.add(th.bar, "  "+icons.workspace+safe(filepath.Base(a.w.Root), 20)+"   ", a.press("ctrl+o"))
 
 	state, name := th.muted, "No connection"
 	switch {
@@ -597,31 +599,41 @@ func (a *App) status(c shownConn) string {
 			state += " │ " + count(n, "change")
 		}
 	}
-	style := th.status
-	if state != "" { // the user must see it
-		style = th.statusWarn
+	if state != "" {
+		state += " "
 	}
 	// The state is always visible. The names and the message can be cut.
-	root := cut(cleanCell(head(filepath.Base(a.w.Root), 20)), 20)
-	text = cut(cleanCell(" "+root+" │ "+text), a.width-widths.StringWidth(state)) + state
-	free := a.width - widths.StringWidth(text)
+	root := " " + cut(cleanCell(head(filepath.Base(a.w.Root), 20)), 20) + " "
+	names := cut(cleanCell(root+" "+text), a.width-widths.StringWidth(state))
+	free := a.width - widths.StringWidth(names+state)
+	msg, place := "", ""
 	if a.msg != "" {
-		msg := " │ " + a.msg
+		msg = " │ " + a.msg
 		if widths.StringWidth(cleanCell(msg)) > free { // the message takes the place of the names
-			text = strings.TrimPrefix(state, " │")
-			msg = strings.TrimPrefix(msg, " │")
+			names, state, msg = "", strings.TrimPrefix(state, " │"), strings.TrimPrefix(msg, " │")
 			if state != "" {
 				msg = " │" + msg
 			}
 		}
-		text += msg
 	} else if t := a.tab(); t != nil {
-		place := fmt.Sprintf("  Ln %d, Col %d ", t.ta.Line()+1, t.ta.Column()+1)
-		if free >= len(place) {
-			text += strings.Repeat(" ", free-len(place)) + place
+		if place = fmt.Sprintf(" Ln %d, Col %d ", t.ta.Line()+1, t.ta.Column()+1); free <= len(place) {
+			place = ""
 		}
 	}
-	return style + fit(text, a.width) + reset
+	if rest, ok := strings.CutPrefix(names, root); ok {
+		names = paint(th.root, root) + paint(th.status, rest)
+	} else {
+		names = paint(th.status, names)
+	}
+	if rest, ok := strings.CutPrefix(state, " │"); ok {
+		state = paint(th.status, " │") + paint(th.statusWarn, rest)
+	} else if state != "" {
+		state = paint(th.statusWarn, state)
+	}
+	line := names + state
+	free = max(a.width-widths.StringWidth(line)-len(place), 0)
+	line, _ = fitStyled(line+paint(th.message, fit(msg, free))+paint(th.place, place), a.width)
+	return line
 }
 
 // safe cleans s and cuts it to w columns.

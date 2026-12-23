@@ -169,7 +169,7 @@ func (a *App) Init() tea.Cmd {
 	} else {
 		a.firstTab()
 	}
-	return tea.Batch(tea.RequestBackgroundColor, a.tag(tea.Batch(append(cmds, a.connectAuto())...)))
+	return a.tag(tea.Batch(append(cmds, a.connectAuto())...))
 }
 
 // wsMsg is a message of a command, with the workspace that started it.
@@ -776,8 +776,6 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.resize()
 	case tea.ModeReportMsg:
 		a.followRenderer(m.Mode, m.Value)
-	case tea.BackgroundColorMsg:
-		setTheme(m.IsDark())
 	case tea.KeyPressMsg:
 		cmd = a.key(m)
 	case tea.MouseMsg:
