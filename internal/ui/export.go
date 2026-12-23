@@ -189,10 +189,10 @@ func (a *App) exportTo(j exportJob, format, value string) tea.Cmd {
 	return nil
 }
 
-// ownFile tells if path is a database of a SQLite connection, or the file of
-// the workspace. info is the file at path, or nil.
+// ownFile tells if path is a database of a SQLite connection, or the file
+// with the connections. info is the file at path, or nil.
 func (a *App) ownFile(path string, info os.FileInfo) bool {
-	own := []string{filepath.Join(a.w.Root, ".dbterm", "workspace.toml")}
+	own := []string{a.w.File(), workspace.OldFile(a.w.Root)}
 	connections := a.w.Connections
 	if a.temp != nil {
 		connections = append(slices.Clip(connections), *a.temp)

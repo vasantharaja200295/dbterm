@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -48,6 +49,7 @@ type tab struct {
 	ta         textarea.Model
 	file       *workspace.File
 	connKey    string // the key in App.choices
+	id         string // of a temporary tab, in the saved state
 	undo, redo []snapshot
 
 	// The text area draws all lines, which is slow for a large file. Keep the
@@ -1005,10 +1007,10 @@ func (a *App) quitReasons() []string {
 	return out
 }
 
-// keepTemp saves the text of the temporary tabs before a question, so that the
-// question does not name them.
+// keepTemp saves the text of the temporary tabs before the question of a quit, so
+// that the question does not name them.
 func (a *App) keepTemp() {
-	a.kept = a.store != nil && a.temp == nil && a.saveState() == nil
+	a.kept = a.store != nil && a.saveTemps() == nil
 }
 
 func (a *App) askQuit() tea.Cmd {
@@ -1024,26 +1026,26 @@ func (a *App) askQuit() tea.Cmd {
 	return nil
 }
 
-// tempTab makes a tab without a file. The name has no ".sql", so it is never the
-// path of a file that the app shows.
+// tempTab makes a tab without a file. The path is only a name, so it is the same
+// in all workspaces and it is never the path of a file that the app shows.
 func (a *App) tempTab(name string) *tab {
-	path := filepath.Join(a.w.Root, name)
-	t := newTab(workspace.NewFile(path))
-	t.temp, t.code, t.connKey = true, true, path
+	t := newTab(workspace.NewFile(name))
+	t.temp, t.code, t.connKey, t.id = true, true, name, rand.Text()
 	return t
+}
+
+// tempName returns the name, or a new one if a temporary tab has it.
+func (a *App) tempName(name string) string {
+	for i := 1; slices.ContainsFunc(a.tabs, func(t *tab) bool { return t.temp && t.file.Path == name }); i++ {
+		name = "untitled-" + strconv.Itoa(i)
+	}
+	return name
 }
 
 // newTemp opens a new temporary tab. The user can run SQL in it, and give it a
 // name with a save.
 func (a *App) newTemp() {
-	name := ""
-	for i := 1; name == ""; i++ {
-		name = "untitled-" + strconv.Itoa(i)
-		if slices.ContainsFunc(a.tabs, func(t *tab) bool { return t.temp && filepath.Base(t.file.Path) == name }) {
-			name = ""
-		}
-	}
-	t := a.tempTab(name)
+	t := a.tempTab(a.tempName("untitled-1"))
 	delete(a.choices, t.connKey) // of an old tab with this name
 	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, editorID

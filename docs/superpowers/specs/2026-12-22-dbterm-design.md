@@ -12,7 +12,7 @@ The assumed reason is one fast tool for the user's own daily work **(call)**.
 
 ### Goals
 
-- Open a workspace, which is a folder that contains `.sql` files and connections.
+- Open a workspace, which is a folder that contains `.sql` files.
 - Run SQL in four ways: the selection, the statement at the cursor, one line, or a whole file.
 - Browse the schema and the table data of PostgreSQL, MySQL and SQLite.
 - Edit rows, preview the SQL, then write all changes in one transaction.
@@ -43,17 +43,18 @@ The user approved the first way on 2026-12-22. The user also added workspaces, S
 
 ```
  dbterm   shop-ws    Run   Run file   Stop   Save   New   Connections     ● shop
-╭──────────────────────╮╭────────────────────────────────────────────╮
-│ SCHEMA  shop         ││ orders.sql ● ✕   report.sql ✕   +          │
+╭ Schema ──────── ⏻  ↻ ╮╭────────────────────────────────────────────╮
+│ shop (postgres)      ││ orders.sql ● ✕   report.sql ✕   +          │
 │ ▾ tables             │├────────────────────────────────────────────┤
 │   ▸ customers        ││   1 SELECT * FROM orders                   │
 │   ▸ orders           ││   2 WHERE status = 'open';                 │
-│                      │╰────────────────────────────────────────────╯
-├──────────────────────┤╭ Results  1/2  3 rows  12 ms ───────────────╮
-│ FILES  shop-ws       ││ id    customer   status   total            │
-│ ▾ reports            ││ 101   Asha       open     42.00            │
-│     monthly.sql      ││ 102   Ravi       paid *   18.50            │
-│   orders.sql         ││ 103   Mei        open     77.25            │
+╰──────────────────────╯╰────────────────────────────────────────────╯
+╭ Files ───────── +  ↻ ╮╭ Results  1/2  3 rows  12 ms ───────────────╮
+│ ▾ reports            ││┌─────┬──────────┬────────┬───────┐         │
+│     monthly.sql      │││ id  │ customer │ status │ total │         │
+│   orders.sql         ││├─────┼──────────┼────────┼───────┤         │
+│                      │││ 101 │ Asha     │ paid * │ 42.00 │         │
+│                      ││└─────┴──────────┴────────┴───────┘         │
 ╰──────────────────────╯╰────────────────────────────────────────────╯
  ctrl+r Run   ctrl+l Run line   f5 Run file       f6 Next pane  f1 Help
  shop-ws │ shop (postgres) │ TX open │ 1 change            Ln 1, Col 8
@@ -73,18 +74,20 @@ If the terminal is smaller than 80 x 20, the app shows a message that asks for a
 - `dbterm query.sql` opens the folder of the file, and then opens the file. The focus is in the editor.
 - `dbterm app.db` opens the current folder with a temporary connection to that SQLite file. The app identifies SQLite by the file header.
 - One workspace is open at a time. `ctrl+o` shows recent workspaces and lets the user switch.
-- A switch asks about unsaved files, pending changes and open transactions. Then it closes all connections.
+- A switch asks about unsaved files, pending changes and open transactions. Then it closes all connections, and connects again to the current one.
+- The connections and the tabs without a file are global: they are the same in all workspaces. The user asked for this on 2026-12-23.
+- Two windows can be open. If both change one tab without a file, both texts stay.
 
 ### Files
 
 | Location | Content | Share with Git |
 |---|---|---|
-| `<workspace>/.dbterm/workspace.toml` | Connections without passwords, default connection, `max_rows` | Yes |
-| `<user config>/dbterm/state.json` | Recent workspaces. For each one: open files, active file, cursors, chosen connections, and the text of tabs without a file | No |
+| `<user config>/dbterm/connections.toml` | Connections without passwords, default connection, `max_rows` | No |
+| `<user config>/dbterm/state.json` | Recent workspaces. For each one: open files, active file, cursors, chosen connections. For all: the text of tabs without a file | No |
 | `<user config>/dbterm/history/<workspace hash>.jsonl` | Time, connection, SQL, duration, error | No |
 
 `<user config>` is the folder that Go returns from `os.UserConfigDir()`. On Windows it is `%AppData%`.
-The app creates `workspace.toml` only when the user saves a connection.
+The app creates `connections.toml` when the user saves a connection, or one time from the `.dbterm/workspace.toml` files of older versions. It keeps the connection of each file: a workspace with a different default keeps its own.
 
 ```toml
 default = "shop"
@@ -103,7 +106,7 @@ read_only = false
 [[connection]]
 name = "local"
 driver = "sqlite"
-path = "data/app.db"     # relative to the workspace
+path = "C:/data/app.db"  # a relative path starts at the open workspace
 ```
 
 The app connects to the current connection when it opens a workspace, and when the user changes the tab or the connection. Without a stored password, it waits for the user. It never connects because of a change in the text, and it does not open a SQLite file on a network path by itself.
@@ -130,7 +133,7 @@ The app uses the first match:
 
 1. The `-- @conn <name>` comment before the first statement of the file.
 2. The connection that the user picked for this file with `ctrl+t`.
-3. The SQLite file of the command line, or else the `default` connection of the workspace.
+3. The SQLite file of the command line, or else the `default` connection.
 
 The app looks at all comments before the first statement. If a line of a comment there starts with `@conn` in a different form, or if two of them have different names, the app shows an error and runs nothing.
 The start is the first letter or digit, with the `@` before it. Thus `--- @conn x` and `-- @connection x` are errors, and `me@conn.example` is not. `-- -- @conn x` is switched off and counts as no comment.
@@ -215,7 +218,7 @@ It supports the MySQL `DELIMITER` command.
 - `enter` on a table opens its data. `i` opens its structure: columns, types, null rule, default, keys and indexes.
 - NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
 - Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
-- The grid is a closed box with lines between the columns. Nothing is drawn after its right line. A panel of less than 6 lines has no top and bottom line. The user can drag a line, or press `-` and `+`, to change the width. The width stays for the next result with the same columns.
+- The grid is a closed box with lines between the columns and between the rows. Only the current cell has a background. Nothing is drawn after its right line. A panel of less than 6 lines has no top and bottom line. The user can drag a line, or press `-` and `+`, to change the width. The width stays for the next result with the same columns.
 - `enter` on a cell opens the full value. `y` copies the cell.
 - `x` exports the result to CSV or JSON. If the last result of a run is a `SELECT` that is not complete, the app runs it again without the row limit. For other results, it exports the rows that it has.
 - The SQLite driver changes the text of date columns. The table view reads these columns with `CAST(... AS TEXT)` to show the stored text. Results of user SQL show the driver format.

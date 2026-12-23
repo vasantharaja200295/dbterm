@@ -215,7 +215,7 @@ func TestSessionPlace(t *testing.T) {
 		back       string
 	}{
 		{workspace.Connection{Driver: "mysql", Port: 53306, User: "root", Database: "dbterm"}, "DATABASE", "USE place_two", "USE dbterm"},
-		{workspace.Connection{Driver: "postgres", Port: 55432, User: "dbterm", Database: "dbterm"}, "SCHEMA", "SET search_path = place_two", "RESET search_path"},
+		{workspace.Connection{Driver: "postgres", Port: 55432, User: "dbterm", Database: "dbterm"}, "Schema", "SET search_path = place_two", "RESET search_path"},
 	} {
 		t.Run(c.conn.Driver, func(t *testing.T) {
 			const password = "te st:/?#@%&=;"

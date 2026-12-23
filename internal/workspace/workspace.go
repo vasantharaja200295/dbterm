@@ -1,4 +1,5 @@
-// Package workspace owns the files of a workspace folder.
+// Package workspace owns the files of a workspace folder, the connections and
+// the saved state.
 package workspace
 
 import (
@@ -31,28 +32,38 @@ type Connection struct {
 	ReadOnly bool   `toml:"read_only,omitempty"`
 }
 
-// Workspace is a folder and the content of its .dbterm/workspace.toml file.
+// Workspace is a folder with SQL files, and the connections. All workspaces
+// have the same connections: they are in one file of the user.
 type Workspace struct {
 	Root        string       `toml:"-"`
 	Default     string       `toml:"default,omitempty"`
 	MaxRows     int          `toml:"max_rows"`
 	Connections []Connection `toml:"connection"`
 
+	path string            // the file with the connections; "" without a config folder
 	hash [sha256.Size]byte // of the file at the load or the save; zero without a file
 }
 
-func configPath(root string) string {
+// File returns the path of the file with the connections.
+func (w *Workspace) File() string { return w.path }
+
+// OldFile returns the path of the connections in versions that had them in the
+// workspace.
+func OldFile(root string) string {
 	return filepath.Join(root, ".dbterm", "workspace.toml")
 }
 
-// Load reads the workspace at root. It creates no file.
-func Load(root string) (*Workspace, error) {
+// Load opens the workspace at root with the connections of the file at path. It
+// creates no file.
+func Load(root, path string) (*Workspace, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	w := &Workspace{Root: root, MaxRows: defaultMaxRows}
-	path := configPath(root)
+	w := &Workspace{Root: root, MaxRows: defaultMaxRows, path: path}
+	if path == "" {
+		return w, nil
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return w, nil
@@ -106,11 +117,14 @@ func (w *Workspace) check() error {
 	return nil
 }
 
-// Save writes the workspace file. It does not keep the comments of the old file.
+// Save writes the connections. It does not keep the comments of the old file.
 // If the file on disk is not the file of the load, Save changes nothing and
 // returns ErrChanged.
 func (w *Workspace) Save() error {
-	path := configPath(w.Root)
+	path := w.path
+	if path == "" {
+		return errors.New("there is no config folder")
+	}
 	if err := w.check(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}

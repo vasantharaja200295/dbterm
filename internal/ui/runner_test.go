@@ -494,7 +494,7 @@ func TestConnOrder(t *testing.T) {
 	conn("local")
 	send(a, "ctrl+t", "down", "enter")
 	conn("other")
-	shows(t, a, "SCHEMA  other (sq")
+	shows(t, a, "│ other (sqlite)")
 	send(a, "f5")
 	if logged(t, a, "local") != "" || logged(t, a, "other") != "a" {
 		t.Error("the run is not on the picked connection")
@@ -608,7 +608,7 @@ func TestRowGoesTo(t *testing.T) {
 				t.Errorf("status %q", got)
 			}
 			if c.want == "" {
-				hides(t, a, "SCHEMA  local", "SCHEMA  other")
+				hides(t, a, "│ local (sqlite)", "│ other (sqlite)")
 			}
 			runs := 0
 			for name, run := range map[string]func(){
@@ -700,10 +700,10 @@ func TestTwoConnections(t *testing.T) {
 	a := runApp(t, map[string]string{
 		"l.sql": "SELECT 'L' || 77", "o.sql": "-- @conn other\nSELECT 'O' || 77"}, "l.sql", "o.sql")
 	send(a, "f5", "ctrl+pgup", "f5")
-	shows(t, a, "SCHEMA  local", "users", "L77")
-	hides(t, a, "invoices", "O77", "SCHEMA  other")
+	shows(t, a, "│ local (sqlite)", "users", "L77")
+	hides(t, a, "invoices", "O77", "│ other (sqlite)")
 	send(a, "ctrl+pgdown")
-	shows(t, a, "SCHEMA  other", "invoices", "O77")
+	shows(t, a, "│ other (sqlite)", "invoices", "O77")
 	hides(t, a, "users", "L77")
 
 	// A table view stays with its connection.
@@ -847,7 +847,7 @@ func TestLateSchema(t *testing.T) {
 	_, late = a.Update(keyMsg("enter"))
 	send(a, "ctrl+pgup", "enter")
 	settle(a, late)
-	shows(t, a, "SCHEMA  local", "users")
+	shows(t, a, "│ local (sqlite)", "users")
 	hides(t, a, "invoices")
 }
 
@@ -912,7 +912,7 @@ func TestRunFromFiles(t *testing.T) {
 		t.Fatal(got)
 	}
 	// "other" is current, so the panels do not show the run.
-	shows(t, a, "SCHEMA  other", "local: Statement 2, line 3:")
+	shows(t, a, "│ other (sqlite)", "local: Statement 2, line 3:")
 
 	write(t, path, "-- @conn nope\nSELECT 1")
 	send(a, "r")

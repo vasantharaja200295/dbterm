@@ -23,7 +23,7 @@ func config(t *testing.T, content string) string {
 func TestLoadWithoutFile(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
-	w, err := Load(".")
+	w, err := loadOld(".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,8 @@ func TestLoadWithoutFile(t *testing.T) {
 }
 
 func TestSaveThenLoad(t *testing.T) {
-	w := &Workspace{Root: t.TempDir(), Default: "shop", MaxRows: 50, Connections: []Connection{
+	root := t.TempDir()
+	w := &Workspace{Root: root, path: OldFile(root), Default: "shop", MaxRows: 50, Connections: []Connection{
 		{Name: "shop", Driver: "postgres", Host: "localhost", Port: 5432, User: "app", Database: "shop", TLS: "prefer", ReadOnly: true},
 		{Name: "my", Driver: "mysql", Host: "db"},
 		{Name: "local", Driver: "sqlite", Path: "data/app.db"},
@@ -46,7 +47,7 @@ func TestSaveThenLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := Load(w.Root)
+	got, err := loadOld(w.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestSaveThenLoad(t *testing.T) {
 }
 
 func TestLoadDefaultsMaxRows(t *testing.T) {
-	w, err := Load(config(t, "[[connection]]\nname = \"a\"\ndriver = \"sqlite\"\n"))
+	w, err := loadOld(config(t, "[[connection]]\nname = \"a\"\ndriver = \"sqlite\"\n"))
 	if err != nil || w.MaxRows != 1000 {
 		t.Fatal(w, err)
 	}
@@ -89,7 +90,7 @@ func TestLoadErrors(t *testing.T) {
 		{"empty name", "[[connection]]\ndriver = \"sqlite\"\n", "name"},
 		{"default", "default = \"b\"\n" + conn, `"b"`},
 	} {
-		_, err := Load(config(t, tc.in))
+		_, err := loadOld(config(t, tc.in))
 		if err == nil {
 			t.Errorf("%s: no error", tc.name)
 			continue
@@ -232,7 +233,7 @@ func TestLoadErrorsHaveNoValues(t *testing.T) {
 		"default = [\"hunter2\"]\n",
 		"connection = \"hunter2\"\n",
 	} {
-		_, err := Load(config(t, in))
+		_, err := loadOld(config(t, in))
 		if err == nil {
 			t.Errorf("%q: no error", in)
 			continue
@@ -247,7 +248,7 @@ func TestLoadErrorsHaveNoValues(t *testing.T) {
 }
 
 func TestLoadKeyCase(t *testing.T) {
-	w, err := Load(config(t, "MAX_ROWS = 5\n"))
+	w, err := loadOld(config(t, "MAX_ROWS = 5\n"))
 	if err != nil || w.MaxRows != 5 {
 		t.Fatal(w, err)
 	}
@@ -262,8 +263,8 @@ func TestSaveAfterChangeOnDisk(t *testing.T) {
 		"deleted": os.Remove,
 	} {
 		root := config(t, text)
-		path := configPath(root)
-		w, err := Load(root)
+		path := OldFile(root)
+		w, err := loadOld(root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,11 +284,11 @@ func TestSaveAfterChangeOnDisk(t *testing.T) {
 		}
 	}
 
-	w, err := Load(t.TempDir())
+	w, err := loadOld(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := configPath(w.Root)
+	path := OldFile(w.Root)
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
@@ -296,3 +297,6 @@ func TestSaveAfterChangeOnDisk(t *testing.T) {
 		t.Error("created:", err, read(t, path))
 	}
 }
+
+// loadOld uses the file in the workspace for the connections.
+func loadOld(root string) (*Workspace, error) { return Load(root, OldFile(root)) }

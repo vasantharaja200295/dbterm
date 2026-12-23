@@ -56,7 +56,7 @@ func (a *App) standard() string {
 	if a.temp != nil {
 		return a.temp.Name
 	}
-	return a.w.Default
+	return cmp.Or(a.local, a.w.Default)
 }
 
 // choiceKey returns the key of the file in a.choices. One file can have two
@@ -105,7 +105,7 @@ func (a *App) listConns(key, fixed string) {
 	question := "Use this connection:"
 	switch {
 	case len(all) == 0:
-		question = "The workspace has no connections."
+		question = "There are no connections yet."
 	case fixed != "":
 		question = fixed
 	}
@@ -131,10 +131,7 @@ func (a *App) listConns(key, fixed string) {
 		}
 		a.picked = all[i].Name
 		if key != "" {
-			if a.choices == nil {
-				a.choices = map[string]string{}
-			}
-			a.choices[key] = a.picked
+			a.choose(key, a.picked)
 		}
 		if a.Auto && a.current() == a.picked { // the user asked for it, so it can ask for a password
 			_, cmd := a.conn(a.picked)
@@ -150,7 +147,7 @@ func (a *App) listConns(key, fixed string) {
 			}
 			name, refused := all[i].Name, ""
 			if a.temp != nil && i == 0 {
-				refused = head(name, 30) + " is from the command line, not from the workspace"
+				refused = head(name, 30) + " is from the command line, so the app does not save it"
 			} else {
 				refused = a.busy(name)
 			}
@@ -224,7 +221,7 @@ func (a *App) target(key, text string) (workspace.Connection, bool) {
 	case err != nil:
 		a.note(err.Error())
 	case name == "" && len(a.w.Connections) == 0:
-		a.note("The workspace has no connections. Press ctrl+t to add one.")
+		a.note("There are no connections. Press ctrl+t to add one.")
 	case name == "":
 		a.listConns(key, "")
 	default:
@@ -358,7 +355,7 @@ func (a *App) busy(name string) string {
 	return ""
 }
 
-// usesKey tells if a connection of the workspace has the key, except the one
+// usesKey tells if a saved connection has the key, except the one
 // with the name.
 func (a *App) usesKey(key, except string) bool {
 	return slices.ContainsFunc(a.w.Connections, func(c workspace.Connection) bool {
@@ -366,16 +363,16 @@ func (a *App) usesKey(key, except string) bool {
 	})
 }
 
-// saveConns writes the workspace file. On an error nothing changes, and it
+// saveConns writes the connections. On an error nothing changes, and it
 // returns the text for the user.
 func (a *App) saveConns(standard string, conns []workspace.Connection) string {
 	next := *a.w // a command can read the old one
 	next.Default, next.Connections = standard, conns
 	switch err := next.Save(); {
 	case errors.Is(err, workspace.ErrChanged):
-		return "workspace.toml changed on disk. Start dbterm again to load it."
+		return "The connections changed on disk. Start dbterm again to load them."
 	case err != nil:
-		return "Cannot save workspace.toml: " + reason(err)
+		return "Cannot save the connections: " + reason(err)
 	}
 	a.w = &next
 	return ""
@@ -390,6 +387,9 @@ func (a *App) replaced(old string, c workspace.Connection) tea.Cmd {
 				delete(a.choices, key)
 			}
 		}
+	}
+	if a.local == old {
+		a.local = c.Name
 	}
 	if a.picked == old {
 		a.picked = c.Name
@@ -463,7 +463,7 @@ func (a *App) movePassword(old, c workspace.Connection, typed bool, password str
 }
 
 func (a *App) askDelete(name string) tea.Cmd {
-	a.ask(strings.TrimSpace("Delete the connection "+cleanCell(head(name, 60))+"? The app also deletes its password, if no other connection of the workspace uses it. "+a.lost(name)),
+	a.ask(strings.TrimSpace("Delete the connection "+cleanCell(head(name, 60))+"? The app also deletes its password, if no other connection uses it. "+a.lost(name)),
 		func() tea.Cmd { return a.deleteConn(name) })
 	return nil
 }

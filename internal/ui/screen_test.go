@@ -149,7 +149,7 @@ func TestMouseForm(t *testing.T) {
 	clickOn(t, a, "Path")
 	typeText(a, "x.db")
 	clickOn(t, a, "enter Save")
-	if c, ok := a.w.Find("mine"); !ok || c.Driver != "sqlite" || c.Path != "x.db" {
+	if c, ok := a.w.Find("mine"); !ok || c.Driver != "sqlite" || c.Path != filepath.Join(a.w.Root, "x.db") {
 		t.Error(c, screen(a))
 	}
 }
@@ -284,10 +284,10 @@ func TestResizePanels(t *testing.T) {
 
 	// ctrl+b hides the side bar, and its keys show it again.
 	send(b, "ctrl+b")
-	hides(t, b, "SCHEMA")
+	hides(t, b, "Schema")
 	exactSize(t, b)
 	send(b, "alt+1")
-	shows(t, b, "SCHEMA")
+	shows(t, b, "Schema")
 }
 
 // Each click at each place, with and without dialogs: no panic, the same size.
@@ -554,7 +554,7 @@ func TestDisconnect(t *testing.T) {
 	shows(t, a, "log")
 
 	// The button in the panel.
-	x, y := find(t, a, "SCHEMA")
+	x, y := find(t, a, "Schema")
 	clickAt(a, x+a.areas().side.w-5, y)
 	if a.conns["local"] != nil {
 		t.Error("the button", screen(a))

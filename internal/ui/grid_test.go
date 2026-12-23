@@ -144,7 +144,7 @@ func TestGridBox(t *testing.T) {
 	var g grid
 	g.SetResult(r)
 	g.widths = []int{2, 4}
-	if got, want := draw(&g, 9), "┌────┬──────┐\n│ id │ name │\n├────┼──────┤\n│ 1  │ Asha │\n│ 2  │ Ravi │\n└────┴──────┘"; got != want {
+	if got, want := draw(&g, 9), "┌────┬──────┐\n│ id │ name │\n├────┼──────┤\n│ 1  │ Asha │\n├────┼──────┤\n│ 2  │ Ravi │\n└────┴──────┘"; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	// The box is also closed if there are more rows.

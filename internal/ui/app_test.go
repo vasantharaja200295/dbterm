@@ -103,7 +103,7 @@ func start(t *testing.T, w *workspace.Workspace, openFile, sqlitePath string) *A
 
 func load(t *testing.T, root string) *workspace.Workspace {
 	t.Helper()
-	w, err := workspace.Load(root)
+	w, err := workspace.Load(root, workspace.OldFile(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func ordersDB(t *testing.T) string {
 func TestSizeAndFocus(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", "")
 	got := screen(a)
-	for _, want := range []string{"FILES", "SCHEMA", "Results", "No connection", "Click a file", "ctrl+q Quit"} {
+	for _, want := range []string{"Files", "Schema", "Results", "No connection", "Click a file", "ctrl+q Quit"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}

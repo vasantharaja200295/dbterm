@@ -25,7 +25,6 @@ type theme struct {
 	tabOn, tabOff         string
 	chip                  string // a key in the legend
 	selected, selectedOff string // a row of a list, with and without the focus
-	header, row           string // the grid
 	marked                string // selected text
 	lineNo, lineNoOn      string
 	folder, file, table   string
@@ -47,7 +46,6 @@ var dark = theme{
 	tabOn: bg(0x3e4451) + fg(0xffffff) + bold, tabOff: bg(0x21252b) + fg(0x9da5b4),
 	chip:     fg(0x56b6c2) + bold,
 	selected: bg(0x2b5b84) + fg(0xffffff) + bold, selectedOff: bg(0x3e4451) + fg(0xffffff),
-	header: bg(0x2c313a) + fg(0x61afef) + bold, row: bg(0x2c313a),
 	marked: bg(0x3a5a8c) + fg(0xffffff),
 	lineNo: fg(0x5c6370), lineNoOn: fg(0xe5c07b) + bold,
 	folder: fg(0xe5c07b), file: fg(0x61afef), table: fg(0x98c379),
@@ -65,7 +63,6 @@ var light = theme{
 	tabOn: bg(0xc8ccd4) + fg(0x101114) + bold, tabOff: bg(0xeceef1) + fg(0x5b5e66),
 	chip:     fg(0x00628c) + bold,
 	selected: bg(0x0184bc) + fg(0xffffff) + bold, selectedOff: bg(0xd2d6dc) + fg(0x101114),
-	header: bg(0xe4e6ea) + fg(0x2f5fd0) + bold, row: bg(0xeceef1),
 	marked: bg(0xadd0f5) + fg(0x101114),
 	lineNo: fg(0xa0a4ab), lineNoOn: fg(0xa86a00) + bold,
 	folder: fg(0xa86a00), file: fg(0x2f5fd0), table: fg(0x3f8a3d),

@@ -38,12 +38,11 @@ func (a *App) areas() areas {
 		}
 		side = max(min(side, a.width-minRight), minSide)
 		r.side = rect{0, top, side, body}
-		// Each list has a row with its name, and there is a line between them.
 		percent := a.layout.Schema
 		if percent == 0 {
 			percent = 60
 		}
-		rows := body - 2 - 3
+		rows := body - 5 // the borders of the two boxes, and the name of the connection
 		schema := max(min(rows*percent/100, rows-2), 2)
 		r.schema = rect{1, top + 2, side - 2, schema}
 		r.schemaDiv = r.schema.y + schema
@@ -157,10 +156,6 @@ func (a *App) screen() []string {
 			a.drag = func(x, _ int, _ bool) { a.setSide(x + 1) }
 			return nil
 		}, nil)
-		a.zone(rect{1, r.schemaDiv, r.side.w - 2, 1}, func(int, int) tea.Cmd {
-			a.drag = func(_, y int, _ bool) { a.setSchema(y - r.schema.y) }
-			return nil
-		}, nil)
 	}
 	a.zone(rect{r.results.x + 1, r.results.y - 1, r.results.w - 2, 2}, func(_, y int) tea.Cmd {
 		if a.focusOn(editorID); y > 0 {
@@ -266,43 +261,58 @@ func (a *App) topBar(c shownConn) string {
 	}, rightW)
 }
 
-// listTitle is the row with the name of a list in the side bar.
-func (a *App) listTitle(id panelID, y, w int, name, detail string, buttons ...hint) string {
-	s := &strip{a: a, x: 1, y: y, w: w}
-	style := th.muted + bold
+// listTitle is the top border of a list, with its name and its buttons.
+func (a *App) listTitle(id panelID, y, w int, name string, buttons ...hint) string {
+	s := &strip{a: a, y: y, w: w}
+	border, style := th.border, th.muted
 	if a.focus == id {
-		style = th.accent + bold
+		border, style = th.accent, th.accent+bold
 	}
-	focus := func() tea.Cmd { a.focusOn(id); return nil }
-	rightW := 0
+	rightW := 2
 	for _, b := range buttons {
 		rightW += widths.StringWidth(b.label) + 1
 	}
-	s.add(style, " "+name+" ", focus)
-	s.add(th.muted, " "+safe(detail, max(w-s.used-rightW-2, 0)), focus)
-	return s.end("", func(s *strip) {
-		for _, b := range buttons {
-			s.add(th.muted, b.label+" ", func() tea.Cmd { a.focusOn(id); return a.key(keyPress(b.key)) })
-		}
-	}, rightW)
+	s.add(border, "╭", nil)
+	s.add(style, " "+name+" ", nil)
+	s.add(border, strings.Repeat("─", max(w-s.used-rightW, 0)), nil)
+	s.add("", " ", nil)
+	for _, b := range buttons {
+		s.add(style, b.label+" ", func() tea.Cmd { a.focusOn(id); return a.key(keyPress(b.key)) })
+	}
+	s.add(border, "╮", nil)
+	return s.b.String()
 }
 
+// sideBox draws the boxes Schema and Files.
 func (a *App) sideBox(c shownConn, r areas) []string {
 	w := r.side.w - 2
-	detail := c.Name
+	name := &strip{a: a, x: 1, y: r.schema.y - 1, w: w}
 	if c.Name != "" {
-		detail += " (" + c.Driver + ")"
+		name.add(th.muted, " "+icons.conn+safe(c.Name+" ("+c.Driver+")", w), a.press("ctrl+t"))
 	}
 	buttons := []hint{{"f5", icons.refresh}}
 	if c.state.db != nil {
 		buttons = append([]hint{{"f9", icons.disconnect}}, buttons...)
 	}
-	rows := []string{a.listTitle(schemaID, r.schema.y-1, w, "SCHEMA", detail, buttons...)}
-	rows = append(rows, pad(c.schemaView(w, r.schema.h, a.focus == schemaID), w, r.schema.h)...)
-	rows = append(rows, "")
-	rows = append(rows, a.listTitle(filesID, r.files.y-1, w, "FILES", filepath.Base(a.w.Root),
-		hint{"ctrl+n", icons.add}, hint{"f5", icons.refresh}))
-	rows = append(rows, pad(a.filesView(w, r.files.h), w, r.files.h)...)
+	// The borders between the two boxes move with the mouse. The buttons come
+	// later, so they are above this zone.
+	a.zone(rect{0, r.side.y, w, 1}, func(int, int) tea.Cmd { a.focusOn(schemaID); return nil }, nil)
+	a.zone(rect{0, r.schemaDiv, w, 2}, func(_, y int) tea.Cmd {
+		if a.focusOn(schemaID); y > 0 {
+			a.focusOn(filesID)
+		}
+		a.drag = func(_, at int, _ bool) { a.setSchema(at - y - r.schema.y) }
+		return nil
+	}, nil)
+	box := func(id panelID, title string, rows []string) []string {
+		out := frame("", r.side.w, len(rows)+2, a.focus == id, rows)
+		out[0] = title
+		return out
+	}
+	schemaRows := append([]string{name.end("", nil, 0)}, pad(c.schemaView(w, r.schema.h, a.focus == schemaID), w, r.schema.h)...)
+	lines := append(box(schemaID, a.listTitle(schemaID, r.side.y, r.side.w, icons.schema+"Schema", buttons...), schemaRows),
+		box(filesID, a.listTitle(filesID, r.schemaDiv+1, r.side.w, icons.file+"Files", hint{"ctrl+n", icons.add}, hint{"f5", icons.refresh}),
+			pad(a.filesView(w, r.files.h), w, r.files.h))...)
 
 	schema, files := &c.state.schema, &a.files
 	a.treeZone(schemaID, r.schema, &schema.list, func() int {
@@ -323,7 +333,7 @@ func (a *App) sideBox(c shownConn, r areas) []string {
 		return a.schemaKey("enter")
 	})
 	a.treeZone(filesID, r.files, &files.list, func() int { return len(files.rows()) }, func(int) tea.Cmd { return a.filesKey("enter") })
-	return frame("", r.side.w, r.side.h, a.focus < editorID, rows, r.schemaDiv-r.side.y-1)
+	return lines
 }
 
 // treeZone makes the rows of a list clickable. A click does the same as enter.
@@ -453,7 +463,9 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 	}
 	a.zone(r.grid, func(x, y int) tea.Cmd {
 		a.focusOn(resultsID)
-		if i := s.grid.edgeAt(x, y-line >= 0 && y-line < s.grid.headH); i >= 0 && y >= line && y-line < s.grid.headH+s.grid.pending.count() {
+		_, _, cell := s.grid.cellAt(x, y-line)
+		header := y >= line && y-line < s.grid.headH
+		if i := s.grid.edgeAt(x, header); i >= 0 && (header || cell) {
 			if a.click.double {
 				s.grid.fitW(i)
 				return nil

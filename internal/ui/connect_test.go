@@ -201,7 +201,7 @@ func fill(a *App, texts ...string) {
 }
 
 func clearField(a *App) {
-	for range 80 {
+	for range 300 {
 		a.Update(keyMsg("backspace"))
 	}
 }
@@ -269,7 +269,7 @@ func TestAddFirstConnection(t *testing.T) {
 	typeText(a, "local.db")
 	send(a, "enter")
 	w = load(t, a.w.Root)
-	if c, _ := w.Find("local"); c != (workspace.Connection{Name: "local", Driver: "sqlite", Path: "local.db"}) || w.Default != "shop" {
+	if c, _ := w.Find("local"); c != (workspace.Connection{Name: "local", Driver: "sqlite", Path: filepath.Join(a.w.Root, "local.db")}) || w.Default != "shop" {
 		t.Errorf("%+v", w)
 	}
 	send(a, "ctrl+t", "end", "enter", "alt+3", "f5")
@@ -314,7 +314,7 @@ func TestFormChecks(t *testing.T) {
 	// The cursor is on the wrong field.
 	typeText(a, "x.db")
 	send(a, "enter")
-	if c, ok := a.w.Find("n"); !ok || c.Path != "x.db" {
+	if c, ok := a.w.Find("n"); !ok || c.Path != filepath.Join(a.w.Root, "x.db") {
 		t.Error(a.w.Connections)
 	}
 
@@ -830,7 +830,7 @@ func TestSaveRefused(t *testing.T) {
 			}
 			stored(t, s.config("app"), secret)
 			stored(t, s.config("bob"), "")
-			shows(t, a, "workspace.toml changed on disk")
+			shows(t, a, "The connections changed on disk")
 		}
 		if change == "created" {
 			send(a, "ctrl+t", "a")
@@ -1131,7 +1131,7 @@ func TestUnknownSettingsStay(t *testing.T) {
 	send(a, "ctrl+t", "end", "e")
 	setField(a, fName, "db")
 	send(a, "enter")
-	if c, _ := load(t, a.w.Root).Find("db"); c.Host != "keep" || c.Port != 7 || c.Path != "local.db" {
+	if c, _ := load(t, a.w.Root).Find("db"); c.Host != "keep" || c.Port != 7 || c.Path != filepath.Join(a.w.Root, "local.db") {
 		t.Errorf("%+v", c)
 	}
 

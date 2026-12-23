@@ -240,6 +240,9 @@ func (a *App) saveForm(f *form) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if c.Driver == "sqlite" {
+		c.Path = a.config(c).Path // the full path, because all workspaces have it
+	}
 	conns, standard := slices.Clone(a.w.Connections), a.w.Default
 	var old workspace.Connection
 	if f.old == "" {

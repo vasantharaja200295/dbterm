@@ -285,13 +285,13 @@ func TestSwitch(t *testing.T) {
 
 func TestSwitchFails(t *testing.T) {
 	first, second := folder(t, map[string]string{"q.sql": "SELECT 1"}), folder(t, nil)
-	write(t, filepath.Join(second, ".dbterm", "workspace.toml"), "nonsense = 1")
 	dir := t.TempDir()
 	if err := workspace.OpenStore(dir).Visit(second); err != nil {
 		t.Fatal(err)
 	}
 	a := startStore(t, first, "", "", dir)
 	openTabs(a, "q.sql")
+	write(t, a.w.File(), "nonsense = 1")
 	send(a, "f5", "ctrl+o", "enter")
 	if !strings.Contains(a.msg, "unknown key") {
 		t.Error(a.msg)
@@ -595,5 +595,65 @@ func TestLateInitWithFileArgument(t *testing.T) {
 	}
 	if !slices.Equal(a.files.files, []string{"new.sql"}) {
 		t.Error("files", a.files.files)
+	}
+}
+
+// The connections and the temporary tabs are the same in all workspaces. The
+// files belong to one workspace.
+func TestGlobal(t *testing.T) {
+	first, second := folder(t, map[string]string{"q.sql": "SELECT 1"}), folder(t, nil)
+	dir := t.TempDir()
+	connections := workspace.OldFile(first)
+	open := func(root, sqlite string) *App {
+		w, err := workspace.Load(root, connections)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := New(w, "", sqlite, workspace.OpenStore(dir))
+		a.Auto = true
+		cmd := a.Init()
+		_, next := a.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+		settle(a, tea.Batch(cmd, next))
+		return a
+	}
+	check := func(a *App) {
+		t.Helper()
+		i := slices.IndexFunc(a.tabs, func(t *tab) bool { return t.temp && t.Text() == "SELECT 'kept'" })
+		if i < 0 {
+			t.Fatal("the temporary tab is gone", screen(a))
+		}
+		a.active = i
+		if got := a.current(); got != "other" {
+			t.Error("the connection of the tab:", got)
+		}
+		if len(a.w.Connections) != 2 {
+			t.Error(a.w.Connections)
+		}
+	}
+	a := open(first, "")
+	typeText(a, "SELECT 'kept'")
+	send(a, "esc", "ctrl+t", "end", "enter")
+	openTabs(a, "q.sql")
+	settle(a, a.loadWorkspace(second))
+	if a.w.Root != second || a.dialog != nil || len(a.tabs) != 1 {
+		t.Fatal(a.w.Root, len(a.tabs), screen(a))
+	}
+	check(a)
+	if !send(a, "ctrl+q") {
+		t.Fatal("the app asks about text that it keeps")
+	}
+	a = open(first, "")
+	if len(a.tabs) != 2 || a.tabs[0].temp {
+		t.Error("the file of the workspace is gone", len(a.tabs))
+	}
+	check(a)
+	send(a, "ctrl+q")
+	a = open(second, ordersDB(t))
+	check(a)
+	// A closed tab is gone in all workspaces.
+	a.focus = editorID
+	send(a, "alt+w", "y", "ctrl+q")
+	if got := workspace.OpenStore(dir).Temps(); len(got) != 0 {
+		t.Error(got)
 	}
 }

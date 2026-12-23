@@ -31,15 +31,23 @@ func run(args []string) int {
 	if err != nil {
 		return fail(2, err.Error())
 	}
-	w, err := workspace.Load(root)
+	// Without a config folder there are no connections, no saved state and no
+	// history.
+	var store *workspace.Store
+	connections, note := "", ""
+	if dir, err := os.UserConfigDir(); err == nil {
+		store = workspace.OpenStore(filepath.Join(dir, "dbterm"))
+		connections = store.ConnectionsFile()
+		if note, err = store.ImportConnections(root); err != nil {
+			note = "Cannot copy the connections of the workspace: " + err.Error()
+		}
+	}
+	w, err := workspace.Load(root, connections)
 	if err != nil {
 		return fail(1, err.Error())
 	}
-	var store *workspace.Store // without a config folder: no saved state and no history
-	if dir, err := os.UserConfigDir(); err == nil {
-		store = workspace.OpenStore(filepath.Join(dir, "dbterm"))
-	}
 	app := ui.New(w, openFile, sqlitePath, store)
+	app.Tell(note)
 	app.Auto = true
 	if _, err := tea.NewProgram(app, tea.WithFilter(filter)).Run(); err != nil {
 		return fail(1, err.Error())

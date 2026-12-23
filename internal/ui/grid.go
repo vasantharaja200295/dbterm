@@ -81,6 +81,7 @@ type grid struct {
 	markW     int  // the columns before the first cell, from the last draw
 	page      int  // the visible rows, from the last draw
 	headH     int  // the lines above the first row, from the last draw
+	lined     bool // there is a line between two rows
 
 	// The widths that the user set, by column. They stay for the next result
 	// with the same column names.
@@ -219,7 +220,11 @@ func (g *grid) scroll(by int) (end bool) {
 
 // cellAt returns the cell at a position of the last draw.
 func (g *grid) cellAt(x, y int) (row, col int, ok bool) {
-	row = g.top + y - g.headH
+	row = y - g.headH
+	if g.lined {
+		row /= 2
+	}
+	row += g.top
 	if y < g.headH || row >= g.pending.count() || len(g.widths) == 0 {
 		return 0, 0, false
 	}
@@ -288,9 +293,9 @@ func (g *grid) View(w, h int) string {
 	rows := h - 2 // the names, and the line below them
 	g.headH = 2
 	if closed {
-		rows, g.headH = h-4, 3
+		rows, g.headH = (h-3)/2, 3 // each row has a line below it
 	}
-	rows = max(rows, 1)
+	rows, g.lined = max(rows, 1), closed
 	// Keep the cursor visible.
 	g.page = rows
 	if g.free {
@@ -370,7 +375,7 @@ func (g *grid) View(w, h int) string {
 		if closed {
 			rule("┌", "┬", "┐")
 		}
-		lines = append(lines, line(th.header, noMark, func(i int) (string, string, bool) { return g.res.Columns[i], "", false }))
+		lines = append(lines, line(bold, noMark, func(i int) (string, string, bool) { return g.res.Columns[i], "", false }))
 		if len(lines) < h && p.count() > 0 {
 			rule("├", "┼", "┤")
 		}
@@ -383,11 +388,10 @@ func (g *grid) View(w, h int) string {
 		case p.deleted[r]:
 			mark = deletedMark
 		}
-		base := ""
-		if r == g.row {
-			base = th.row
+		if closed && r > g.top {
+			rule("├", "┼", "┤")
 		}
-		lines = append(lines, line(base, mark, func(i int) (string, string, bool) {
+		lines = append(lines, line("", mark, func(i int) (string, string, bool) {
 			c, known := p.cell(r, i)
 			text, style := cellText(c), ""
 			switch {

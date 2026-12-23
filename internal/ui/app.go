@@ -107,10 +107,12 @@ type App struct {
 
 	tabs   []*tab
 	active int
-	kept   bool   // the state file has the text of the temporary tabs
-	open   string // the file argument
-	msg    string // a short message; the next key clears it
-	inputs int    // counts keys, pastes and opens, to find a late file read
+	kept   bool                 // the text of the temporary tabs is not lost
+	saved  []workspace.TempFile // the temporary tabs, as the app last read or wrote them
+	local  string               // takes the place of the default connection in this workspace
+	open   string               // the file argument
+	msg    string               // a short message; the next key clears it
+	inputs int                  // counts keys, pastes and opens, to find a late file read
 
 	// The passwords of this session of the app, by secretKey.
 	passwords map[string]string
@@ -153,6 +155,7 @@ func New(w *workspace.Workspace, openFile, sqlitePath string, store *workspace.S
 	}
 	if store != nil {
 		a.layout = store.Layout()
+		a.loadTemps()
 	}
 	a.restore(readSession(saved, w))
 	return a
@@ -231,21 +234,87 @@ func readSession(store *workspace.Store, w *workspace.Workspace) session {
 	return s
 }
 
-// restore opens the saved tabs and choices, and makes the workspace recent.
-func (a *App) restore(s session) {
-	if a.store == nil {
-		return
+// Tell shows a message at the start.
+func (a *App) Tell(text string) {
+	if text != "" {
+		a.note(text)
 	}
-	if err := a.store.Visit(a.w.Root); err != nil {
-		a.note("Cannot save the state: " + reason(err))
+}
+
+// validOffset returns the offset if it is a place in the text, or the next one
+// before it.
+func validOffset(text string, offset int) int {
+	offset = max(min(offset, len(text)), 0)
+	for offset > 0 && offset < len(text) && !utf8.RuneStart(text[offset]) {
+		offset--
+	}
+	return offset
+}
+
+// loadTemps opens the saved temporary tabs.
+func (a *App) loadTemps() {
+	for _, temp := range a.store.Temps() {
+		if badText(temp.Text) || strings.Count(temp.Text, "\n") >= maxLines {
+			continue // a different program changed it
+		}
+		t := a.tempTab(a.tempName(filepath.Base(temp.Name)))
+		t.id = temp.ID
+		t.set(snapshot{temp.Text, validOffset(temp.Text, temp.Cursor)})
+		if temp.Conn != "" {
+			a.choose(t.connKey, temp.Conn)
+		}
+		a.tabs, a.saved = append(a.tabs, t), append(a.saved, temp)
+	}
+}
+
+// saveTemps writes the temporary tabs. The other workspaces and windows also
+// have them.
+func (a *App) saveTemps() error {
+	var tabs []*tab
+	var now []workspace.TempFile
+	for _, t := range a.tabs {
+		if !t.temp || t.Text() == "" {
+			continue
+		}
+		conn := a.choices[t.connKey]
+		if a.temp != nil && conn == a.temp.Name { // only this start has it
+			conn = ""
+		}
+		tabs = append(tabs, t)
+		now = append(now, workspace.TempFile{ID: t.id, Name: filepath.Base(t.file.Path), Text: t.Text(), Cursor: t.Offset(), Conn: conn})
+	}
+	if err := a.store.SaveTemps(a.saved, now); err != nil {
+		return err
+	}
+	for i, t := range tabs {
+		t.id = now[i].ID
+	}
+	a.saved = now
+	return nil
+}
+
+// choose sets the connection of a tab.
+func (a *App) choose(key, name string) {
+	if a.choices == nil {
+		a.choices = map[string]string{}
+	}
+	a.choices[key] = name
+}
+
+// restore opens the saved files and choices, and makes the workspace recent.
+// The temporary tabs stay, after the files.
+func (a *App) restore(s session) {
+	temps := a.tabs
+	a.tabs, a.active, a.local = nil, 0, s.state.Default
+	if a.store != nil {
+		if err := a.store.Visit(a.w.Root); err != nil {
+			a.note("Cannot save the state: " + reason(err))
+		}
 	}
 	// An unknown connection stays, because the file must not use the default
 	// without a word to the user.
 	for rel, name := range s.state.Conns {
-		if a.choices == nil {
-			a.choices = map[string]string{}
-		}
-		a.choices[filepath.Join(a.w.Root, filepath.FromSlash(rel))] = name
+		a.choose(filepath.Join(a.w.Root, filepath.FromSlash(rel)), name)
 	}
 	for i, f := range s.files {
 		if f == nil || a.findTab(f.Path) >= 0 {
@@ -256,34 +325,20 @@ func (a *App) restore(s session) {
 			continue
 		}
 		t.connKey = a.choiceKey(f.Path)
-		offset := max(min(s.state.Cursors[s.state.OpenFiles[i]], len(f.Text)), 0)
-		for offset > 0 && offset < len(f.Text) && !utf8.RuneStart(f.Text[offset]) {
-			offset--
-		}
-		t.set(snapshot{f.Text, offset})
+		t.set(snapshot{f.Text, validOffset(f.Text, s.state.Cursors[s.state.OpenFiles[i]])})
 		a.tabs = append(a.tabs, t)
 		if i <= s.state.Active {
 			a.active = len(a.tabs) - 1
 		}
 	}
-	for i, temp := range s.state.Temp {
-		t := a.tempTab(filepath.Base(temp.Name))
-		if badText(temp.Text) || strings.Count(temp.Text, "\n") >= maxLines {
-			continue // a different program changed it
-		}
-		offset := max(min(temp.Cursor, len(temp.Text)), 0)
-		for offset > 0 && offset < len(temp.Text) && !utf8.RuneStart(temp.Text[offset]) {
-			offset--
-		}
-		t.set(snapshot{temp.Text, offset})
-		a.tabs = append(a.tabs, t)
-		if len(s.files)+i <= s.state.Active {
-			a.active = len(a.tabs) - 1
-		}
+	files := len(a.tabs)
+	a.tabs = append(a.tabs, temps...)
+	if i := s.state.Active - len(s.files); i >= 0 && len(temps) > 0 {
+		a.active = files + min(i, len(temps)-1)
 	}
 }
 
-// saveState writes the tabs, the text of the temporary tabs, and the choices.
+// saveState writes the temporary tabs, the open files and the choices.
 // The unsaved text of a file is not part of it.
 func (a *App) saveState() error {
 	if a.store == nil {
@@ -292,10 +347,10 @@ func (a *App) saveState() error {
 	if a.layout != (workspace.Layout{}) {
 		_ = a.store.SaveLayout(a.layout) // the sizes are not important
 	}
-	if a.temp != nil {
-		return nil
+	if err := a.saveTemps(); err != nil || a.temp != nil {
+		return err
 	}
-	s := workspace.State{Cursors: map[string]int{}, Conns: map[string]string{}}
+	s := workspace.State{Cursors: map[string]int{}, Conns: map[string]string{}, Default: a.local}
 	relative := func(path string) (string, bool) {
 		rel, err := filepath.Rel(a.w.Root, path)
 		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
@@ -311,14 +366,10 @@ func (a *App) saveState() error {
 		}
 	}
 	s.Active = max(min(s.Active, len(s.OpenFiles)-1), 0)
-	for _, t := range a.tabs {
-		if !t.temp || t.Text() == "" {
-			continue
-		}
+	for i, t := range slices.DeleteFunc(slices.Clone(a.tabs), func(t *tab) bool { return !t.temp || t.Text() == "" }) {
 		if t == active {
-			s.Active = len(s.OpenFiles) + len(s.Temp)
+			s.Active = len(s.OpenFiles) + i
 		}
-		s.Temp = append(s.Temp, workspace.TempFile{Name: filepath.Base(t.file.Path), Text: t.Text(), Cursor: t.Offset()})
 	}
 	for path, name := range a.choices {
 		if rel, ok := relative(path); ok {
@@ -387,9 +438,9 @@ type loadedMsg struct {
 
 // loadWorkspace reads the new workspace. The old one stays until this is done.
 func (a *App) loadWorkspace(root string) tea.Cmd {
-	input, store := a.inputs, a.store
+	input, store, connections := a.inputs, a.store, a.w.File()
 	return func() tea.Msg {
-		w, err := workspace.Load(root)
+		w, err := workspace.Load(root, connections)
 		if err == nil { // Load accepts a folder that is gone
 			_, err = os.ReadDir(w.Root)
 		}
@@ -411,7 +462,7 @@ func (a *App) loaded(m loadedMsg) tea.Cmd {
 		a.note("The workspace did not switch. Press ctrl+o again.")
 		return nil
 	}
-	a.keepTemp()
+	a.kept = true // the new workspace has the same temporary tabs
 	reasons := a.quitReasons()
 	if len(reasons) == 0 {
 		return a.switchTo(m.session)
@@ -430,10 +481,22 @@ func (a *App) switchTo(s session) tea.Cmd {
 	closeOld := a.closeAll()
 	a.gen++ // the messages of the old workspace are late now
 	a.ctx, a.stop = context.WithCancel(context.Background())
+	// The temporary tabs stay open, with their connections.
+	choices, temps := a.choices, []*tab{}
+	a.choices = nil
+	for _, t := range a.tabs {
+		if !t.temp || t.Text() == "" {
+			continue
+		}
+		temps = append(temps, t)
+		if name := choices[t.connKey]; name != "" && (a.temp == nil || a.temp.Name != name) {
+			a.choose(t.connKey, name)
+		}
+	}
+	a.tabs = temps
 	a.w, a.temp, a.conns = s.w, nil, map[string]*connState{}
 	a.files, a.focus, a.dialog = filesPanel{}, filesID, nil
-	a.choices, a.picked, a.open, a.msg, a.off = nil, "", "", "", nil
-	a.tabs, a.active = nil, 0
+	a.picked, a.open, a.msg = "", "", ""
 	a.restore(s)
 	a.firstTab()
 	a.resize()

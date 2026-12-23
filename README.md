@@ -74,10 +74,14 @@ If it has no stored password, it waits for your click or `enter` in the Schema p
 
 `f9`, or `x` in the connection list, disconnects. The app then connects again only when you ask for it.
 
-## Workspace file
+## Workspaces and connections
 
-A workspace is a folder. Its connections are in `.dbterm/workspace.toml`.
-The file has no passwords, so you can put it in Git.
+A workspace is a folder with your `.sql` files. The open files and the history belong to the workspace.
+The connections and the tabs without a file are global: they are the same in all workspaces.
+
+The connections are in `<config>/dbterm/connections.toml`. The file has no passwords.
+Older versions had them in `<workspace>/.dbterm/workspace.toml`. At the first start, the app copies them from the current and the recent workspaces.
+It does not change the old files, and does not read them again. If two connections have the same name, the second one gets the name of its folder, for example `shop (reports)`. A `-- @conn shop` comment then uses the first one.
 
 The file list does not show `node_modules`, `AppData`, `go/pkg`, and folders that start with a dot or `$`.
 Press `ctrl+o` to open a different folder.
@@ -99,7 +103,7 @@ read_only = false
 [[connection]]
 name = "local"
 driver = "sqlite"
-path = "data/app.db"     # from the workspace folder
+path = "C:/data/app.db"  # a relative path starts at the open workspace
 ```
 
 The app does not accept an unknown key in this file.
@@ -189,8 +193,8 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 
 | File | Content |
 |---|---|
-| `<workspace>/.dbterm/workspace.toml` | Connections, only after you save one |
-| `<config>/dbterm/state.json` | Recent workspaces, open tabs, cursors, chosen connections, panel sizes, and the text of tabs without a file |
+| `<config>/dbterm/connections.toml` | Connections, only after you save one or the app copies them from an older version |
+| `<config>/dbterm/state.json` | For each recent workspace: open files, cursors and chosen connections. For all: panel sizes, and the text of tabs without a file |
 | `<config>/dbterm/history/<hash>.jsonl` | The SQL that you ran |
 | Your `.sql` files | Only when you save |
 | Export files | At the path that you give |
@@ -207,7 +211,7 @@ Passwords are in Windows Credential Manager, the macOS Keychain or the Linux Sec
 
 ## Limits
 
-1. A save from the connection form removes the comments of `workspace.toml`. If the file changed on disk, start dbterm again.
+1. A save from the connection form removes the comments of `connections.toml`. If the file changed on disk, for example in a second window, start dbterm again.
 2. The table view does not show changes of an open transaction in your session. It does not see limits that you set in the session (read-only, `SET ROLE`).
 3. Typing is slow in long files: up to about 0.1 s for each key at 2,000 lines, and 0.55 s at 10,000 lines.
 4. The history file has the SQL that you run, also passwords in SQL such as `CREATE USER`. The app writes it at the end of a run, with the last 50 statements of the run. The file grows without a limit.
