@@ -66,7 +66,7 @@ func Split(d Dialect, src string) []Statement {
 			i = start
 			continue
 		}
-		end, blank := scan(d, src, i)
+		end, blank := Scan(d, src, i)
 		if !blank {
 			switch {
 			case d == Postgres && src[i] == '(':
@@ -125,7 +125,7 @@ func At(d Dialect, src string, offset int) (Statement, bool) {
 	}
 	token := next.Start // first byte of next that is not a space or comment
 	for token < len(src) {
-		end, blank := scan(d, src, token)
+		end, blank := Scan(d, src, token)
 		if !blank {
 			break
 		}
@@ -151,7 +151,7 @@ func At(d Dialect, src string, offset int) (Statement, bool) {
 		// extends it to the line where the comment ends.
 		i := prev.End
 		for i < token && src[i] != '\n' {
-			i, _ = scan(d, src, i)
+			i, _ = Scan(d, src, i)
 		}
 		if offset <= i {
 			return Statement{}, false
@@ -180,10 +180,10 @@ func isTrigger(head [4]string) bool {
 	return strings.EqualFold(w, "TRIGGER")
 }
 
-// scan reads the unit that starts at src[i] and returns its end. A unit is a
+// Scan reads the unit that starts at src[i] and returns its end. A unit is a
 // space, a comment, a quoted text, a word or one other byte. blank is true for
 // spaces and comments. A quote or comment that does not close runs to the end.
-func scan(d Dialect, src string, i int) (end int, blank bool) {
+func Scan(d Dialect, src string, i int) (end int, blank bool) {
 	c, rest := src[i], src[i:]
 	switch {
 	case strings.IndexByte(spaces, c) >= 0:
@@ -227,7 +227,7 @@ func scan(d Dialect, src string, i int) (end int, blank bool) {
 		return quoted(src, i+1, '\'', true), false
 	case c == '$' && d == Postgres:
 		j := i + 1
-		for j < len(src) && isWord(src[j]) && (j > i+1 || src[j] < '0' || src[j] > '9') {
+		for j < len(src) && IsWord(src[j]) && (j > i+1 || src[j] < '0' || src[j] > '9') {
 			j++
 		}
 		if j < len(src) && src[j] == '$' { // dollar quote
@@ -241,8 +241,8 @@ func scan(d Dialect, src string, i int) (end int, blank bool) {
 	// A word takes its "$" bytes, so "a$$" does not start a dollar quote.
 	// MySQL words do not, because "$$" is a common delimiter.
 	j := i + 1
-	if isWord(c) || c == '$' {
-		for j < len(src) && (isWord(src[j]) || src[j] == '$' && d != MySQL) {
+	if IsWord(c) || c == '$' {
+		for j < len(src) && (IsWord(src[j]) || src[j] == '$' && d != MySQL) {
 			j++
 		}
 	}
@@ -266,11 +266,7 @@ func quoted(src string, i int, closing byte, backslash bool) int {
 	return len(src)
 }
 
-func isWord(c byte) bool {
+// IsWord tells if the byte can be a part of a name without quotes.
+func IsWord(c byte) bool {
 	return c == '_' || c >= 0x80 || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
 }
-
-// Scan reads the unit that starts at src[i] and returns its end. A unit is a
-// space, a comment, a quoted text, a word or one other byte. blank is true for
-// spaces and comments. A quote or comment that does not close runs to the end.
-func Scan(d Dialect, src string, i int) (end int, blank bool) { return scan(d, src, i) }

@@ -43,8 +43,9 @@ const (
 	panelCount
 )
 
-// connState is all that the app knows about one connection. It stays until
-// the end of the app, also after a failed connect.
+// connState is all that the app knows about one connection, also after a failed
+// connect. It goes away if the user edits or deletes the connection, or switches
+// the workspace.
 type connState struct {
 	db      *db.DB // nil if the connection is not open
 	opening bool

@@ -363,6 +363,11 @@ func (a *App) start(r *run, d *db.DB) tea.Cmd {
 	a.writes.Add(1)
 	work := func() {
 		defer a.writes.Done()
+		defer func() { // a panic here would stop the app
+			if p := recover(); p != nil {
+				r.end(fmt.Errorf("The run stopped with an internal error: %v", p))
+			}
+		}()
 		err := d.RunAll(r.ctx, r.plan.Statements, maxRows, r.put)
 		if store != nil && !r.again {
 			r.log(store, root)

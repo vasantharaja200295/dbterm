@@ -91,9 +91,24 @@ func (d *DB) settle() {
 // first tells that no statement of the same script is before it. next is the
 // statement after it, or "". out gets the rows if it is not nil, and then the
 // result has no rows.
-func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string, out *exporter) Result {
+func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string, out *exporter) (r Result) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// A panic can leave a lock in the driver, so a new session takes the place
+	// of this one, and nothing waits for its end.
+	defer func() {
+		if p := recover(); p != nil {
+			text := fmt.Sprintf("Internal error: %v. Session restarted.", p)
+			if d.tx.Load() {
+				text += " Open transaction is lost."
+			}
+			if conn := d.conn; conn != nil {
+				go discard(conn)
+			}
+			d.forget()
+			r = Result{SQL: s.Text, Line: s.Line, Err: lostError{text: text + lostCheck}}
+		}
+	}()
 	failed := func(err error) Result { return Result{SQL: s.Text, Line: s.Line, Err: err} }
 	if d.life.Err() != nil { // Close was called
 		return failed(sql.ErrConnDone)
@@ -202,14 +217,22 @@ func (d *DB) cancelKind(stmt string, open bool) error {
 	return nil
 }
 
+const lostCheck = " The statement may have changed data. Check it first."
+
+// forget clears the state of a session that is closed.
+func (d *DB) forget() {
+	d.tx.Store(false)
+	d.conn, d.unsure, d.asks = nil, false, false
+	d.moved.Store(nil)
+}
+
 // drop closes a lost session and returns the error for the user. The next run
 // opens a new session. ran is the statement that the server has, or "". cause
 // is its error, or nil.
 func (d *DB) drop(ctx context.Context, ran string, cause error) error {
 	discard(d.conn)
-	open, unsure := d.tx.Swap(false), d.unsure
-	d.conn, d.unsure, d.asks = nil, false, false
-	d.moved.Store(nil)
+	open, unsure := d.tx.Load(), d.unsure
+	d.forget()
 	commit := (open || unsure) && sqltext.Commits(d.dl.sql(), ran)
 	text := "Session restarted. "
 	switch {
@@ -234,7 +257,7 @@ func (d *DB) drop(ctx context.Context, ran string, cause error) error {
 	}
 	if cause != nil {
 		if !commit {
-			text += " The statement may have changed data. Check it first."
+			text += lostCheck
 		}
 		text += fmt.Sprintf(" (%v)", cause)
 	}
@@ -247,7 +270,14 @@ func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxR
 	r = Result{SQL: s.Text, Line: s.Line}
 	start := time.Now()
 	query, stop, done := d.dl.cancel(ctx, conn)
+	ended := false
+	defer func() {
+		if !ended { // a panic: a late cancel must not reach the closed session
+			done()
+		}
+	}()
 	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, out, args)
+	ended = true
 	lost = done()
 	// The driver can report a cancel as its own error. A cancel can also end
 	// the rows without an error, for example with SLEEP in MySQL.

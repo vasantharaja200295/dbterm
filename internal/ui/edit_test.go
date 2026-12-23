@@ -38,6 +38,11 @@ func value(s string) db.Cell { return db.Cell{Text: s} }
 
 var null = db.Cell{Null: true}
 
+func (p *pending) Changes() []db.Change {
+	cs, _ := p.list()
+	return cs
+}
+
 func TestPending(t *testing.T) {
 	pic := db.Cell{Text: "<binary 1 B>", Binary: true, Raw: "\x00"}
 	begin := func() *pending {

@@ -20,7 +20,7 @@ This makes the program file `dbterm` (`dbterm.exe` on Windows).
 |---|---|
 | `dbterm` | Open the current folder as a workspace |
 | `dbterm <folder>` | Open this folder as a workspace |
-| `dbterm query.sql` | Open the folder of the file, then the file |
+| `dbterm query.sql` | Open the folder of the file, then the file in the editor |
 | `dbterm app.db` | Open the current folder with a temporary connection to this SQLite file |
 
 With a SQLite file, the app does not restore or save the open tabs.
@@ -78,7 +78,19 @@ SELECT * FROM orders;
 ```
 
 Without this comment, the file uses your choice from `ctrl+t`, or else `default`.
-If `@conn` names an unknown connection, the app runs nothing.
+If you start dbterm with a SQLite file, that file takes the place of `default`.
+
+The app reads all comments before the first statement. Only this form is valid: `-- @conn name`.
+The app runs nothing from the file, and shows the reason, if:
+
+- a comment there starts with `@conn` in a different form, for example `/* @conn shop */`, `-- @conn: shop` or `-- @Conn shop`
+- two of these comments have different names
+- the comment, or your saved choice, names an unknown connection
+
+A comment after the first statement has no effect.
+
+`USE` in MySQL and `SET search_path` in PostgreSQL stay active for all later runs on that connection.
+If a run changed the database or the search path, the status bar shows the new value, for example `shop (mysql) → final_two`.
 
 ## Run SQL
 
@@ -88,11 +100,14 @@ If `@conn` names an unknown connection, the app runs nothing.
 | `ctrl+l` | The current line |
 | `f5` | All text of the tab, also text that is not saved |
 | `r` in Files | The file on disk |
-| `alt+x`, or `esc` in Results | Cancel |
+| `alt+x`, or `esc` in Results | Cancel the run, the write, the export or the load of a table |
 
+`ctrl+r`, `ctrl+l` and `f5` run SQL only in the editor. In Files and Schema, `f5` loads the panel again.
+If the current connection has no work, `alt+x` cancels the work of a different connection. The message names it.
 Some terminals do not send `ctrl+enter`.
 
-A run stops at the first error. Earlier statements stay committed, if the file has no transaction of its own.
+A run stops at the first error. Earlier statements stay committed, if no transaction is open.
+If the file has a `BEGIN`, or an earlier run left a transaction open, they wait in that transaction for your `COMMIT` or `ROLLBACK`.
 `[` and `]` show the other results. The app keeps the last 50 results of a run.
 A result shows the first `max_rows` rows.
 `ctrl+space` completes keywords, table names and column names.
@@ -117,6 +132,7 @@ One write is one transaction. If a row changed after you read it, the app writes
 Press `x` in the Results panel. Select CSV or JSON, then give a path.
 A table exports all its rows.
 If a `SELECT` result is not complete, the app can run the last `SELECT` again without the row limit.
+JSON has all values as strings, also numbers and booleans. NULL is `null`.
 
 ## Safety rules
 
@@ -124,6 +140,8 @@ If a `SELECT` result is not complete, the app can run the last `SELECT` again wi
 - The app asks before it runs a file from the Files panel.
 - The app asks before an action loses unsaved text, row changes or an open transaction.
 - A save asks before it replaces a file that changed on disk.
+- If you open a file again that changed on disk, the tab shows the new text. A tab with unsaved text keeps its text.
+- The connection form does not accept a host with `://` or `@`, because such a text often has a password.
 - A stored password goes only to the same driver, host, port, user and database.
 - A missing SQLite file is an error. The app does not make an empty database.
 - `read_only = true` stops row edits, and the database session does not accept writes.
@@ -153,17 +171,18 @@ Passwords are in Windows Credential Manager, the macOS Keychain or the Linux Sec
 1. A save from the connection form removes the comments of `workspace.toml`. If the file changed on disk, start dbterm again.
 2. The table view does not show changes of an open transaction in your session. It does not see limits that you set in the session (read-only, `SET ROLE`).
 3. Typing is slow in long files: up to about 0.1 s for each key at 2,000 lines, and 0.55 s at 10,000 lines. There are no syntax colors.
-4. The history file has the SQL that you run, also passwords in SQL such as `CREATE USER`.
-5. MySQL: after `CALL`, `SET`, `EXECUTE`, `COMMIT` or `ROLLBACK`, a separate run of `SHOW WARNINGS`, `SHOW ERRORS` or `ROW_COUNT()` gives a wrong result. The same occurs after DDL inside a transaction. In one script the results are correct.
+4. The history file has the SQL that you run, also passwords in SQL such as `CREATE USER`. The app writes it at the end of a run, with the last 50 statements of the run. The file grows without a limit.
+5. MySQL: after `USE`, `SET`, `CALL`, `EXECUTE`, `XA`, `COMMIT`, `ROLLBACK` or `DROP DATABASE`, a separate run of `SHOW WARNINGS`, `SHOW ERRORS`, `ROW_COUNT()` or `FOUND_ROWS()` can give a wrong result. In a transaction, the same occurs after most other statements. `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `REPLACE` and `SHOW` are correct. In one script the results are correct.
 6. MySQL: `ZEROFILL`, and `FLOAT` and `DOUBLE` with fixed decimals, show without the extra zeros. The export has the same text.
 7. CSV: NULL and an empty string look the same. Use JSON if this matters. A spreadsheet program can read a text that starts with `=`, `+`, `-` or `@` as a formula.
-8. Row edits need a primary key in the table and in the result. The app refuses views, results of more than one table and binary values (you can only set them to NULL). It refuses MySQL tables without transactions. It refuses a MySQL key with a `TIMESTAMP`, except if `time_zone` is UTC or a fixed offset. For a `SELECT` result, PostgreSQL before version 12 needs `SET extra_float_digits = 1`.
+8. Row edits need a primary key in the table and in the result. The app refuses views, results of more than one table and binary values (you can only set them to NULL). It refuses temporary tables and MySQL tables without transactions. It refuses a MySQL key with a `FLOAT`. It refuses a MySQL key with a `TIMESTAMP`, except if `time_zone` is UTC or a fixed offset. For a `SELECT` result, PostgreSQL before version 12 needs `SET extra_float_digits = 1`.
 9. In PostgreSQL and MySQL, a table without a primary key has no fixed order. Thus a page can repeat or miss a row.
 10. The row limit: the app reads a `SELECT` that calls a function that writes to its end. It does not detect a view that calls such a function.
 11. Read-only mode prevents accidents and is not a protection. Use a database user without write rights.
 12. TLS `prefer` and `require` do not check the certificate of the server.
 13. SQLite dates in a `SELECT` result show in the format of the app. The table view shows the stored text. An export has the stored text for a table, and for a `SELECT` that the app runs again.
-14. SQLite: foreign keys are on. Thus a script that makes a new table, copies the rows and drops the old table can delete rows of other tables through `ON DELETE CASCADE`. Run `PRAGMA foreign_keys = OFF` before such a script.
+14. SQLite: foreign keys are on. Thus a script that makes a new table, copies the rows and drops the old table can delete rows of other tables through `ON DELETE CASCADE`. Run `PRAGMA foreign_keys = OFF` before such a script, outside a transaction.
+15. MySQL: a `CALL` shows only its first result.
 
 ## Tests
 

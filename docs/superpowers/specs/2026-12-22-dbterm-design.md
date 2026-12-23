@@ -58,7 +58,8 @@ The user approved the first way on 2026-12-22. The user also added workspaces, S
  shop-ws │ shop (postgres) │ TX open │ 1 change          f1 help
 ```
 
-The status bar always shows the workspace and the current connection.
+The status bar shows the workspace and the current connection. A long message can take their place until the next key.
+If a run changed the database (MySQL) or the search path (PostgreSQL) of the session, the status bar shows the new value directly after the connection: `shop (mysql) → final_two`. This part, `READ-ONLY`, `TX open` and the number of changes are always visible.
 The Schema panel shows only the database of the current connection. It never shows the other connections.
 A read-only connection shows `READ-ONLY`.
 If the terminal is smaller than 80 x 20, the app shows a message that asks for a larger window.
@@ -66,7 +67,7 @@ If the terminal is smaller than 80 x 20, the app shows a message that asks for a
 ## 4. Workspaces
 
 - A workspace is a folder. `dbterm` opens the current folder. `dbterm <folder>` opens that folder.
-- `dbterm query.sql` opens the folder of the file, and then opens the file.
+- `dbterm query.sql` opens the folder of the file, and then opens the file. The focus is in the editor.
 - `dbterm app.db` opens the current folder with a temporary connection to that SQLite file. The app identifies SQLite by the file header.
 - One workspace is open at a time. `ctrl+o` shows recent workspaces and lets the user switch.
 - A switch asks about unsaved files, pending changes and open transactions. Then it closes all connections.
@@ -106,7 +107,7 @@ The app does not connect when it opens a workspace. It connects when the user ru
 
 ## 5. SQL files
 
-- The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, and `node_modules`.
+- The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, `node_modules`, and folders that it cannot read. `f5` loads the list again.
 - The user can create, open, edit and save files. Each open file has a tab. An asterisk shows unsaved text.
 - The editor has undo and redo. The Bubbles text area has neither, so the app keeps text snapshots.
 
@@ -116,6 +117,7 @@ The app does not connect when it opens a workspace. It connects when the user ru
 - The text area changes tabs to spaces. The app shows each tab as `⇥` and changes it back when it saves or runs.
 - A save writes a temporary file, and then renames it over the original.
 - If another program changed the file, the app asks before it replaces the file.
+- If the user opens a file again that has a tab, the app reads it again. A clean tab gets the new text and a new undo history. A tab with unsaved text stays, and a message tells that the file is different.
 - Some files cannot stay exact in the editor. The limit is 10,000 lines, valid UTF-8, one line-ending style, and no `⇥` in the text.
 - The app does not open those files for edits. The user can still run them as a file.
 
@@ -125,13 +127,16 @@ The app uses the first match:
 
 1. The `-- @conn <name>` comment before the first statement of the file.
 2. The connection that the user picked for this file with `ctrl+t`.
-3. The `default` connection of the workspace.
+3. The SQLite file of the command line, or else the `default` connection of the workspace.
+
+The app looks at all comments before the first statement. If a comment there starts with `@conn` in a different form, or if two of them have different names, the app shows an error and runs nothing.
 
 This connection is the current connection. If no file is open, the current connection is the last one that the user picked, or `default`.
 If the user goes to a tab with a different connection, the Schema panel changes to that database.
 If a file has `@conn`, `ctrl+t` does not replace it. The app shows a message that tells the user to change the comment.
+If that `@conn` is not valid or names an unknown connection, `ctrl+t` opens the list, so that the user can add the connection. A pick then shows the message.
 
-If there is no match, the app shows the connection list. If `@conn` names an unknown connection, the app shows an error and runs nothing.
+If there is no match, the app shows the connection list. If `@conn` or a saved choice names an unknown connection, the app shows an error and runs nothing.
 
 ## 6. Run SQL
 
@@ -144,6 +149,7 @@ If there is no match, the app shows the connection list. If `@conn` names an unk
 | Run file from the panel | `r` in the Files panel | The file on disk, without a tab |
 
 `ctrl+enter` does the same as `ctrl+r`, in terminals that send this key.
+Outside the editor, these keys run nothing. The app shows "Go to the editor first (alt+3)". In Files and Schema, `f5` loads the panel again.
 
 ### Rules
 
@@ -151,9 +157,10 @@ If there is no match, the app shows the connection list. If `@conn` names an unk
 - If a line is only a part of a longer statement, the app asks first. Example: the line `DELETE FROM users` with `WHERE id = 1` on the next line **(call)**.
 - A run from the Files panel asks first. The question shows the file, the connection and the number of statements **(call)**.
 - Statements run in order. The run stops at the first error. The app shows the statement number and the line, and moves the cursor there.
-- Earlier statements stay committed after an error, unless the file has its own `BEGIN` and `COMMIT`.
+- Earlier statements stay committed after an error, unless a transaction is open: from a `BEGIN` in the file, or from an earlier run.
 - Each statement has its own result. `[` and `]` move between results. The app keeps the last 50.
-- One run is active on each connection. `esc` in the Results panel, or `alt+x` anywhere, cancels it.
+- One run is active on each connection. `esc` in the Results panel, or `alt+x` anywhere, cancels it. The same keys cancel a write, an export and the load of a table.
+- If the current connection has no work, `alt+x` cancels the run, the write or the export of a different connection, and the message names it. One key press cancels one thing.
 
 ### Statement split
 
@@ -172,6 +179,8 @@ It supports the MySQL `DELIMITER` command.
 - Each connection keeps one session for user SQL. Thus `BEGIN`, `SET` and temporary tables work between runs.
 - The status bar shows `TX open` after `BEGIN`, until `COMMIT` or `ROLLBACK`.
 - If the user quits with an open transaction, the app asks. If the user continues, the transaction rolls back.
+- After a statement that can change the database or the search path, the app asks the session for the value and compares it with the value at the start.
+- If the app has an internal error during a run, the run ends with that error, and the app opens a new session.
 - If the session is lost, the app opens a new one and shows "Session restarted. Open transaction is lost."
 - The schema tree uses other connections from the pool.
 
@@ -197,7 +206,7 @@ It supports the MySQL `DELIMITER` command.
 - It does not show other connections, or other databases on the same server. PostgreSQL and MySQL connections must name a database.
 - Before the first connect, the panel shows "Press enter to connect".
 - `ctrl+t` opens the connection list. There the user picks, adds, edits or deletes a connection.
-- The schema tree shows schemas, tables, views, columns, indexes and foreign keys. Only PostgreSQL has a schema level.
+- The schema tree shows schemas, tables, views, columns, indexes and foreign keys. Only PostgreSQL has a schema level. `f5` loads the tree again, if the connection is open.
 - `enter` on a table opens its data. `i` opens its structure: columns, types, null rule, default, keys and indexes.
 - NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
 - Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
@@ -237,6 +246,7 @@ The app refuses a write while the user has an open transaction. The user can set
 
 - Passwords go in the operating system credential store. If the store is not available, the app asks for the password in each session.
 - The credential key contains driver, host, port, user and database, and not the connection name. Thus a workspace from another person cannot send your password to a different server.
+- The connection form refuses a host that contains `://` or `@`, because such a text can have a password. A connect with such a host gives an error without the text of the host.
 - Errors and history never contain connection strings or passwords. History does contain the SQL text that the user runs.
 - Read-only connections: PostgreSQL uses `default_transaction_read_only`, MySQL uses `SET SESSION TRANSACTION READ ONLY`, and SQLite opens the file with `mode=ro`.
 - Read-only mode prevents accidents. A PostgreSQL or MySQL user can switch it off with SQL. For full protection, use a database user without write rights.
@@ -257,19 +267,22 @@ The app refuses a write while the user has an open transaction. The user can set
 | `ctrl+o` | Switch workspace |
 | `ctrl+space` | Autocomplete |
 | `alt+h` | History |
-| `alt+x` | Cancel the active query |
+| `alt+x` | Cancel the active query, write, export or table load |
 | `f1`, or `?` outside the editor | Help. `f1` does not work in a dialog. |
 | `ctrl+q` | Quit |
-| `ctrl+r`, `ctrl+enter`, `ctrl+l`, `f5` | Run (section 6) |
+| `ctrl+r`, `ctrl+enter`, `ctrl+l`, `f5` | Run (section 6), in the editor |
+| `f5` | Load again, in Files and Schema |
+| `ctrl+left` / `ctrl+right` | Move one word, in the editor. With shift, select |
+| `ctrl+backspace` / `ctrl+delete` | Delete the word before / the next word, in the editor |
 | `ctrl+c` / `ctrl+v` | Copy the selection / paste, in the editor |
 | `enter`, `i`, `y`, `x` | Open, structure, copy the cell, export |
 | `[` / `]`, `esc` | Previous or next result, cancel, in Results |
 | `r` | Run a file, in Files |
 | `e`, `n`, `a`, `d`, `u`, `p`, `w` | Row edits (section 8) |
 
-The connection list and the connection form have their own keys. The help shows them.
+The connection list, the connection form and the text area of the editor have more keys. The help shows them all.
 
-Autocomplete opens only with `ctrl+space`. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment.
+Autocomplete opens only with `ctrl+space`. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment. It puts reserved words in quotes, and it does not open a connection.
 
 ## 11. Structure
 

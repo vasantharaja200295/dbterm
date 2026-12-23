@@ -303,6 +303,9 @@ func TestFormChecks(t *testing.T) {
 	}
 	try("Give a user", "n", "", "h", "1", "", "d")
 	try("Give a database", "n", "", "h", "1", "u", " ")
+	for _, host := range []string{"postgres://h", "u:pw@h", "@h", "mysql://u:pw@h:1/d"} {
+		try("Give only the name or the address of the host", "n", "", host, "1", "u", "d")
+	}
 	send(a, "ctrl+t", "a")
 	typeText(a, "n")
 	send(a, "tab", "left", "enter")
@@ -1476,4 +1479,32 @@ func TestMoveKeepsPasswordInMemory(t *testing.T) {
 	stored(t, bob, "")
 	send(a, "alt+2", "enter")
 	shows(t, a, "No tables")
+}
+
+// A file that a user wrote by hand can have a password in the host.
+func TestHostWithPassword(t *testing.T) {
+	const host = "postgres://app:hidden-pw@db.example:5432/shop"
+	for _, driver := range []string{"postgres", "mysql"} {
+		a := connApp(t, fmt.Sprintf("[[connection]]\nname = \"shop\"\ndriver = %q\nhost = %q\nuser = \"app\"\ndatabase = \"shop\"\n", driver, host))
+		send(a, "ctrl+t", "enter", "alt+3", "f5")
+		if a.dialog != nil {
+			t.Fatal("the app asks for a password", screen(a))
+		}
+		shows(t, a, "The host is not valid")
+		hides(t, a, "hidden-pw", "db.example")
+		send(a, "alt+2", "enter")
+		hides(t, a, "hidden-pw", "db.example")
+		// The user can correct it.
+		send(a, "ctrl+t", "e")
+		if a.dialog == nil || a.dialog.form == nil {
+			t.Fatal(screen(a))
+		}
+		a.dialog.form.at = fHost
+		clearField(a)
+		typeText(a, "127.0.0.1")
+		send(a, "enter")
+		if c, _ := a.w.Find("shop"); c.Host != "127.0.0.1" {
+			t.Error(c.Host, screen(a))
+		}
+	}
 }

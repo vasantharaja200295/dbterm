@@ -727,3 +727,72 @@ func TestCell(t *testing.T) {
 		}
 	}
 }
+
+// panicDialect panics one time at a place in a run.
+type panicDialect struct {
+	dialect
+	at string
+}
+
+func (p *panicDialect) boom(at string) {
+	if p.at == at {
+		p.at = ""
+		panic("boom " + at)
+	}
+}
+
+func (p *panicDialect) cancel(ctx context.Context, conn *sql.Conn) (context.Context, context.CancelFunc, func() bool) {
+	p.boom("cancel")
+	return p.dialect.cancel(ctx, conn)
+}
+
+func (p *panicDialect) binary(typ string) bool { // for each value of a row
+	p.boom("row")
+	return p.dialect.binary(typ)
+}
+
+func (p *panicDialect) txOpen(conn *sql.Conn) bool {
+	p.boom("state")
+	return p.dialect.txOpen(conn)
+}
+
+// A panic ends the run with an error. The connection works again after it.
+func TestPanicInRun(t *testing.T) {
+	ctx := context.Background()
+	for _, at := range []string{"cancel", "row", "state"} {
+		c := sqliteFile(t, "a.db")
+		d := open(t, c, "")
+		mustRun(t, d, "CREATE TABLE t (x)")
+		mustRun(t, d, "BEGIN")
+		mustRun(t, d, "INSERT INTO t VALUES (1)")
+		d.dl = &panicDialect{d.dl, at}
+		run, cancel := context.WithCancel(ctx)
+		results := 0
+		err := d.RunAll(run, []sqltext.Statement{stmt("SAVEPOINT a"), stmt("SELECT * FROM t"), stmt("INSERT INTO t VALUES (2)")}, 0,
+			func(_ int, r Result) { results++ })
+		if err == nil || !strings.Contains(err.Error(), "boom "+at) || results == 0 || results == 3 {
+			t.Errorf("%s: %v after %d results", at, err, results)
+		}
+		cancel() // it must not reach the closed session
+		if d.TxOpen() {
+			t.Errorf("%s: open transaction", at)
+		}
+		done := make(chan Result, 1)
+		go func() { done <- d.Run(ctx, stmt("SELECT count(*) FROM t"), 0) }()
+		select {
+		case r := <-done:
+			if r.Err != nil || r.Rows[0][0].Text != "0" {
+				t.Errorf("%s: next run: %+v", at, r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the connection is locked", at)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- d.Close() }()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Close does not end", at)
+		}
+	}
+}

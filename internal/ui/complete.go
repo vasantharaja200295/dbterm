@@ -127,6 +127,9 @@ func closingQuote(q byte) string {
 }
 
 func quoted(q byte, name string) string {
+	if q == '[' && strings.Contains(name, "]") { // SQLite has no code for "]" there
+		q = '"'
+	}
 	c := closingQuote(q)
 	return string(q) + strings.ReplaceAll(name, c, c+c) + c
 }
@@ -171,9 +174,7 @@ func plainName(d sqltext.Dialect, s string) (name string, isQuoted, ok bool) {
 	return s, false, (r == '_' || unicode.IsLetter(r)) && !reserved[strings.ToUpper(s)]
 }
 
-func wordByte(c byte) bool {
-	return c == '_' || c == '$' || c >= 0x80 || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
-}
+func wordByte(c byte) bool { return sqltext.IsWord(c) || c == '$' }
 
 // cursorWord finds the part of src that an accept replaces. quote is the quote
 // that the user opened, or 0. ok is false in a string or a comment.
@@ -198,7 +199,13 @@ func cursorWord(d sqltext.Dialect, src string, offset int) (from, to int, quote 
 			if !inside || strings.ContainsAny(src[i:offset], "\r\n") {
 				return 0, 0, 0, false
 			}
-			if to < len(src) && src[to:to+1] == closingQuote(c) {
+			// An open quote takes the text to the quote that starts a later
+			// name. Then a word comes directly after it, and that text stays.
+			whole := !open && !strings.ContainsAny(s, "\r\n") && (end == len(src) || !wordByte(src[end])) &&
+				(c != '[' || !strings.Contains(s[1:], "["))
+			if whole {
+				to = end
+			} else if to < len(src) && src[to:to+1] == closingQuote(c) {
 				to++
 			}
 			return i, to, c, true
@@ -317,7 +324,8 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 	}
 	prefix := src[from:offset]
 	if quote != 0 {
-		prefix = prefix[1:]
+		c := closingQuote(quote)
+		prefix = strings.ReplaceAll(prefix[1:], c+c, c)
 	}
 	// The statement without the word at the cursor: an open quote there would
 	// take the rest of the text.
@@ -433,25 +441,7 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 		seen[c.text] = true
 		return had
 	})
-
-	// A quoted name that is complete goes away as one part.
-	if quote != 0 {
-		end, _ := sqltext.Scan(d, src, from)
-		if name, _, ok := plainName(d, src[from:end]); ok && end > s.to &&
-			slices.ContainsFunc(s.items, func(c candidate) bool { return c.name == name }) {
-			s.to = end
-		}
-	}
 	return s
-}
-
-// complete returns the texts that the app offers at the offset.
-func complete(d sqltext.Dialect, src string, offset int, tables []db.Table) []string {
-	var out []string
-	for _, c := range suggest(d, src, offset, tables).items {
-		out = append(out, c.text)
-	}
-	return out
 }
 
 // completion is the open list. It belongs to one text, cursor and connection.
@@ -504,15 +494,13 @@ func (a *App) fill(c *completion, retry bool) tea.Cmd {
 		c.loading = c.loading || detail != nil && detail.loading
 	}
 
-	// The selected item stays selected.
+	// The selected item stays selected, so that enter accepts what the user saw.
 	selected := ""
 	if c.cursor < len(c.items) {
 		selected = c.items[c.cursor].text
 	}
 	c.from, c.to, c.items = found.from, found.to, found.items
-	if c.cursor > 0 {
-		c.cursor = max(slices.IndexFunc(c.items, func(i candidate) bool { return i.text == selected }), 0)
-	}
+	c.cursor = max(slices.IndexFunc(c.items, func(i candidate) bool { return i.text == selected }), 0)
 	a.comp = c
 	if len(c.items) == 0 && !c.loading {
 		a.comp = nil

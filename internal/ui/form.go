@@ -208,6 +208,10 @@ func (f *form) connection() (c workspace.Connection, ok bool) {
 		f.refuse(fDatabase, "Give a database name.")
 		return c, false
 	}
+	if strings.Contains(v[fHost], "://") || strings.Contains(v[fHost], "@") {
+		f.refuse(fHost, "Give only the name or the address of the host. The password has its own field.")
+		return c, false
+	}
 	if !slices.Contains(fieldChoices[fTLS], v[fTLS]) {
 		f.refuse(fTLS, "The TLS value is unknown. Pick a TLS value with left or right.")
 		return c, false

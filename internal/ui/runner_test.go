@@ -1301,3 +1301,36 @@ func TestRolledBackText(t *testing.T) {
 	finish(t, a, run)
 	shows(t, a, "2/2", "Cancelled. The open transaction is rolled back.")
 }
+
+// A panic in the goroutine of a run must not stop the app.
+func TestPanicInRun(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "BEGIN;\nINSERT INTO log VALUES ('a')"}, "q.sql")
+	send(a, "f5")
+	shows(t, a, "TX open")
+	begin := func(d *db.DB, ctx context.Context) {
+		r := newRun(runPlan{Conn: "local", Statements: planned("SELECT 1")})
+		r.ctx, r.cancel = ctx, func() {}
+		a.view().run = r
+		settle(a, a.start(r, d))
+	}
+	begin(a.view().db, nil) // a missing context is a panic in the database code
+	got := strings.Join(a.shown().resultsView(200, 10), " ")
+	if !strings.Contains(got, "Internal error: cannot create context") || !strings.Contains(got, "Open transaction is lost.") {
+		t.Error(got)
+	}
+	hides(t, a, "running", "TX open")
+	a.tab().SetText("INSERT INTO log VALUES ('b')")
+	send(a, "f5")
+	shows(t, a, "1 row changed")
+	if got := logged(t, a, "local"); got != "b" {
+		t.Error(got)
+	}
+
+	begin(nil, context.Background()) // a panic before the database code
+	shows(t, a, "The run stopped with an internal error")
+	hides(t, a, "running")
+	send(a, "f5")
+	if got := logged(t, a, "local"); got != "b b" {
+		t.Error(got)
+	}
+}

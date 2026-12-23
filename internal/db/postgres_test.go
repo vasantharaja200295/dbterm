@@ -322,6 +322,7 @@ func TestPostgresSession(t *testing.T) {
 func TestPostgresAtomicBody(t *testing.T) {
 	t.Parallel()
 	d := open(t, dockerConfig(t, "postgres"), testPassword)
+	mustRun(t, d, "DROP FUNCTION IF EXISTS atomic_f(int)")
 	recreate(t, d, "atomic_t", "x INTEGER")
 	src := `INSERT INTO atomic_t VALUES (1), (2);
 CREATE OR REPLACE FUNCTION atomic_f(n int) RETURNS bigint LANGUAGE sql

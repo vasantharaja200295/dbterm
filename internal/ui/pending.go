@@ -123,14 +123,8 @@ func (p *pending) Count() int {
 	return n
 }
 
-// Changes returns the deletes, then the updates, then the inserts. A new row
-// can then have the unique value of a deleted row.
-func (p *pending) Changes() []db.Change {
-	cs, _ := p.list()
-	return cs
-}
-
-// list returns the changes and the row of each of them.
+// list returns the deletes, then the updates, then the inserts, and the row of
+// each of them. A new row can then have the unique value of a deleted row.
 func (p *pending) list() (cs []db.Change, at []int) {
 	keys := p.table.PrimaryKey()
 	add := func(c db.Change, row int) {

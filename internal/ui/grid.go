@@ -150,9 +150,6 @@ func width(s string) int {
 	return max(min(widths.StringWidth(cleanCell(head(s, maxColW))), maxColW), 1)
 }
 
-// Selected returns the row and the column of the cursor.
-func (g *grid) Selected() (row, col int) { return g.row, g.col }
-
 func (g *grid) key(k string, page int) {
 	switch k {
 	case "up":

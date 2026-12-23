@@ -49,6 +49,15 @@ func cursorAt(s string) (string, int) {
 	return before + after, len(before)
 }
 
+// complete returns the texts that the app offers at the offset.
+func complete(d sqltext.Dialect, src string, offset int, tables []db.Table) []string {
+	var out []string
+	for _, c := range suggest(d, src, offset, tables).items {
+		out = append(out, c.text)
+	}
+	return out
+}
+
 func TestComplete(t *testing.T) {
 	const pg, my, lite = sqltext.Postgres, sqltext.MySQL, sqltext.SQLite
 	first := []struct {
@@ -263,10 +272,22 @@ func TestAccept(t *testing.T) {
 		{`SELECT * FROM "or|derz" x`, `SELECT * FROM "orders"| x`},
 		// An open quote can pair with a later quote. That text stays.
 		{`SELECT * FROM "ord| WHERE "a" = 1`, `SELECT * FROM "orders"| WHERE "a" = 1`},
+		// The cursor in a quoted name means the full name.
+		{`SELECT * FROM "Zed| old" x`, `SELECT * FROM "Zed Items"| x`},
+		{`SELECT * FROM "Zed| Items"`, `SELECT * FROM "Zed Items"|`},
+		{`SELECT * FROM "Zed Items|" WHERE 1`, `SELECT * FROM "Zed Items"| WHERE 1`},
+		{"SELECT * FROM [Zed| old], x", "SELECT * FROM [Zed Items]|, x"},
+		{"SELECT * FROM `Zed| a b`;", "SELECT * FROM `Zed Items`|;"},
+		{`SELECT * FROM "a ""b| c"`, `SELECT * FROM "a ""b]"|`},
+		{"SELECT * FROM [ord| WHERE [a] = 1", "SELECT * FROM [orders]| WHERE [a] = 1"},
+		// SQLite cannot write "]" in a name with "[".
+		{"SELECT * FROM [a |", `SELECT * FROM "a ""b]"|`},
 		{"\t-- ünï 😀\n\tSELECT 'é' FROM\tcus|\tWHERE 1\n\tSELECT", "\t-- ünï 😀\n\tSELECT 'é' FROM\tcustomers|\tWHERE 1\n\tSELECT"},
 		{"SELECT '世界', é FROM ord| -- 世界", "SELECT '世界', é FROM orders| -- 世界"},
 	}
 	a := completeApp(t, "|")
+	s := &a.view().schema
+	s.tables = append(s.tables, db.Table{Name: "Zed Items"}, db.Table{Name: `a "b]`})
 	for _, c := range cases {
 		setSQL(a, c.src)
 		send(a, "ctrl+space")
@@ -280,6 +301,9 @@ func TestAccept(t *testing.T) {
 		send(a, "enter")
 		if got := shownCursor(a); got != c.want || a.comp != nil {
 			t.Errorf("%q: %q, want %q", c.src, got, c.want)
+		}
+		if strings.Replace(c.src, "|", "", 1) == a.tab().Text() {
+			continue // no edit
 		}
 		send(a, "ctrl+z") // one undo step
 		if got := shownCursor(a); got != c.src {
@@ -477,6 +501,85 @@ func TestPopupNeedsNoConnection(t *testing.T) {
 		t.Fatal(a.msg, a.conns)
 	}
 	shows(t, a, "Press enter to connect")
+}
+
+// Columns that come late do not change what enter accepts.
+func TestPopupKeepsItem(t *testing.T) {
+	a := completeApp(t, "SELECT s| FROM orders")
+	for _, downs := range []int{0, 2} {
+		a.conns["local"].schema.details = nil
+		setSQL(a, "SELECT s| FROM orders")
+		_, load := a.Update(keyMsg("ctrl+space"))
+		for range downs {
+			send(a, "down")
+		}
+		want, n := a.comp.items[a.comp.cursor].text, len(a.comp.items)
+		settle(a, load)
+		if len(a.comp.items) <= n || a.comp.items[0].text != "status" {
+			t.Fatal("no columns", a.comp.items)
+		}
+		if got := a.comp.items[a.comp.cursor].text; got != want {
+			t.Errorf("%d: the cursor is on %s, not %s", downs, got, want)
+		}
+		send(a, "enter")
+		if got := shownCursor(a); got != "SELECT "+want+"| FROM orders" {
+			t.Errorf("%d: %q", downs, got)
+		}
+	}
+	// A typed character starts at the best item again.
+	setSQL(a, "SELECT s| FROM orders")
+	send(a, "ctrl+space", "down", "down", "t")
+	if a.comp.items[a.comp.cursor].text != "status" {
+		t.Error(a.comp.items[a.comp.cursor])
+	}
+}
+
+// The list shows 8 rows at most, and the selected item is one of them.
+func TestPopupRows(t *testing.T) {
+	a := completeApp(t, "|")
+	send(a, "ctrl+space")
+	if len(a.comp.items) < 20 {
+		t.Fatal(len(a.comp.items), "items")
+	}
+	for i := range 20 {
+		var rows []string
+		for line := range strings.SplitSeq(screen(a), "\n") {
+			if inside := strings.Split(line, "│ "); len(inside) > 1 && slices.ContainsFunc(a.comp.items, func(c candidate) bool {
+				return slices.ContainsFunc(inside, func(s string) bool { return strings.TrimSpace(strings.Split(s, "│")[0]) == c.text })
+			}) {
+				rows = append(rows, line)
+			}
+		}
+		if len(rows) != completeRows || !strings.Contains(strings.Join(rows, "\n"), "│ "+a.comp.items[i].text+" ") {
+			t.Fatalf("item %d: %d rows\n%s", i, len(rows), screen(a))
+		}
+		send(a, "down")
+	}
+}
+
+// The text area moves over a full character, so replace must correct the text
+// if a part starts or ends inside of one.
+func TestReplaceInCharacter(t *testing.T) {
+	for _, c := range []struct {
+		text, part, put, want string
+	}{
+		{"e\u0301x", "\u0301x", "!", "e!|"},
+		{"ae\u0301 b", "ae", "z", "z|\u0301 b"},
+		{"a👨‍👩‍👧b\nc", "👩", "x", "a👨‍x|‍👧b\nc"},
+	} {
+		a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": c.text})
+		from := strings.Index(c.text, c.part)
+		if note := a.tab().replace(from, from+len(c.part), c.put); note != "" {
+			t.Fatal(note)
+		}
+		if got := shownCursor(a); got != c.want {
+			t.Errorf("%q: %q, want %q", c.text, got, c.want)
+		}
+		send(a, "ctrl+z")
+		if got := a.tab().Text(); got != c.text {
+			t.Errorf("undo: %q", got)
+		}
+	}
 }
 
 func TestPopupView(t *testing.T) {

@@ -13,10 +13,12 @@ import (
 	"unicode/utf8"
 )
 
+const bom = "\ufeff"
+
+// The limits of the text area that shows a file.
 const (
-	bom      = "\ufeff"
-	tabMark  = '⇥'   // the editor shows a tab as this character
-	maxLines = 10000 // the row limit of the Bubbles text area
+	TabMark  = '⇥'   // the editor shows a tab as this character
+	MaxLines = 10000 // the row limit of the Bubbles text area
 )
 
 // ErrChanged tells that the file on disk is not the file that the app read.
@@ -55,6 +57,9 @@ func ReadFile(path string) (*File, error) {
 // IsNew tells if the file is not on disk yet.
 func (f *File) IsNew() bool { return f.isNew }
 
+// Same tells if the two reads found the same bytes on disk.
+func (f *File) Same(other *File) bool { return f.hash == other.hash }
+
 // EditBlock returns the reason why the editor cannot keep the file exact, or "".
 func (f *File) EditBlock() string { return f.block }
 
@@ -69,14 +74,14 @@ func editBlock(s string) string {
 	// The text area removes or changes these characters.
 	for _, r := range s {
 		switch {
-		case r == tabMark:
+		case r == TabMark:
 			return "the file contains the ⇥ character"
 		case r == utf8.RuneError || unicode.IsControl(r) && !strings.ContainsRune("\t\r\n", r):
 			return fmt.Sprintf("the file contains the character %U", r)
 		}
 	}
 	// A final newline makes one more row in the text area.
-	if lf >= maxLines {
+	if lf >= MaxLines {
 		return "the file has more than 10,000 lines"
 	}
 	return ""

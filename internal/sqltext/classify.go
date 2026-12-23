@@ -27,7 +27,7 @@ func tokens(d Dialect, stmt string) []token {
 	var out []token
 	depth := 0
 	for i := 0; i < len(stmt); {
-		end, blank := scan(d, stmt, i)
+		end, blank := Scan(d, stmt, i)
 		if !blank {
 			if stmt[i] == ')' {
 				depth--
@@ -59,7 +59,7 @@ func FirstKeyword(d Dialect, stmt string) string {
 // token.
 func TrimComments(d Dialect, stmt string) string {
 	for i := 0; i < len(stmt); {
-		end, blank := scan(d, stmt, i)
+		end, blank := Scan(d, stmt, i)
 		if !blank {
 			return stmt[i:]
 		}
@@ -187,7 +187,7 @@ func Names(d Dialect, stmt string) (names []string, ok bool) {
 			return nil, false // a name with escape codes
 		case d == MySQL && s[0] == '"' && len(s) > 2: // a name in the ANSI_QUOTES mode
 			n, found = strings.ReplaceAll(s[1:len(s)-1], `""`, `"`), true
-		case !found && d == MySQL && isWord(s[0]): // 1f is a name in MySQL
+		case !found && d == MySQL && IsWord(s[0]): // 1f is a name in MySQL
 			n, found = s, true
 		}
 		// With an argument, this function changes the session.
@@ -282,7 +282,7 @@ func Tx(d Dialect, stmt string) TxEffect {
 func ConnName(src string) (name string, err error) {
 	for _, d := range []Dialect{SQLite, Postgres, MySQL} {
 		for i := 0; i < len(src); {
-			end, blank := scan(d, src, i)
+			end, blank := Scan(d, src, i)
 			switch {
 			case blank:
 				n, ok := connComment(src[i:end])
@@ -442,7 +442,7 @@ func name(d Dialect, t []token, i int) (string, bool) {
 // isPlain tells if s is a name without quotes. A token such as E'x' is not.
 func isPlain(s string) bool {
 	for i := range len(s) {
-		if !isWord(s[i]) && s[i] != '$' {
+		if !IsWord(s[i]) && s[i] != '$' {
 			return false
 		}
 	}

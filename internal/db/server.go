@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -66,6 +67,11 @@ func ServerConfig(c Config) (Config, error) {
 	}
 	if c.Port < 1 || c.Port > math.MaxUint16 {
 		return c, fmt.Errorf("The port %d is not valid", c.Port)
+	}
+	// Such a host is often a full address with a password. It must not go into
+	// a file or a message.
+	if strings.Contains(c.Host, "://") || strings.Contains(c.Host, "@") {
+		return c, errors.New("The host is not valid. Give only the name or the address of the host")
 	}
 	switch c.TLS {
 	case "disable", "prefer", "require":

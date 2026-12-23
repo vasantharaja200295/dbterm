@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -29,6 +29,17 @@ func editorApp(t *testing.T, name string, files map[string]string) (*App, string
 		a.focus = editorID
 	}
 	return a, a.w.Root
+}
+
+// SetText replaces the whole text as one edit.
+func (t *tab) SetText(s string) {
+	t.push(snapshot{t.Text(), t.Offset()})
+	t.redo = nil
+	offset := min(t.Offset(), len(s))
+	for offset > 0 && offset < len(s) && !utf8.RuneStart(s[offset]) {
+		offset--
+	}
+	t.set(snapshot{s, offset})
 }
 
 func typeText(a *App, s string) {
@@ -77,17 +88,11 @@ func TestTextHasTabs(t *testing.T) {
 	if tb.Text() != "\ta\tb\nc" || tb.Selection() != tb.Text() {
 		t.Errorf("%q %q", tb.Text(), tb.Selection())
 	}
-	tb.SetText("\tz\r\ny")
+	if note := tb.paste("\tz\r\ny"); note != "" {
+		t.Error(note)
+	}
 	if tb.Text() != "\tz\ny" || tb.Selection() != "" || !tb.Dirty() {
 		t.Errorf("%q %q", tb.Text(), tb.Selection())
-	}
-	for _, bad := range []string{"bad\x00", strings.Repeat("\n", maxLines)} {
-		if note := tb.SetText(bad); note == "" || tb.Text() != "\tz\ny" {
-			t.Errorf("%q: %q", note, tb.Text())
-		}
-	}
-	if note := tb.SetText("ok"); note != "" {
-		t.Error(note)
 	}
 }
 
@@ -575,6 +580,95 @@ func TestOneTabForOneFile(t *testing.T) {
 	}
 }
 
+// enter in Files reads an open file again if a different program changed it.
+func TestOpenReadsChangedFile(t *testing.T) {
+	a, root := editorApp(t, "q.sql", map[string]string{"q.sql": "a\nb\nc\nd"})
+	path := filepath.Join(root, "q.sql")
+	open := func() { a.msg = ""; send(a, "alt+1", "enter") }
+	send(a, "x", "ctrl+z") // there is a redo step
+	a.tab().GoTo(3)
+	open() // the same text
+	if tb := a.tab(); a.focus != editorID || tb.Offset() != 4 || len(tb.redo) != 1 || a.msg != "" {
+		t.Fatal(a.focus, tb.Offset(), tb.redo, a.msg)
+	}
+
+	write(t, path, "new\r\nbb\r\nccc\r\ndd\r\ne")
+	open()
+	tb := a.tab()
+	if tb.Text() != "new\nbb\nccc\ndd\ne" || tb.Dirty() || len(a.tabs) != 1 {
+		t.Fatalf("%q %d", tb.Text(), len(a.tabs))
+	}
+	if tb.Offset() != len("new\nbb\n") { // line 3
+		t.Error("cursor", tb.Offset())
+	}
+	send(a, "ctrl+z", "ctrl+y")
+	if tb.Dirty() {
+		t.Errorf("the old history works on the new text: %q", tb.Text())
+	}
+	send(a, "x", "ctrl+s") // without a question, and with the new line ends
+	if got := disk(t, path); a.dialog != nil || got != "new\r\nbb\r\nxccc\r\ndd\r\ne" {
+		t.Fatalf("%q", got)
+	}
+
+	tb.GoTo(5)
+	write(t, path, "short") // fewer lines
+	open()
+	if tb = a.tab(); tb.Text() != "short" || tb.Offset() != 0 {
+		t.Errorf("%q %d", tb.Text(), tb.Offset())
+	}
+	write(t, path, "") // no text
+	open()
+	if tb = a.tab(); tb.Text() != "" {
+		t.Errorf("%q", tb.Text())
+	}
+
+	// Unsaved text stays.
+	typeText(a, "mine")
+	open()
+	if a.msg != "" {
+		t.Error("the file did not change:", a.msg)
+	}
+	write(t, path, "theirs")
+	open()
+	if tb = a.tab(); tb.Text() != "mine" || len(tb.undo) == 0 {
+		t.Errorf("%q", tb.Text())
+	}
+	shows(t, a, "q.sql is different on disk. The tab keeps your text.")
+	send(a, "ctrl+s") // the save asks
+	if a.dialog == nil {
+		t.Error("no question")
+	}
+	send(a, "n")
+	for tb.Dirty() {
+		send(a, "ctrl+z")
+	}
+
+	// A read that ends after a save has the old text.
+	late := a.openFile(path)
+	msg := late()
+	send(a, "ctrl+g", "z", "ctrl+s", "y")
+	a.Update(msg)
+	if a.tab().Text() != "z" || a.tab().Dirty() || disk(t, path) != "z" {
+		t.Errorf("%q", a.tab().Text())
+	}
+	send(a, "ctrl+g", "backspace", "ctrl+s")
+
+	// The editor cannot keep this file, so the old text stays.
+	write(t, path, "a\r\nb\n")
+	open()
+	shows(t, a, "q.sql is different on disk", "mixed line endings")
+	if a.tab().Text() != "" {
+		t.Errorf("%q", a.tab().Text())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	if a.msg == "" || len(a.tabs) != 1 {
+		t.Error("no message for a file that is gone")
+	}
+}
+
 func TestArgumentOpensTab(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "q.sql"), "SELECT 1")
@@ -646,34 +740,37 @@ func TestScroll(t *testing.T) {
 	}
 }
 
+// An update of the text area draws all lines, so the number of updates must not
+// grow with the number of empty lines.
 func TestWordKeyAcrossEmptyLines(t *testing.T) {
-	lines := strings.Repeat("x\n", 950)
-	text := lines + "one" + strings.Repeat("\n", 100) + "two\n" + lines
-	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": text})
-	tb := a.tab()
-	from, to := len(lines)+len("one"), len(lines)+len("one")+100+len("two")
-	tb.set(snapshot{text, from})
-	begin := time.Now()
-	send(a, "ctrl+right")
-	if got := tb.Offset(); got != to {
-		t.Fatalf("right: %d, want %d", got, to)
+	keys := func(empty int) int {
+		lines := strings.Repeat("x\n", 950)
+		gap := strings.Repeat("\n", empty)
+		text := lines + "one" + gap + "two\n" + lines
+		a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": text})
+		tb := a.tab()
+		from, to := len(lines)+len("one"), len(lines)+len("one")+empty+len("two")
+		tb.set(snapshot{text, from})
+		send(a, "ctrl+right")
+		if got := tb.Offset(); got != to {
+			t.Fatalf("right: %d, want %d", got, to)
+		}
+		send(a, "ctrl+left", "ctrl+left")
+		if got := tb.Offset(); got != len(lines) {
+			t.Fatalf("left: %d, want %d", got, len(lines))
+		}
+		tb.set(snapshot{text, from})
+		send(a, "ctrl+shift+right")
+		if got := tb.Selection(); got != text[from:to] {
+			t.Fatalf("select: %q", got)
+		}
+		send(a, "ctrl+shift+left")
+		if got := tb.Selection(); got != gap {
+			t.Fatalf("select back: %q", got)
+		}
+		return tb.updates
 	}
-	send(a, "ctrl+left", "ctrl+left")
-	if got := tb.Offset(); got != len(lines) {
-		t.Fatalf("left: %d, want %d", got, len(lines))
-	}
-	tb.set(snapshot{text, from})
-	send(a, "ctrl+shift+right")
-	if got := tb.Selection(); got != text[from:to] {
-		t.Fatalf("select: %q", got)
-	}
-	send(a, "ctrl+shift+left")
-	if got := tb.Selection(); got != strings.Repeat("\n", 100) {
-		t.Fatalf("select back: %q", got)
-	}
-	d := time.Since(begin)
-	t.Log(d)
-	if d > 2*time.Second { // 3.7 s for one key before the change
-		t.Errorf("the word keys took %v", d)
+	if few, many := keys(2), keys(100); few == 0 || many != few {
+		t.Errorf("%d updates across 100 lines, %d across 2 lines", many, few)
 	}
 }

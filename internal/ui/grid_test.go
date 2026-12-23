@@ -70,7 +70,7 @@ func TestGridNull(t *testing.T) {
 	if !strings.Contains(lines[1], dim+"NULL"+reset) || strings.Contains(lines[2], dim) {
 		t.Errorf("%q", lines)
 	}
-	if row, col := g.Selected(); row != 0 || col != 0 {
-		t.Error(row, col)
+	if g.row != 0 || g.col != 0 {
+		t.Error(g.row, g.col)
 	}
 }

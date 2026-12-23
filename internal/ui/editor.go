@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	tabMark      = "⇥"   // the text area shows a tab as this character
-	maxLines     = 10000 // the row limit of the text area
+	tabMark      = string(workspace.TabMark)
+	maxLines     = workspace.MaxLines
 	maxUndo      = 200
 	maxUndoBytes = 32 << 20
 	limitText    = "No change: the limit is 10,000 lines"
@@ -50,6 +50,9 @@ type tab struct {
 	// lines until the text area or the size changes.
 	shown []string
 	draw  drawState
+	// updates counts the updates of the text area. Each of them draws all
+	// lines, so a test limits their number.
+	updates int
 }
 
 type drawState struct {
@@ -178,35 +181,12 @@ func (t *tab) Redo() {
 // badText tells if the text area would remove or change a character of s.
 func badText(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool {
-		return r == '⇥' || r == utf8.RuneError || unicode.IsControl(r) && r != '\n' && r != '\t'
+		return r == workspace.TabMark || r == utf8.RuneError || unicode.IsControl(r) && r != '\n' && r != '\t'
 	})
 }
 
 func lf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-}
-
-// SetText replaces the whole text as one edit. If the editor cannot keep s
-// exact, it changes nothing and returns a message for the user.
-func (t *tab) SetText(s string) (note string) {
-	s = lf(s)
-	switch {
-	case badText(s):
-		return badCharText
-	case strings.Count(s, "\n") >= maxLines:
-		return limitText
-	case s == t.Text():
-		return ""
-	}
-	old := snapshot{t.Text(), t.Offset()}
-	t.push(old)
-	t.redo = nil
-	offset := min(old.offset, len(s))
-	for offset > 0 && offset < len(s) && !utf8.RuneStart(s[offset]) {
-		offset--
-	}
-	t.set(snapshot{s, offset})
-	return ""
 }
 
 // update gives the message to the text area and records the edit. It returns a
@@ -221,6 +201,7 @@ func (t *tab) updateFrom(row, col int, msg tea.Msg) (tea.Cmd, string) {
 	old := t.ta.Value()
 	t.shown = nil
 	var cmd tea.Cmd
+	t.updates++
 	t.ta, cmd = t.ta.Update(msg)
 	if t.ta.Value() == old {
 		return cmd, ""
@@ -296,7 +277,7 @@ func readClipboard(t *tab) tea.Cmd {
 }
 
 // isSpace tells if r is between two words. ⇥ is a tab.
-func isSpace(r rune) bool { return unicode.IsSpace(r) || r == '⇥' }
+func isSpace(r rune) bool { return unicode.IsSpace(r) || r == workspace.TabMark }
 
 func blank(line []rune) bool {
 	return !slices.ContainsFunc(line, func(r rune) bool { return !isSpace(r) })
@@ -573,12 +554,12 @@ func (a *App) findTab(path string) int {
 	return -1
 }
 
-// openFile shows the file in a tab and moves the focus to the editor.
+// openFile shows the file in a tab and moves the focus to the editor. It also
+// reads a file with a tab, because a different program can have changed it.
 func (a *App) openFile(path string) tea.Cmd {
 	a.inputs++ // a read that started before must not take the focus
 	if i := a.findTab(path); i >= 0 {
 		a.active, a.focus = i, editorID
-		return nil
 	}
 	return a.readFile(path, true)
 }
@@ -615,6 +596,8 @@ func (a *App) opened(m openedMsg) {
 		a.tabs = append(a.tabs, t)
 		i = len(a.tabs) - 1
 		a.resize()
+	} else if m.input == a.inputs && !a.tabs[i].file.Same(m.file) { // a late read can be older than a save
+		a.readAgain(i, m.file)
 	}
 	// After a key, a paste or a newer open, the user works on something else.
 	// The late file must not get the text.
@@ -625,6 +608,25 @@ func (a *App) opened(m openedMsg) {
 	if m.focus {
 		a.focus = editorID
 	}
+}
+
+// readAgain puts the text on disk in the clean tab i. The history starts new,
+// and the cursor stays near its line. Unsaved text stays.
+func (a *App) readAgain(i int, f *workspace.File) {
+	old, changed := a.tabs[i], filepath.Base(f.Path)+" is different on disk"
+	if old.Dirty() {
+		a.note(changed + ". The tab keeps your text.")
+		return
+	}
+	t, block := editTab(f)
+	if block != "" {
+		a.note(changed + ". The tab stays, because " + block + ".")
+		return
+	}
+	t.connKey = old.connKey
+	t.GoTo(old.ta.Line() + 1)
+	a.tabs[i] = t
+	a.resize()
 }
 
 // resize gives all tabs the size of the editor panel.
