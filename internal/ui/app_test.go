@@ -366,7 +366,7 @@ func TestFiles(t *testing.T) {
 func TestDialog(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", "")
 	ran := 0
-	yes := func() tea.Msg { ran++; return nil }
+	yes := func() tea.Cmd { ran++; return nil }
 	for keys, want := range map[string]int{"enter": 0, "n": 0, "esc": 0, "ctrl+q": 0, "y": 1, "tab enter": 1} {
 		ran = 0
 		a.ask("Delete \x1b[2J?", yes)

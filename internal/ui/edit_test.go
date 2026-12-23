@@ -369,7 +369,8 @@ func TestExactText(t *testing.T) {
 	}
 
 	// The editor cannot keep these values.
-	bad := []string{"a\r\nb", "a⇥b", "a\x01b", "a\xffb", strings.Repeat("\n", maxLines), strings.Repeat("x", maxCellEdit+1)}
+	bad := []string{"a\r\nb", "a⇥b", "a\x01b", "a\xffb", strings.Repeat("\n", maxLines),
+		strings.Repeat("x\n", maxCellEdit/2+1), strings.Repeat("x", 16<<10+1), "a\n" + strings.Repeat("x", 16<<10+1) + "\nb"}
 	res := db.Result{SQL: "SELECT 1", Columns: a.view().grid.res.Columns}
 	for i, s := range bad {
 		res.Rows = append(res.Rows, []db.Cell{value(fmt.Sprint(i)), value(s), value(""), null, null})
@@ -625,13 +626,217 @@ func TestConflict(t *testing.T) {
 		t.Error(changes(a))
 	}
 
-	// An open transaction.
+	// The transaction starts after the edit, because the run was slow.
 	a.tab().SetText("BEGIN")
-	send(a, "alt+3", "f5", "y")
+	send(a, "alt+3")
+	_, begin := a.Update(keyMsg("f5"))
+	if a.dialog != nil {
+		_, begin = a.Update(keyMsg("y"))
+	}
 	rows(a, "orders")
 	edit(a, 0, 2, "x")
+	settle(a, begin)
 	send(a, "w", "y")
 	shows(t, a, "TX open", "1 change", "Commit or roll back the open transaction first")
+}
+
+// The user could not write the changes, and a COMMIT would lose them.
+func TestNoEditInTransaction(t *testing.T) {
+	a := editApp(t)
+	refused := func(want bool) {
+		t.Helper()
+		for _, k := range []string{"e", "n", "a", "d"} {
+			at(a, 0, 1)
+			send(a, k)
+			got := a.msg == "Not editable: commit or roll back the open transaction first"
+			if got != want || want && (a.dialog != nil || changes(a) != 0) {
+				t.Errorf("%s: %q, %d changes", k, a.msg, changes(a))
+			}
+			send(a, "esc", "u")
+		}
+	}
+	execute(a, "BEGIN")
+	rows(a, "orders")
+	refused(true)
+	execute(a, "SELECT * FROM orders")
+	refused(true)
+	execute(a, "COMMIT")
+	rows(a, "orders")
+	refused(false)
+	execute(a, "SELECT * FROM orders")
+	refused(false)
+	// The app knows the table of the result, and then a transaction starts.
+	d := a.view().db
+	if r := d.Run(context.Background(), sqltext.Statement{Text: "BEGIN"}, 0); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	refused(true)
+}
+
+// An answer acts before the next key. Else that key works on the old state.
+func TestAnswerIsDirect(t *testing.T) {
+	a := editApp(t)
+	logged := func() string { return inDB(t, a, "local", "SELECT count(*) FROM nokey") }
+	yes := func() tea.Cmd {
+		t.Helper()
+		if a.dialog == nil {
+			t.Fatal("no question", screen(a))
+		}
+		_, cmd := a.Update(keyMsg("y"))
+		return cmd
+	}
+
+	// A second key press does not run the statement again.
+	write(t, a.tab().file.Path, "INSERT INTO nokey VALUES ('once')")
+	send(a, "alt+1", "r")
+	first := yes()
+	if !a.view().running() {
+		t.Error("the run waits for a message")
+	}
+	send(a, "r")
+	var second tea.Cmd
+	if a.dialog != nil {
+		_, second = a.Update(keyMsg("y"))
+	}
+	settle(a, first)
+	settle(a, second)
+	if got := logged(); got != "2" {
+		t.Error("rows:", got)
+	}
+
+	// An edit does not go into a different result.
+	rows(a, "orders")
+	edit(a, 0, 2, "x")
+	a.tab().SetText("SELECT 1")
+	send(a, "alt+3", "f5")
+	first = yes()
+	send(a, "alt+4", "right", "right", "right")
+	a.Update(keyMsg("e"))
+	settle(a, first)
+	if a.dialog != nil {
+		send(a, "ctrl+g", "z", "ctrl+s")
+	}
+	a.view().grid.pending.Changes() // no index error
+	if changes(a) != 0 || a.dialog != nil {
+		t.Error("an edit of the old result", changes(a))
+	}
+
+	// The other questions.
+	a.tab().SetText("changed")
+	write(t, a.tab().file.Path, "other text")
+	send(a, "ctrl+s")
+	yes()
+	if got := disk(t, a.tab().file.Path); got != "changed" {
+		t.Errorf("save: %q", got)
+	}
+	a.tab().SetText("changed again")
+	send(a, "alt+w")
+	yes()
+	if len(a.tabs) != 0 {
+		t.Error("the tab is open")
+	}
+	send(a, "ctrl+t", "end", "d")
+	name := a.dialog.question
+	settle(a, yes())
+	if len(a.w.Connections) != 2 {
+		t.Error("not deleted:", name)
+	}
+	openTabs(a, "q.sql")
+	a.tab().SetText("unsaved")
+	send(a, "ctrl+q")
+	quit := yes()
+	if !a.quitting {
+		t.Error("the quit waits for a message")
+	}
+	settle(a, quit)
+}
+
+// A result without known columns has no changes, so list has no index error.
+func TestNoChangesWithoutNames(t *testing.T) {
+	p := pending{rows: [][]db.Cell{{value("1")}}}
+	p.Set(0, 0, value("x"))
+	p.Add()
+	p.Delete(0)
+	if len(p.Changes()) != 0 || p.Count() != 0 {
+		t.Error(p.Changes(), p.Count())
+	}
+}
+
+// After a write, the app runs only the SELECT that the user saw.
+func TestSavedRunsSameSelect(t *testing.T) {
+	a := editApp(t)
+	execute(a, "SELECT id, status FROM orders WHERE id > 101")
+	edit(a, 0, 1, "mine")
+	send(a, "w")
+	a.view().grid.res.SQL = "INSERT INTO nokey VALUES ('bad')"
+	send(a, "y")
+	if got := inDB(t, a, "local", "SELECT count(*) FROM nokey"); got != "1" {
+		t.Error("a different statement ran")
+	}
+	shows(t, a, "1 change saved", "2 rows", "mine")
+}
+
+func TestValueWithPageError(t *testing.T) {
+	path := ordersDB(t)
+	a := start(t, load(t, t.TempDir()), "", path)
+	send(a, "alt+2", "enter")
+	rows(a, "orders")
+	rename := func(from, to string) {
+		t.Helper()
+		pool, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		if _, err := pool.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("orders", "gone")
+	send(a, "ctrl+end")
+	shows(t, a, "no such table", "Press enter to try again")
+	edit(a, 0, 1, "mine")
+	shows(t, a, "no such table", moreText)
+	hides(t, a, "Press enter to try again")
+	send(a, "enter")
+	if a.dialog == nil || a.dialog.body == nil {
+		t.Fatal("no value", a.msg)
+	}
+	shows(t, a, "mine")
+	rename("gone", "orders")
+	send(a, "esc", "u", "enter")
+	if n := len(a.view().grid.res.Rows); n != 400 || a.dialog != nil {
+		t.Error(n, "rows")
+	}
+}
+
+// A late text of the clipboard goes only into the editor that asked for it.
+func TestLateClipboard(t *testing.T) {
+	a := editApp(t)
+	rows(a, "orders")
+	clip.text, clip.err = "secret", nil
+	at(a, 0, 1)
+	send(a, "e")
+	_, late := a.Update(keyMsg("ctrl+v"))
+	send(a, "esc")
+	at(a, 1, 1)
+	send(a, "e")
+	settle(a, late)
+	if got := a.dialog.edit.tab.Text(); got != "Ravi" {
+		t.Errorf("%q", got)
+	}
+	// The reason of a refused text also stays out.
+	clip.text = "bad\x07"
+	_, late = a.Update(keyMsg("ctrl+v"))
+	send(a, "esc", "e")
+	settle(a, late)
+	if got := a.dialog.edit; got.tab.Text() != "Ravi" || got.note != "" {
+		t.Errorf("%q %q", got.tab.Text(), got.note)
+	}
+	send(a, "ctrl+s")
+	if changes(a) != 0 {
+		t.Error("a change of a different cell")
+	}
 }
 
 func openPool(a *App, conn string) (*sql.DB, error) {
@@ -753,7 +958,7 @@ func TestWriteDuringRun(t *testing.T) {
 	}
 }
 
-// A late message can close the connection while a question is open.
+// The connection can go away while a question is open.
 func TestAnswerWithoutConnection(t *testing.T) {
 	a := editApp(t)
 	rows(a, "orders")
@@ -762,8 +967,7 @@ func TestAnswerWithoutConnection(t *testing.T) {
 	if a.dialog == nil {
 		t.Fatal(screen(a))
 	}
-	_, cmd := a.Update(deleteMsg{"local"})
-	settle(a, cmd)
+	settle(a, a.deleteConn("local"))
 	send(a, "y")
 	if a.conns["local"] != nil || a.dialog != nil {
 		t.Error(screen(a))
@@ -905,13 +1109,13 @@ func TestOneQuestionForRun(t *testing.T) {
 		t.Error(q)
 	}
 	_, cmd := a.Update(keyMsg("y"))
-	// A change after the answer is not in the question.
+	// The run took the place of the table, so no change can be lost now.
 	a.focus = resultsID
-	edit(a, 1, 2, "x")
-	settle(a, cmd)
-	if changes(a) != 2 || inDB(t, a, "local", "SELECT count(*) FROM customers") != "1" {
-		t.Error("the run starts", screen(a))
+	send(a, "e", "n", "a", "d")
+	if a.dialog != nil || changes(a) != 0 || !a.view().running() {
+		t.Error("an edit after the answer", screen(a))
 	}
+	settle(a, cmd)
 }
 
 // The changes belong to the connection. A tab close or another connection does

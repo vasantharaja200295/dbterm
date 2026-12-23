@@ -400,7 +400,7 @@ func (a *App) resultsKey(k string) tea.Cmd {
 	case "y":
 		return a.copyCell(&s.grid)
 	case "enter":
-		if v.err != "" {
+		if v.err != "" && s.grid.pending.Count() == 0 {
 			return a.loadPage(a.current())
 		}
 		a.viewCell(&s.grid)
@@ -459,7 +459,11 @@ func (c shownConn) resultsView(w, h int) []string {
 	}
 	var message []string
 	if v.err != "" {
-		message = wrap(v.err+"\nPress enter to try again", w, min(h, 4))
+		next := "Press enter to try again"
+		if s.grid.pending.Count() > 0 {
+			next = moreText
+		}
+		message = wrap(v.err+"\n"+next, w, min(h, 4))
 	}
 	if s.grid.problem != "" {
 		message = wrap(s.grid.problem, w, min(h, 4))

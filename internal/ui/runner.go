@@ -185,8 +185,6 @@ func count(n int, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
-type startMsg struct{ r *run }
-
 // request runs the plan, or asks first. t is the tab with the text, or nil.
 func (a *App) request(p runPlan, err error, file string, t *tab, text string) tea.Cmd {
 	if err != nil {
@@ -201,12 +199,11 @@ func (a *App) request(p runPlan, err error, file string, t *tab, text string) te
 			question = "Run " + file + " on " + p.Conn + "?"
 		}
 		question += " " + lost
-		r.loses = s.grid.pending.Count()
 	}
 	if question == "" || s.running() || s != nil && s.write != nil {
-		return a.startRun(r, a.inputs)
+		return a.startRun(r)
 	}
-	a.ask(question, func() tea.Msg { return startMsg{r} })
+	a.ask(question, func() tea.Cmd { return a.startRun(r) })
 	return nil
 }
 
@@ -222,7 +219,6 @@ type run struct {
 	notice  string // the message at the start, or ""
 	tab     *tab   // the tab of the text, or nil
 	text    string // the text of the tab at the key press
-	loses   int    // the number of changes that the user agrees to lose
 	again   bool   // the app runs the SELECT again after a write
 	back    place  // the cursor after that run
 	started bool
@@ -312,9 +308,8 @@ func (r *run) state() (ended bool, err error) {
 // running tells if the last run is active. It includes the connect before it.
 func (s *connState) running() bool { return s != nil && s.run != nil && !s.run.done }
 
-// startRun starts the run, or opens its connection first. input is App.inputs
-// at the key that starts the run.
-func (a *App) startRun(r *run, input int) tea.Cmd {
+// startRun starts the run, or opens its connection first.
+func (a *App) startRun(r *run) tea.Cmd {
 	if a.quitting {
 		return nil
 	}
@@ -330,9 +325,6 @@ func (a *App) startRun(r *run, input int) tea.Cmd {
 		case s.ask != nil: // the session is busy for a moment
 			a.note("The app reads the definition of the table. Run again.")
 			return nil
-		case s.grid.pending.Count() > r.loses:
-			a.note("The run did not start, because there are new changes. Run again.")
-			return nil
 		}
 	}
 	d, cmd := a.conn(r.plan.Conn)
@@ -341,7 +333,7 @@ func (a *App) startRun(r *run, input int) tea.Cmd {
 		a.note(fmt.Sprintf("Unknown connection %q", r.plan.Conn))
 		return nil
 	}
-	s.input = input
+	s.input = a.inputs
 	// The run takes the place of the table and of the old results.
 	if s.table.cancel != nil {
 		s.table.cancel()

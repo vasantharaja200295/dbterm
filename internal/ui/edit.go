@@ -23,9 +23,11 @@ const (
 	writingText = "A write is active. Press alt+x to cancel it."
 	unsetText   = "default" // a value of a new row that the database sets
 
-	// ponytail: the text area draws all lines again after each key, and that
-	// takes seconds for a larger value. A custom editor view removes the limit.
+	// ponytail: the text area breaks and draws all lines again after each key.
+	// At these limits, one key takes 0.5 to 0.9 s for the size, and 0.2 s at
+	// most for one line. A custom editor view removes the limits.
 	maxCellEdit = 1 << 20
+	maxCellLine = 16 << 10
 )
 
 // The clipboard. The tests replace it.
@@ -75,7 +77,11 @@ func (p *pending) Add() { p.do(step{kind: db.Insert}) }
 // Delete marks a row for deletion, or removes a new row.
 func (p *pending) Delete(row int) { p.do(step{kind: db.Delete, row: row}) }
 
+// do adds a step. A result without known columns has no changes.
 func (p *pending) do(s step) {
+	if p.names == nil {
+		return
+	}
 	p.steps = append(p.steps, s)
 	p.apply(s)
 }
@@ -287,6 +293,11 @@ func (a *App) editKey(k string) tea.Cmd {
 		return nil
 	}
 	s.grid.problem = ""
+	if k != "u" && !c.ReadOnly && s.db != nil && s.db.TxOpen() {
+		// Apply would refuse the changes, and a COMMIT would lose them.
+		a.msg = "Not editable: commit or roll back the open transaction first"
+		return nil
+	}
 	if k == "u" {
 		if len(p.steps) == 0 {
 			a.msg = "Nothing to undo"
@@ -456,6 +467,11 @@ func newCellEdit(old db.Cell, known bool) (*cellEdit, string) {
 	case strings.Count(old.Text, "\n") >= maxLines:
 		return nil, "the value has more than 10,000 lines"
 	}
+	for line := range strings.SplitSeq(old.Text, "\n") {
+		if len(line) > maxCellLine {
+			return nil, "the value has a line with more than 16 KB"
+		}
+	}
 	t := newTab(&workspace.File{Text: old.Text})
 	if t.Text() != old.Text {
 		return nil, "the value has text that the editor cannot keep exact"
@@ -530,6 +546,10 @@ func (a *App) showChanges(c shownConn, ask bool) {
 		return
 	}
 	t, d := p.table, s.db
+	var query sqltext.Statement
+	if s.table.name == "" {
+		query = sqltext.Statement{Text: s.grid.res.SQL, Line: s.grid.res.Line}
+	}
 	body := &textView{text: strings.Join(d.Preview(t, cs), ";\n") + ";"}
 	if !ask {
 		a.dialog = &dialog{title: "Preview", question: count(len(cs), "change"), body: body}
@@ -554,7 +574,7 @@ func (a *App) showChanges(c shownConn, ask bool) {
 		return func() tea.Msg {
 			defer a.writes.Done()
 			defer cancel()
-			return appliedMsg{c.Name, s, at, d.Apply(ctx, t, cs)}
+			return appliedMsg{c.Name, s, at, query, d.Apply(ctx, t, cs)}
 		}
 	}}
 }
@@ -563,7 +583,8 @@ func (a *App) showChanges(c shownConn, ask bool) {
 type appliedMsg struct {
 	conn  string
 	state *connState
-	rows  []int // the row of each change
+	rows  []int             // the row of each change
+	query sqltext.Statement // the SELECT of the result, or empty for a table
 	err   error
 }
 
@@ -582,7 +603,7 @@ func (a *App) applied(m appliedMsg) tea.Cmd {
 		if !here {
 			return nil
 		}
-		return a.showSaved(m.conn)
+		return a.showSaved(m.conn, m.query)
 	case errors.Is(m.err, db.ErrCommitUnknown): // before all other errors
 		g.pending.unknown = true
 		g.problem = m.err.Error()
@@ -601,20 +622,21 @@ func (a *App) applied(m appliedMsg) tea.Cmd {
 }
 
 // showSaved loads the rows again after a write, because the database can store
-// a different value than the text. The cursor stays near its place.
-func (a *App) showSaved(conn string) tea.Cmd {
+// a different value than the text. The cursor stays near its place. query is
+// the SELECT from the time of the question, or empty for a table.
+func (a *App) showSaved(conn string, query sqltext.Statement) tea.Cmd {
 	s := a.conns[conn]
 	g := &s.grid
 	back := place{g.row, g.col, g.top, g.left}
-	if s.table.name != "" {
+	if query.Text == "" {
 		s.table.back, s.table.want = back, len(g.res.Rows)
 		g.SetResult(db.Result{})
 		return a.loadPage(conn)
 	}
-	r := newRun(runPlan{Conn: conn, Statements: []sqltext.Statement{{Text: g.res.SQL, Line: g.res.Line}}})
+	r := newRun(runPlan{Conn: conn, Statements: []sqltext.Statement{query}})
 	r.file, r.again, r.back = "the SELECT", true, back
 	g.SetResult(db.Result{}) // the changes are saved
-	return a.startRun(r, a.inputs)
+	return a.startRun(r)
 }
 
 // lost tells which changes of the connection an action loses, or returns "".
@@ -639,12 +661,12 @@ func (a *App) askLost(conn, action string, act func() tea.Cmd) tea.Cmd {
 	if lost == "" {
 		return act()
 	}
-	a.dialog = &dialog{question: cleanCell(action) + "? " + lost, act: func() tea.Cmd {
-		if a.conns[conn] != s { // a late message closed the connection
+	a.ask(cleanCell(action)+"? "+lost, func() tea.Cmd {
+		if a.conns[conn] != s { // the connection is gone
 			return nil
 		}
 		return act()
-	}}
+	})
 	return nil
 }
 

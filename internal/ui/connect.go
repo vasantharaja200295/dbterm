@@ -388,11 +388,9 @@ func (a *App) movePassword(old, c workspace.Connection, typed bool, password str
 	})
 }
 
-type deleteMsg struct{ name string }
-
 func (a *App) askDelete(name string) tea.Cmd {
 	a.ask(strings.TrimSpace("Delete the connection "+cleanCell(head(name, 60))+"? The app also deletes its password, if no other connection of the workspace uses it. "+a.lost(name)),
-		func() tea.Msg { return deleteMsg{name} })
+		func() tea.Cmd { return a.deleteConn(name) })
 	return nil
 }
 

@@ -681,7 +681,7 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 	switch {
 	case errors.Is(err, workspace.ErrChanged):
 		a.ask(filepath.Base(t.file.Path)+" changed or was deleted on disk. Replace it with your text?",
-			func() tea.Msg { return forceSaveMsg{t} })
+			func() tea.Cmd { return a.save(t, true) })
 	case err != nil:
 		a.note("Save failed: " + reason(err))
 	case errors.Is(statErr, fs.ErrNotExist): // a new file
@@ -689,12 +689,6 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 	}
 	return nil
 }
-
-type (
-	forceSaveMsg struct{ tab *tab }
-	closeMsg     struct{ tab *tab }
-	quitMsg      struct{}
-)
 
 func (a *App) closeTab(t *tab) {
 	if i := slices.Index(a.tabs, t); i >= 0 {
@@ -711,7 +705,7 @@ func (a *App) askClose() {
 	case t == nil:
 	case t.Dirty():
 		a.ask("Close "+filepath.Base(t.file.Path)+"? Unsaved text will be lost.",
-			func() tea.Msg { return closeMsg{t} })
+			func() tea.Cmd { a.closeTab(t); return nil })
 	default:
 		a.closeTab(t)
 	}
@@ -772,7 +766,7 @@ func (a *App) askQuit() tea.Cmd {
 	case a.width > 0 && a.small(): // the question is not visible
 		return nil
 	}
-	a.ask("Quit? "+strings.Join(reasons, " "), func() tea.Msg { return quitMsg{} })
+	a.ask("Quit? "+strings.Join(reasons, " "), a.quit)
 	return nil
 }
 

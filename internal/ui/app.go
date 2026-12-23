@@ -96,7 +96,6 @@ type App struct {
 	open   string // the file argument
 	msg    string // a short message; the next key clears it
 	inputs int    // counts keys, pastes and opens, to find a late file read
-	yes    int    // App.inputs at the last yes of a question
 
 	// The passwords of this session of the app, by secretKey.
 	passwords map[string]string
@@ -304,8 +303,6 @@ type loadedMsg struct {
 	err     error
 }
 
-type switchMsg struct{ session session }
-
 // loadWorkspace reads the new workspace. The old one stays until this is done.
 func (a *App) loadWorkspace(root string) tea.Cmd {
 	input, store := a.inputs, a.store
@@ -337,7 +334,7 @@ func (a *App) loaded(m loadedMsg) tea.Cmd {
 		return a.switchTo(m.session)
 	}
 	name := filepath.Base(m.session.w.Root)
-	a.ask("Switch to "+name+"? "+strings.Join(reasons, " "), func() tea.Msg { return switchMsg{m.session} })
+	a.ask("Switch to "+name+"? "+strings.Join(reasons, " "), func() tea.Cmd { return a.switchTo(m.session) })
 	return nil
 }
 
@@ -618,12 +615,6 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case a.dialog != nil && a.dialog.edit != nil && a.dialog.edit.tab == m.tab:
 			a.dialog.edit.note = m.tab.paste(m.text)
 		}
-	case forceSaveMsg:
-		cmd = a.save(m.tab, true)
-	case closeMsg:
-		a.closeTab(m.tab)
-	case quitMsg:
-		cmd = a.quit()
 	case connMsg:
 		cmd = a.connected(m)
 	case passwordMsg:
@@ -634,12 +625,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.form.stored = !m.form.changed
 	case testMsg:
 		m.form.tested(m)
-	case deleteMsg:
-		cmd = a.deleteConn(m.name)
 	case diskMsg:
 		a.runFile(m)
-	case startMsg:
-		cmd = a.startRun(m.r, a.yes)
 	case runMsg:
 		cmd = a.runNews(m.r)
 	case filesMsg:
@@ -658,8 +645,6 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.showHistory(m)
 	case loadedMsg:
 		cmd = a.loaded(m)
-	case switchMsg:
-		cmd = a.switchTo(m.session)
 	}
 	return a, a.tag(cmd)
 }

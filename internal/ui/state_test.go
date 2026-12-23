@@ -30,12 +30,11 @@ func TestCursorOnTableWithoutDetails(t *testing.T) {
 	}
 }
 
-func TestStartMessageAfterAnotherMessage(t *testing.T) {
+func TestStartNoteAfterAnotherNote(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2"}, "q.sql")
 	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "third", Driver: "sqlite", Path: "other.db"})
 	send(a, "alt+1", "home", "down", "r")
-	_, answer := a.Update(keyMsg("y"))
-	_, run := a.Update(answer())
+	_, run := a.Update(keyMsg("y"))
 	a.note("Hello")
 	settle(a, run)
 	if a.msg != "other: 1 statement done"+noteGap+"Hello" {
@@ -364,8 +363,7 @@ func TestQuitWaitsForHistory(t *testing.T) {
 	if ask != nil || a.dialog == nil {
 		t.Fatal("no question")
 	}
-	_, answer := a.Update(keyMsg("y"))
-	_, quit := a.Update(answer())
+	_, quit := a.Update(keyMsg("y"))
 	end := background(quit)
 	select {
 	case <-end:
@@ -418,13 +416,12 @@ func TestNoSwitchDuringQuit(t *testing.T) {
 	a, first, _ := switchApp(t)
 	openTabs(a, "q.sql")
 	a.tab().SetText("changed")
-	send(a, "ctrl+o", "enter")
-	_, answer := a.Update(keyMsg("y"))
+	send(a, "ctrl+o")
+	_, load := a.Update(keyMsg("enter"))
 	send(a, "ctrl+q")
-	_, yes := a.Update(keyMsg("y"))
-	a.Update(yes()) // the quit starts, and does not end yet
-	settle(a, answer)
-	if a.w.Root != first {
+	a.Update(keyMsg("y")) // the quit starts, and does not end yet
+	settle(a, load)
+	if !a.quitting || a.w.Root != first || a.dialog != nil {
 		t.Error("switched during the quit")
 	}
 }

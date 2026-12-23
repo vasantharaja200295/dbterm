@@ -990,8 +990,7 @@ func TestCursorLeavesGoneNode(t *testing.T) {
 func TestStartMessage(t *testing.T) {
 	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2", "slow.sql": "-- @conn other\n" + slow}, "slow.sql", "l.sql")
 	begin := func() tea.Cmd {
-		_, answer := a.Update(keyMsg("y"))
-		_, cmd := a.Update(answer())
+		_, cmd := a.Update(keyMsg("y"))
 		return cmd
 	}
 	send(a, "alt+1", "home", "down", "r")

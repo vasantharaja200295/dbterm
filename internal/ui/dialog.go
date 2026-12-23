@@ -14,8 +14,7 @@ import (
 // cell. If body is set, it shows that text, and asks only if act is set.
 type dialog struct {
 	question string
-	yes      tea.Cmd
-	act      func() tea.Cmd // in place of yes; runs in Update, directly after the answer
+	act      func() tea.Cmd // the answer yes; runs in Update, so that no other key comes first
 	onYes    bool           // the selected answer; no is the default
 	body     *textView
 
@@ -89,9 +88,9 @@ func (v *textView) view(w, h int) []string {
 	return out
 }
 
-// ask shows the question. yes runs only if the user answers yes.
-func (a *App) ask(question string, yes tea.Cmd) {
-	a.dialog = &dialog{question: question, yes: yes}
+// ask shows the question. act runs only if the user answers yes.
+func (a *App) ask(question string, act func() tea.Cmd) {
+	a.dialog = &dialog{question: question, act: act}
 }
 
 func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
@@ -177,11 +176,7 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	}
 	a.dialog = nil
 	if d.onYes {
-		a.yes = a.inputs
-		if d.act != nil {
-			return d.act()
-		}
-		return d.yes
+		return d.act()
 	}
 	return nil
 }

@@ -531,7 +531,7 @@ func TestLateQuestion(t *testing.T) {
 		t.Error("a paste")
 	}
 
-	// A run from the Files panel: a key between the answer and the start.
+	// A run from the Files panel: a key between the answer and the question.
 	send(a, "alt+1", "r")
 	_, answer := a.Update(keyMsg("y"))
 	send(a, "down")
@@ -1403,17 +1403,15 @@ func TestSettingsBeforeQuestion(t *testing.T) {
 	shows(t, a, "Set a user name for this connection")
 }
 
-// Two start messages can come after the same key. Only one of them can ask for
-// a password, and the other run must end.
-func TestTwoLateStarts(t *testing.T) {
+// Two runs can start after the same key. Only one of them can ask for a
+// password, and the other run must end.
+func TestTwoStartsAfterOneKey(t *testing.T) {
 	s := newServer(t, secret)
 	a := connApp(t, s.toml("one", "app")+s.toml("two", "bob"))
-	answer := func(conn string) tea.Cmd {
-		a.request(runPlan{Conn: conn, Statements: planned("DO 1"), Question: "Run?"}, nil, "q.sql", nil, "")
-		_, cmd := a.Update(keyMsg("y"))
-		return cmd
+	begin := func(conn string) tea.Cmd {
+		return a.request(runPlan{Conn: conn, Statements: planned("DO 1")}, nil, "q.sql", nil, "")
 	}
-	first, second := answer("one"), answer("two")
+	first, second := begin("one"), begin("two")
 	settle(a, first)
 	settle(a, second)
 	shows(t, a, "Password for this server", "User: app")
