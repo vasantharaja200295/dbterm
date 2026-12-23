@@ -89,7 +89,7 @@ var helpKeys = []helpGroup{
 	{"Autocomplete list", [][2]string{
 		{"up down", "Move"},
 		{"tab", "Accept"},
-		{"enter", "Accept, if you opened the list or used the arrows; else a new line"},
+		{"enter", "Accept. After a name that is already full: a new line"},
 		{"esc", "Close, until the next word"},
 		{"backspace", "Change the typed name"},
 	}},

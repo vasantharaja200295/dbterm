@@ -611,7 +611,7 @@ func TestPopupView(t *testing.T) {
 						t.Errorf("%v %v: width %d: %q", size, grapheme, w, line)
 					}
 				}
-				if !strings.Contains(got, "tab: accept") || strings.Contains(a.View().Content, "\x1b[31m") {
+				if !strings.Contains(got, "tab/enter") || strings.Contains(a.View().Content, "\x1b[31m") {
 					t.Errorf("%v %v: no list, or a code from a name:\n%s", size, grapheme, got)
 				}
 				send(a, "esc")
@@ -765,7 +765,7 @@ func TestAutoComplete(t *testing.T) {
 	if a.comp == nil || a.comp.items[0].text != "SELECT" {
 		t.Fatal("two letters do not open the list")
 	}
-	shows(t, a, "tab: accept", "SELECT")
+	shows(t, a, "tab/enter", "SELECT")
 	send(a, "tab")
 	if got := a.tab().Text(); got != "SELECT" {
 		t.Fatal(got)
@@ -776,17 +776,27 @@ func TestAutoComplete(t *testing.T) {
 	}
 	send(a, "tab", "space")
 
-	// enter makes a new line, and the text stays as the user typed it.
-	typeText(a, "or")
+	// enter accepts the first item, and makes no new line.
+	before := a.tab().Text()
+	typeText(a, "wh")
 	if a.comp == nil {
 		t.Fatal("no list")
 	}
-	before := a.tab().Text()
+	send(a, "enter")
+	if got := a.tab().Text(); got != before+"WHERE" || a.comp != nil {
+		t.Fatalf("%q", got)
+	}
+	// After a full name, enter makes a new line, also if a longer name exists.
+	before += "WHERE in"
+	typeText(a, " in")
+	if a.comp == nil || len(a.comp.items) < 2 {
+		t.Fatal("no longer names", screen(a))
+	}
 	send(a, "enter")
 	if got := a.tab().Text(); got != before+"\n" || a.comp != nil {
 		t.Fatalf("%q", got)
 	}
-	// After an arrow, enter accepts.
+	// After an arrow, enter accepts the selected item.
 	typeText(a, "WHERE orders.")
 	if a.comp == nil || !strings.HasSuffix(a.tab().Text(), "orders.") {
 		t.Fatal("no columns after the dot", screen(a))
@@ -816,6 +826,49 @@ func TestAutoComplete(t *testing.T) {
 		typeText(a, strings.TrimPrefix(text, "\n"))
 		if a.comp != nil || a.msg != "" {
 			t.Errorf("%q: %v %q", text, a.comp, a.msg)
+		}
+	}
+}
+
+// The list opens for lower case, upper case and mixed letters, and also has
+// types and functions.
+func TestAutoCompleteCase(t *testing.T) {
+	for typed, want := range map[string]string{"se": "SELECT", "wh": "WHERE", "in": "INSERT", "te": "text", "cou": "count", "orde": "orders"} {
+		for _, text := range []string{typed, strings.ToUpper(typed), strings.ToUpper(typed[:1]) + typed[1:]} {
+			a := completeApp(t, "|")
+			typeText(a, text)
+			if a.comp == nil {
+				t.Errorf("%s: no list", text)
+			} else if !slices.ContainsFunc(a.comp.items, func(c candidate) bool { return c.text == want }) {
+				t.Errorf("%s: no %s", text, want)
+			}
+		}
+	}
+	for d, names := range map[sqltext.Dialect]string{sqltext.Postgres: "uuid timestamptz jsonb now gen_random_uuid varchar", sqltext.MySQL: "datetime tinyint now", sqltext.SQLite: "integer strftime"} {
+		for _, name := range strings.Fields(names) {
+			if items := suggest(d, name[:3], 3, nil).items; !slices.ContainsFunc(items, func(c candidate) bool { return c.text == name }) {
+				t.Errorf("no %s", name)
+			}
+		}
+	}
+}
+
+// esc closes the list for one word only.
+func TestAutoCompleteAfterEsc(t *testing.T) {
+	for _, keys := range [][]string{{"esc", "enter"}, {"esc", "backspace", "backspace"}, {"esc", "home"}} {
+		a := completeApp(t, "|")
+		typeText(a, "se")
+		send(a, keys...)
+		if a.comp != nil {
+			t.Error("esc does not close the list", keys)
+		}
+		if keys[1] == "home" {
+			typeText(a, "x ")
+			send(a, "home")
+		}
+		typeText(a, "fr")
+		if a.comp == nil {
+			t.Error("the list stays closed after", keys)
 		}
 	}
 }

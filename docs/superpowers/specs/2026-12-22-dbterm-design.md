@@ -293,7 +293,7 @@ The app refuses a write while the user has an open transaction. The user can set
 
 The connection list, the connection form and the text area of the editor have more keys. The help shows them all.
 
-Autocomplete opens while the user types, and with `ctrl+space`. `tab` accepts. `enter` accepts only if the user opened the list or selected an item, so a new line never changes a name. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment. It puts reserved words in quotes, and it does not open a connection.
+Autocomplete opens while the user types, and with `ctrl+space`. `tab` and `enter` accept. If the typed text is already a full name, and the user selected nothing, `enter` makes a new line. It opens after two letters, in upper or lower case. It offers SQL keywords, types, functions, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment. It puts reserved words in quotes, and it does not open a connection.
 
 ## 11. Structure
 

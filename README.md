@@ -146,7 +146,7 @@ A run stops at the first error. Earlier statements stay committed, if no transac
 If the file has a `BEGIN`, or an earlier run left a transaction open, they wait in that transaction for your `COMMIT` or `ROLLBACK`.
 `[` and `]` show the other results. The app keeps the last 50 results of a run.
 A result shows the first `max_rows` rows.
-The list of keywords, tables and columns opens while you type. `tab` accepts, and `esc` closes it. `ctrl+space` opens it at each place.
+The list of keywords, types, functions, tables and columns opens after two letters, in upper or lower case. `tab` or `enter` accepts, and `esc` closes it. If the typed name is already full, `enter` makes a new line. `ctrl+space` opens it at each place.
 
 While a transaction is open, the top bar has **Commit** (`alt+c`) and **Roll back** (`alt+r`). New tables show in the Schema panel after the commit.
 In PostgreSQL, an error in a transaction blocks all later statements until a rollback. If the failed run started the transaction, the app rolls it back. If an earlier run started it, you decide.

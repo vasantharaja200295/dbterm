@@ -60,11 +60,30 @@ const (
 		XMLEXISTS XMLFOREST XMLNAMESPACES XMLPARSE XMLPI XMLROOT XMLSERIALIZE XMLTABLE YEAR_MONTH`
 )
 
+// The types and functions that the list offers, in lower case. They have no
+// effect on quotes.
+const (
+	commonNames = `abs avg bigint boolean char coalesce concat count date decimal integer length lower max min
+		nullif numeric real replace round row_number smallint sum text time timestamp trim upper varchar`
+	pgNames = `array_agg bigserial bytea date_part date_trunc extract gen_random_uuid greatest inet interval json
+		json_agg jsonb jsonb_agg jsonb_build_object least now random regexp_replace serial split_part string_agg
+		substring timestamptz to_char to_date to_timestamp unnest uuid`
+	mysqlNames = `auto_increment blob curdate date_add date_format date_sub datediff datetime double enum float
+		greatest group_concat ifnull int json json_extract last_insert_id least longtext mediumtext now str_to_date
+		substring tinyint unix_timestamp uuid`
+	sqliteNames = `blob changes datetime group_concat ifnull instr json_extract julianday last_insert_rowid printf
+		random strftime substr total typeof`
+)
+
+// firstWords are the keywords that people use most. They come before the others.
+var firstWords = wordSet(`ALTER AND BY CREATE DELETE DROP FROM GROUP INSERT INTO JOIN LEFT LIMIT NOT NULL ORDER
+	SELECT SET TABLE UPDATE VALUES WHERE`)
+
 var (
 	keywords = map[sqltext.Dialect][]string{
-		sqltext.SQLite:   strings.Fields(commonWords + " " + sqliteWords),
-		sqltext.Postgres: strings.Fields(commonWords + " " + pgWords),
-		sqltext.MySQL:    strings.Fields(commonWords + " " + mysqlWords),
+		sqltext.SQLite:   strings.Fields(commonWords + " ADD OVER PARTITION " + sqliteWords + " " + commonNames + " " + sqliteNames),
+		sqltext.Postgres: strings.Fields(commonWords + " ADD IF OVER PARTITION " + pgWords + " " + commonNames + " " + pgNames),
+		sqltext.MySQL:    strings.Fields(commonWords + " ADD IF OVER " + mysqlWords + " " + commonNames + " " + mysqlNames),
 	}
 	// reserved words are not names in the text of the user, except with quotes.
 	reserved = wordSet(commonWords, pgWords, mysqlWords, sqliteWords, otherReserved)
@@ -355,7 +374,10 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 	}
 	add := func(name, text string, kind int) {
 		order := kind
-		if tablePosition && kind != kindKeyword {
+		switch {
+		case kind == kindKeyword && !firstWords[name]:
+			order++
+		case tablePosition && kind != kindKeyword:
 			order = 1 - kind // the tables come before the columns
 		}
 		s.items = append(s.items, candidate{name, text, kind, order})
@@ -465,10 +487,10 @@ const autoLetters = 2
 // autoComplete opens the list after a typed letter, or after the "." of a name.
 func (a *App) autoComplete(m tea.KeyPressMsg) tea.Cmd {
 	t := a.tab()
-	if t == nil || a.dialog != nil || m.Text == "" {
+	if t == nil || a.dialog != nil {
 		return nil
 	}
-	if !filters(m) { // the next word
+	if m.Text == "" || !filters(m) { // the next word, a new line or a move
 		a.quietWord = false
 		return nil
 	}
@@ -486,6 +508,14 @@ func (c *completion) wanted() bool {
 		return false
 	}
 	return len(c.items) > 1 || c.loading || len(c.items) == 1 && !strings.EqualFold(c.items[0].text, typed)
+}
+
+// typedFull tells if the typed text is already one of the names. It must stay
+// when the user presses enter at the end of the line.
+func (c *completion) typedFull() bool {
+	return slices.ContainsFunc(c.items, func(i candidate) bool {
+		return strings.EqualFold(i.text, c.text[c.from:c.offset])
+	})
 }
 
 // openComplete handles ctrl+space. It never opens a connection.
@@ -591,9 +621,8 @@ func (a *App) compKey(m tea.KeyPressMsg) (cmd tea.Cmd, done bool) {
 		c.key(k, len(c.items), completeRows)
 		c.moved = true
 		return nil, true
-	// enter makes a new line if the app opened the list and the user selected
-	// nothing. Else a short name at the end of a line would change.
-	case (k == "tab" || k == "enter" && (!c.auto || c.moved)) && len(c.items) > 0:
+	// enter makes a new line after a full name that the user typed.
+	case (k == "tab" || k == "enter" && (!c.auto || c.moved || !c.typedFull())) && len(c.items) > 0:
 		a.comp = nil
 		a.msg = c.tab.replace(c.from, c.to, c.items[c.cursor].text)
 		return nil, true
@@ -631,7 +660,7 @@ func (a *App) popup(lines []string) {
 	w = min(w, 44)
 	h := max(min(len(c.items), completeRows), 1)
 	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + safe(c.items[i].text, 44) })
-	title := "tab: accept"
+	title := "tab/enter"
 	if c.loading {
 		if len(rows) == 0 {
 			rows = []string{fit(" Loading…", w-2)}
