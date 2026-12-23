@@ -199,11 +199,11 @@ func (a *App) storeWrite(write func() tea.Msg) tea.Cmd {
 }
 
 // storeMsg tells that the credential store gave an error. If key is set, the
-// app keeps the password.
+// app keeps the password. It can come late, also after a workspace switch.
 type storeMsg struct{ note, key, password string }
 
 func (a *App) storeNews(m storeMsg) {
-	if m.key != "" {
+	if _, newer := a.passwords[m.key]; m.key != "" && !newer && !a.refused[m.key] {
 		a.passwords[m.key] = m.password
 	}
 	a.drop(m.note) // show it one time
@@ -222,7 +222,8 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 		return nil
 	}
 	// The question must not take keys that the user types for something else.
-	if s.input != a.inputs || a.dialog != nil {
+	// A dialog opens only after a key, so this also finds an open dialog.
+	if s.input != a.inputs {
 		a.note("The password question did not open. Press the key again.")
 		return a.stopConnect(s)
 	}
@@ -242,9 +243,6 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 		"\nPort: " + strconv.Itoa(server.Port) + "\nHost: " + cleanCell(head(server.Host, 70))
 	a.dialog = &dialog{title: "Password", question: question, secret: true,
 		done: func(password string) tea.Cmd {
-			if a.conns[m.name] != s {
-				return nil
-			}
 			msg.password = password
 			return msg.open(a.ctx)
 		},
@@ -341,16 +339,20 @@ func (a *App) movePassword(old, c workspace.Connection, typed bool, password str
 	set := typed && password != "" && toKey != ""
 	move := !typed && fromKey != "" && toKey != "" && fromKey != toKey
 	drop := fromKey != "" && (typed && password == "" && fromKey == toKey || !a.usesKey(fromKey, ""))
+	// A different connection to the same place keeps its password. If it is not
+	// in memory, only the store knows if there is one.
+	shared := move && a.usesKey(toKey, c.Name)
+	if _, has := a.passwords[toKey]; shared && has {
+		move, shared = false, false
+	}
 	if !set && !move && !drop {
 		return nil
 	}
-	// A different connection to the same place keeps its password.
-	keep := move && a.usesKey(toKey, c.Name)
 	known := set
 	if move {
 		password, known = a.passwords[fromKey]
 	}
-	if _, has := a.passwords[toKey]; known && !(keep && has) {
+	if known && !shared {
 		a.passwords[toKey] = password
 		delete(a.refused, toKey)
 	}
@@ -365,10 +367,12 @@ func (a *App) movePassword(old, c workspace.Connection, typed bool, password str
 				return storeMsg{note: loseText}
 			}
 		}
-		if keep {
-			if _, has, _ := db.GetPassword(to); has {
-				known = false
+		if shared {
+			_, has, err := db.GetPassword(to)
+			if err != nil {
+				return storeMsg{note: loseText}
 			}
+			known = known && !has
 		}
 		if known && db.SetPassword(to, password) != nil {
 			return storeMsg{keepText, toKey, password}

@@ -38,6 +38,7 @@ type pgServer struct {
 	password string
 
 	mu        sync.Mutex
+	code      string   // if set, the server refuses each connect with this error
 	passwords []string // all that came
 	queries   []string
 }
@@ -88,8 +89,12 @@ func (s *pgServer) serve(c net.Conn) {
 	got := m.(*pgproto3.PasswordMessage).Password
 	s.mu.Lock()
 	s.passwords = append(s.passwords, got)
-	want := s.password
+	want, code := s.password, s.code
 	s.mu.Unlock()
+	if code != "" {
+		send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: code, Message: "no pg_hba.conf entry"})
+		return
+	}
 	if got != want {
 		send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28P01", Message: `password authentication failed for user "app"`})
 		return
@@ -1019,4 +1024,380 @@ func TestStoreWritesInOrder(t *testing.T) {
 	stored(t, s.config("app"), "")
 	stored(t, s.config("bob"), "")
 	stored(t, s.config("eve"), secret)
+}
+
+func editUser(a *App, conn, user string) {
+	send(a, "ctrl+t", conn, "e")
+	setField(a, fUser, user)
+	send(a, "enter")
+}
+
+// The connection "two" has a password only in the store. "one" moves to the
+// same place, and its password must not hide the other one.
+func TestMoveKeepsStoredPassword(t *testing.T) {
+	s := newServer(t, secret)
+	app, bob := s.config("app"), s.config("bob")
+	begin := func() *App {
+		a := connApp(t, "default = \"one\"\n"+s.toml("one", "app")+s.toml("two", "bob"))
+		send(a, "ctrl+t", "home", "e")
+		a.dialog.form.at = fPassword
+		typeText(a, "wrong") // now it is in memory
+		send(a, "enter")
+		return a
+	}
+	a := begin()
+	db.SetPassword(bob, secret)
+	editUser(a, "home", "bob")
+	if pw, has := a.passwords[db.SecretKey(bob)]; has {
+		t.Errorf("memory has %q", pw)
+	}
+	send(a, "alt+2", "enter")
+	shows(t, a, "No tables")
+	if s.got() != secret {
+		t.Error("the server got", s.got())
+	}
+	stored(t, bob, secret)
+	stored(t, app, "")
+
+	// Without another password, the moved one stays.
+	a = begin()
+	editUser(a, "home", "bob")
+	stored(t, bob, "wrong")
+
+	// The app cannot know if there is another password, so it asks.
+	a = begin()
+	keyring.MockInitWithError(errors.New("broken"))
+	editUser(a, "home", "bob")
+	if !strings.Contains(a.msg, loseText) {
+		t.Error(a.msg)
+	}
+	send(a, "alt+2", "enter")
+	shows(t, a, "Password for this server")
+}
+
+func TestMoveInMemory(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	keyring.MockInitWithError(errors.New("broken"))
+	app, bob := db.SecretKey(s.config("app")), db.SecretKey(s.config("bob"))
+	a.passwords[app] = secret
+	a.refused[app], a.refused[bob] = true, true
+	send(a, "ctrl+t", "e")
+	setField(a, fUser, "bob")
+	_, write := a.Update(keyMsg("enter"))
+	check := func() {
+		t.Helper()
+		if len(a.passwords) != 1 || a.passwords[bob] != secret || len(a.refused) != 0 {
+			t.Error(a.passwords, a.refused)
+		}
+	}
+	check() // before the store answers
+	settle(a, write)
+	check()
+	send(a, "alt+2", "enter")
+	shows(t, a, "No tables")
+}
+
+// A rename must not change a setting that the form does not know.
+func TestUnknownSettingsStay(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app")+"tls = \"verify-full\"\npath = \"keep\"\n"+
+		"[[connection]]\nname = \"file\"\ndriver = \"sqlite\"\npath = \"local.db\"\nhost = \"keep\"\nport = 7\n")
+	before := saved(t, a)
+	send(a, "ctrl+t", "home", "e")
+	shows(t, a, "verify-full")
+	setField(a, fName, "new")
+	for _, key := range []string{"enter", "ctrl+t"} {
+		a.dialog.form.at = fName
+		send(a, key)
+		if a.dialog == nil || a.dialog.form.at != fTLS || saved(t, a) != before || s.got() != "" {
+			t.Fatal(key, screen(a))
+		}
+		shows(t, a, "verify-full", "Pick a TLS value")
+	}
+	send(a, "right")
+	shows(t, a, "< prefer >")
+	send(a, "enter")
+	if c, _ := load(t, a.w.Root).Find("new"); c.TLS != "prefer" || c.Path != "keep" {
+		t.Errorf("%+v", c)
+	}
+	send(a, "ctrl+t", "end", "e")
+	setField(a, fName, "db")
+	send(a, "enter")
+	if c, _ := load(t, a.w.Root).Find("db"); c.Host != "keep" || c.Port != 7 || c.Path != "local.db" {
+		t.Errorf("%+v", c)
+	}
+
+	// The unknown value can have each length and each character.
+	a = connApp(t, s.toml("one", "app")+"tls = \"\\u001b[2J"+strings.Repeat("日", 200)+"\"\n")
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	send(a, "ctrl+t", "e")
+	for range 2 {
+		for _, line := range strings.Split(screen(a), "\n") {
+			if line != "" && widths.StringWidth(line) != 76 {
+				t.Errorf("width %d: %q", widths.StringWidth(line), line)
+			}
+		}
+		send(a, "enter") // the cursor goes to the field
+	}
+}
+
+// ctrl+t can come before the store answers.
+func TestTestReadsStore(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	db.SetPassword(s.config("app"), secret)
+	send(a, "ctrl+t")
+	_, late := a.Update(keyMsg("e"))
+	send(a, "ctrl+t")
+	shows(t, a, "Connected")
+	settle(a, late)
+	shows(t, a, "••••")
+
+	// A typed password is first.
+	send(a, "esc", "ctrl+t")
+	_, late = a.Update(keyMsg("e"))
+	a.dialog.form.at = fPassword
+	typeText(a, "typed")
+	send(a, "ctrl+t")
+	shows(t, a, "The server refused the password")
+	settle(a, late)
+	shows(t, a, "•••••")
+	hides(t, a, "••••••")
+	send(a, "esc")
+
+	// The stored password has the key of the old values.
+	other := newServer(t, secret)
+	send(a, "ctrl+t", "e")
+	setField(a, fUser, "eve")
+	setField(a, fPort, other.port)
+	send(a, "ctrl+t")
+	shows(t, a, "Connected")
+	if other.got() != secret {
+		t.Error(other.got())
+	}
+	send(a, "esc")
+
+	// The text of the store does not show.
+	keyring.MockInitWithError(errors.New("no store"))
+	send(a, "ctrl+t", "e", "ctrl+t")
+	shows(t, a, "The password store failed. Type the password.")
+	hides(t, a, "no store")
+}
+
+// "one" and "two" have one password. The answer of a slow connect with the old
+// password does not change the newer one.
+func TestLateAnswerKeepsNewPassword(t *testing.T) {
+	for _, accepted := range []string{secret, "old"} { // the server refuses "old", or not
+		s := newServer(t, accepted)
+		a := connApp(t, "default = \"one\"\n"+s.toml("one", "app")+s.toml("two", "app"))
+		db.SetPassword(s.config("app"), "old")
+		send(a, "alt+2")
+		_, connect := a.Update(keyMsg("enter"))
+		late := connect()
+		send(a, "ctrl+t", "end", "e")
+		a.dialog.form.at = fPassword
+		typeText(a, secret)
+		send(a, "enter")
+		_, cmd := a.Update(late)
+		settle(a, cmd)
+		key := db.SecretKey(s.config("app"))
+		if a.passwords[key] != secret || a.refused[key] {
+			t.Error(accepted, a.passwords[key], a.refused[key])
+		}
+		stored(t, s.config("app"), secret)
+	}
+}
+
+// A password that the server refused leaves memory.
+func TestRefusedLeavesMemory(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	send(a, "ctrl+t", "e")
+	a.dialog.form.at = fPassword
+	typeText(a, "wrong")
+	send(a, "enter", "f5")
+	if a.dialog != nil || s.got() != "wrong" {
+		t.Fatal(s.got())
+	}
+	send(a, "f5")
+	shows(t, a, "The server refused the last password")
+	if s.got() != "wrong" {
+		t.Error(s.got())
+	}
+}
+
+// Code 28000 has many causes, so the password can be correct.
+func TestNoEntryKeepsPassword(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	db.SetPassword(s.config("app"), secret)
+	s.code = "28000"
+	send(a, "f5")
+	got := strings.Join(a.shown().resultsView(200, 10), "\n")
+	if !strings.Contains(got, "no pg_hba.conf entry") || strings.Contains(got, "refused the password") {
+		t.Error(got)
+	}
+	send(a, "ctrl+t", "e", "ctrl+t")
+	shows(t, a, "28000")
+	hides(t, a, "refused the password")
+	send(a, "esc")
+	s.mu.Lock()
+	s.code = ""
+	s.mu.Unlock()
+	send(a, "f5")
+	if a.dialog != nil || !s.ran("DO 1") {
+		t.Error(screen(a))
+	}
+}
+
+// The store can fail after a workspace switch. The user must see that.
+func TestStoreFailsAfterSwitch(t *testing.T) {
+	s := newServer(t, secret)
+	first, dir := folder(t, nil), t.TempDir()
+	write(t, filepath.Join(first, ".dbterm", "workspace.toml"), "default = \"shop\"\n"+s.toml("shop", "app"))
+	if err := workspace.OpenStore(dir).Visit(folder(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	keyring.MockInitWithError(errors.New("broken"))
+	t.Cleanup(keyring.MockInit)
+	a := startStore(t, first, "", "", dir)
+	send(a, "alt+2", "enter")
+	typeText(a, secret)
+	_, open := a.Update(keyMsg("enter"))
+	_, late := a.Update(open()) // connected; the store has no answer yet
+	send(a, "ctrl+o", "enter")
+	if a.w.Root == first {
+		t.Fatal(screen(a))
+	}
+	settle(a, late)
+	if a.msg != keepText || len(a.conns) != 0 {
+		t.Error(a.msg, a.conns)
+	}
+	key := db.SecretKey(s.config("app"))
+	if len(a.passwords) != 1 || a.passwords[key] != secret {
+		t.Error(a.passwords)
+	}
+
+	// A late password does not replace a newer one, and a refused one does not
+	// come back.
+	news := func() { a.Update(wsMsg{a.gen - 1, storeMsg{keepText, key, "late"}}) }
+	news()
+	if a.passwords[key] != secret {
+		t.Error("a newer password is gone")
+	}
+	delete(a.passwords, key)
+	news()
+	if a.passwords[key] != "late" {
+		t.Error("the password is lost")
+	}
+	delete(a.passwords, key)
+	a.refused[key] = true
+	news()
+	if len(a.passwords) != 0 {
+		t.Error("a refused password is back")
+	}
+}
+
+// Two connects of one name: the messages of the first one are late.
+func TestLateConnectOfOldSettings(t *testing.T) {
+	a := connApp(t, "default = \"local\"\n"+localTOML)
+	makeDB(t, filepath.Join(a.w.Root, "new.db"), `CREATE TABLE fresh (v TEXT)`)
+	send(a, "alt+2")
+	_, cmd := a.Update(keyMsg("enter"))
+	old := cmd()
+	send(a, "ctrl+t", "e")
+	setField(a, fPath, "new.db")
+	send(a, "enter")
+	_, second := a.Update(keyMsg("enter"))
+	_, cmd = a.Update(old)
+	settle(a, cmd)
+	if s := a.conns["local"]; s.db != nil || !s.opening {
+		t.Fatal("the old connect counts")
+	}
+	if _, err := payload(old).(connMsg).db.Tables(t.Context()); err == nil {
+		t.Error("the old database is open")
+	}
+	settle(a, second)
+	shows(t, a, "fresh")
+
+	s := newServer(t, secret)
+	a = connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	send(a, "alt+2")
+	_, cmd = a.Update(keyMsg("enter"))
+	old = cmd()
+	editUser(a, "home", "bob")
+	_, second = a.Update(keyMsg("enter"))
+	_, cmd = a.Update(old)
+	settle(a, cmd)
+	if a.dialog != nil || !a.conns["one"].opening {
+		t.Fatal("the old question opens")
+	}
+	settle(a, second)
+	shows(t, a, "User: bob")
+}
+
+// A connect and a quit wait for the writes to the store.
+func TestWaitForStore(t *testing.T) {
+	s := newServer(t, secret)
+	begin := func() (*App, tea.Cmd) {
+		a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+		db.SetPassword(s.config("app"), secret)
+		send(a, "ctrl+t", "e")
+		setField(a, fUser, "bob")
+		_, write := a.Update(keyMsg("enter"))
+		return a, write
+	}
+	waits := func(c chan tea.Msg) {
+		t.Helper()
+		select {
+		case <-c:
+			t.Fatal("no wait")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	a, write := begin()
+	send(a, "alt+2")
+	_, cmd := a.Update(keyMsg("enter"))
+	connect := background(cmd)
+	waits(connect)
+	settle(a, write)
+	finish(t, a, connect)
+	if a.dialog != nil {
+		t.Error("a question")
+	}
+	shows(t, a, "No tables")
+
+	a, write = begin()
+	_, cmd = a.Update(keyMsg("ctrl+q"))
+	quit := background(cmd)
+	waits(quit)
+	write()
+	select {
+	case <-quit:
+	case <-time.After(10 * time.Second):
+		t.Error("the quit does not end")
+	}
+	stored(t, s.config("bob"), secret)
+
+	// The store does not answer.
+	old := closeLimit
+	closeLimit = 200 * time.Millisecond
+	t.Cleanup(func() { closeLimit = old })
+	a, _ = begin()
+	_, cmd = a.Update(keyMsg("ctrl+q"))
+	select {
+	case <-background(cmd):
+	case <-time.After(10 * time.Second):
+		t.Error("the quit has no limit")
+	}
+}
+
+func TestSettingsBeforeQuestion(t *testing.T) {
+	a := connApp(t, "default = \"one\"\n[[connection]]\nname = \"one\"\ndriver = \"postgres\"\ndatabase = \"d\"\n")
+	send(a, "f5")
+	if a.dialog != nil || a.conns["one"].running() {
+		t.Error("a question", screen(a))
+	}
+	shows(t, a, "Set a user name for this connection")
 }

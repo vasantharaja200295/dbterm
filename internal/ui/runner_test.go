@@ -222,6 +222,16 @@ func finish(t *testing.T, a *App, c chan tea.Msg) {
 	}
 }
 
+// waitFor waits for the work of a background command.
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for limit := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
+		if time.Now().After(limit) {
+			t.Fatal("no ", what)
+		}
+	}
+}
+
 func TestRunKeys(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('a');\n\nINSERT INTO log\nVALUES ('b');\nINSERT INTO log VALUES ('c'); INSERT INTO log VALUES ('d');"}, "q.sql")
 	tb := a.tab()
@@ -395,7 +405,7 @@ func TestCancelRun(t *testing.T) {
 		_, cmd := a.Update(keyMsg("f5"))
 		c := background(cmd)
 		shows(t, a, "running")
-		time.Sleep(100 * time.Millisecond)
+		waitFor(t, "two results", func() bool { _, total := a.conns["local"].run.bounds(); return total == 2 })
 		send(a, keys...)
 		finish(t, a, c)
 		shows(t, a, "3/3", "Cancelled", "TX open")

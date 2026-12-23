@@ -85,7 +85,7 @@ func (a *App) openForm(name string) tea.Cmd {
 		f.values[fReadOnly] = "yes"
 	}
 	for at, choices := range fieldChoices {
-		if !slices.Contains(choices, f.values[at]) {
+		if f.values[at] == "" { // an unknown value stays, so that the user sees it
 			f.values[at] = choices[0]
 		}
 	}
@@ -208,6 +208,10 @@ func (f *form) connection() (c workspace.Connection, ok bool) {
 		f.refuse(fDatabase, "Give a database name.")
 		return c, false
 	}
+	if !slices.Contains(fieldChoices[fTLS], v[fTLS]) {
+		f.refuse(fTLS, "The TLS value is unknown. Pick a TLS value with left or right.")
+		return c, false
+	}
 	c.Host, c.User, c.Database, c.TLS = strings.TrimSpace(v[fHost]), v[fUser], v[fDatabase], v[fTLS]
 	return c, true
 }
@@ -248,7 +252,15 @@ func (a *App) saveForm(f *form) tea.Cmd {
 		if f.note = a.busy(f.old); f.note != "" {
 			return nil
 		}
-		old, conns[i] = conns[i], c
+		old = conns[i]
+		// Keep the settings that the form does not show.
+		switch wasFile, isFile := old.Driver == "sqlite", c.Driver == "sqlite"; {
+		case wasFile && isFile:
+			c.Host, c.Port, c.User, c.Database, c.TLS = old.Host, old.Port, old.User, old.Database, old.TLS
+		case !wasFile && !isFile:
+			c.Path = old.Path
+		}
+		conns[i] = c
 		if standard == f.old {
 			standard = c.Name
 		}
@@ -276,7 +288,8 @@ func (a *App) testForm(f *form) tea.Cmd {
 	f.note = "Testing…"
 	old, _ := a.w.Find(f.old)
 	cfg, oldCfg, password := a.config(c), a.config(old), f.values[fPassword]
-	lookup := f.stored && secretKey(cfg) != ""
+	// The store can have a password also before the form knows it.
+	lookup := !f.changed && secretKey(cfg) != "" && secretKey(oldCfg) != ""
 	if pw, known := a.passwords[secretKey(oldCfg)]; lookup && known {
 		password, lookup = pw, false
 	}
@@ -349,8 +362,9 @@ func (f *form) fieldView(at field, nameW, w int) string {
 		name, cursor = accent+bold+fit("▸ "+fieldNames[at], nameW)+reset, reverse+" "+reset
 	}
 	if fieldChoices[at] != nil {
+		v = cut(cleanCell(v), w-4)
 		if focused {
-			return name + reverse + "< " + v + " >" + reset + fit("", w-len(v)-4)
+			return name + reverse + "< " + v + " >" + reset + fit("", w-4-widths.StringWidth(v))
 		}
 		return name + fit("  "+v, w)
 	}

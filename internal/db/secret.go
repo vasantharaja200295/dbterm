@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -19,9 +20,24 @@ const secretService = "dbterm"
 // Windows ignores the letter case of a name, and the length has a limit.
 func SecretKey(c Config) string {
 	c = withDefaults(c)
-	host := strings.ToLower(c.Host)
 	// The quotes keep the values apart.
-	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q", c.Driver, host, c.Port, c.User, c.Database)))
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q", c.Driver, lowerHost(c.Host), c.Port, c.User, c.Database)))
+}
+
+// lowerHost changes only the letters A to Z. strings.ToLower also changes "İ"
+// to "i", and these are two different hosts. A host with a slash is the folder
+// of a PostgreSQL socket, and the letter case of a path can matter.
+func lowerHost(host string) []byte {
+	b := []byte(host)
+	if strings.ContainsAny(host, `/\`) {
+		return b
+	}
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return b
 }
 
 // GetPassword reads the password from the credential store. The store can show
@@ -53,10 +69,20 @@ func DeletePassword(c Config) error {
 	return err
 }
 
-// PasswordRefused tells if the server did not accept the user or the password.
+// PasswordRefused tells if the server did not accept the password. It looks at
+// all tries of a connect: the try with TLS can have a different cause than the
+// try without it. The PostgreSQL code 28000 does not count, because it has many
+// causes, for example no entry in pg_hba.conf.
 func PasswordRefused(err error) bool {
-	var pg *pgconn.PgError
-	var my *mysql.MySQLError
-	return errors.As(err, &pg) && strings.HasPrefix(pg.Code, "28") ||
-		errors.As(err, &my) && my.Number == 1045
+	switch err := err.(type) {
+	case *pgconn.PgError:
+		return err.Code == "28P01"
+	case *mysql.MySQLError:
+		return err.Number == 1045
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(err.Unwrap(), PasswordRefused)
+	case interface{ Unwrap() error }:
+		return PasswordRefused(err.Unwrap())
+	}
+	return false
 }

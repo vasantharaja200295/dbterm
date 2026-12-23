@@ -22,7 +22,6 @@ import (
 
 const (
 	minWidth, minHeight = 80, 20
-	closeLimit          = 3 * time.Second
 
 	bold    = "\x1b[1m"
 	dim     = "\x1b[2m"
@@ -30,6 +29,9 @@ const (
 	accent  = "\x1b[36m"
 	reset   = "\x1b[m"
 )
+
+// closeLimit is the time of a quit. The tests change it.
+var closeLimit = 3 * time.Second
 
 type panelID int
 
@@ -492,10 +494,15 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	s.opening = false
 	waits := s.running() && !s.run.started
 	key := secretKey(m.cfg)
+	// The user can give a newer password during the connect. It stays.
+	pw, has := a.passwords[key]
+	newer := has && pw != m.password
 	if m.err != nil { // the next use tries again
-		if key != "" && db.PasswordRefused(m.err) {
-			delete(a.passwords, key)
-			a.refused[key] = true
+		if db.PasswordRefused(m.err) {
+			if !newer {
+				delete(a.passwords, key)
+				a.refused[key] = true
+			}
 			m.err = refusedError(m.err)
 		}
 		s.schema.loading, s.schema.err = false, m.err.Error()
@@ -510,7 +517,7 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	if waits {
 		cmds = []tea.Cmd{a.start(s.run, s.db), cmds[0]}
 	}
-	if key != "" {
+	if key != "" && !newer {
 		a.passwords[key] = m.password
 		delete(a.refused, key)
 		if m.typed {
@@ -573,10 +580,13 @@ func (a *App) closeAll() func(...*sync.WaitGroup) {
 // Update handles one message.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m, ok := msg.(wsMsg); ok {
-		// A late connect still comes through, because it must close its
-		// database. connected does that.
-		if _, connect := m.msg.(connMsg); m.gen != a.gen && !connect {
-			return a, nil
+		if m.gen != a.gen {
+			switch m.msg.(type) {
+			case connMsg: // connected closes the late database
+			case storeMsg: // the user must see it, and the key is not of a workspace
+			default:
+				return a, nil
+			}
 		}
 		msg = m.msg
 	}
