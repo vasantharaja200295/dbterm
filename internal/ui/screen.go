@@ -462,7 +462,7 @@ var hints = map[panelID][]hint{
 	filesID:  {{"enter", "Open"}, {"r", "Run file"}, {"ctrl+n", "New"}, {"f5", "Refresh"}, {"ctrl+o", "Open folder"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	editorID: {{"ctrl+r", "Run"}, {"ctrl+l", "Run line"}, {"f5", "Run file"}, {"ctrl+space", "Complete"}, {"ctrl+s", "Save"}, {"ctrl+z", "Undo"}, {"alt+w", "Close tab"}, {"f7", "Smaller"}, {"f8", "Larger"}},
 	resultsID: {{"enter", "View"}, {"e", "Edit"}, {"a", "Add"}, {"d", "Delete"}, {"n", "NULL"}, {"u", "Undo"}, {"w", "Write"}, {"p", "SQL"},
-		{"y", "Copy"}, {"x", "Export"}, {"[", "Previous"}, {"]", "Next"}},
+		{"y", "Copy"}, {"x", "Export"}, {"[", "Back"}, {"]", "Next"}},
 }
 
 // legend shows the keys of the panel with the focus.

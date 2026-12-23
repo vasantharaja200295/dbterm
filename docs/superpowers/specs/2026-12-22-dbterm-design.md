@@ -20,9 +20,7 @@ The assumed reason is one fast tool for the user's own daily work **(call)**.
 
 ### Not in version 1
 
-ER diagrams, SSH tunnels, schema edit forms, other databases, syntax colors, a command-line run mode, file rename and file delete.
-
-Syntax colors are absent because the Bubbles text area has no support for them. Add them later with a custom editor view.
+ER diagrams, SSH tunnels, schema edit forms, other databases, a command-line run mode, file rename and file delete.
 
 ### Failures to prevent
 
@@ -44,19 +42,24 @@ The user approved the first way on 2026-12-22. The user also added workspaces, S
 ## 3. Screen
 
 ```
-┌ Files ───────────────┐┌ orders.sql* │ report.sql ──────────────────┐
-│ ▾ reports            ││ SELECT * FROM orders                       │
-│     monthly.sql      ││ WHERE status = 'open';                     │
-│   orders.sql         ││                                            │
-│   seed.sql           ││ SELECT count(*) FROM customers;            │
-├ Schema ──────────────┤├ Results  1/2  3 rows  12 ms ───────────────┤
-│ ▾ shop (postgres)    ││ id    customer   status   total            │
-│   ▾ tables           ││ 101   Asha       open     42.00            │
-│       customers      ││ 102   Ravi       paid *   18.50            │
-│       orders         ││ 103   Mei        open     77.25            │
-└──────────────────────┘└────────────────────────────────────────────┘
- shop-ws │ shop (postgres) │ TX open │ 1 change          f1 help
+ dbterm   shop-ws    Run   Run file   Stop   Save   New   Connections     ● shop
+╭──────────────────────╮╭────────────────────────────────────────────╮
+│ SCHEMA  shop         ││ orders.sql ● ✕   report.sql ✕   +          │
+│ ▾ tables             │├────────────────────────────────────────────┤
+│   ▸ customers        ││   1 SELECT * FROM orders                   │
+│   ▸ orders           ││   2 WHERE status = 'open';                 │
+│                      │╰────────────────────────────────────────────╯
+├──────────────────────┤╭ Results  1/2  3 rows  12 ms ───────────────╮
+│ FILES  shop-ws       ││ id    customer   status   total            │
+│ ▾ reports            ││ 101   Asha       open     42.00            │
+│     monthly.sql      ││ 102   Ravi       paid *   18.50            │
+│   orders.sql         ││ 103   Mei        open     77.25            │
+╰──────────────────────╯╰────────────────────────────────────────────╯
+ ctrl+r Run   ctrl+l Run line   f5 Run file       f6 Next pane  f1 Help
+ shop-ws │ shop (postgres) │ TX open │ 1 change            Ln 1, Col 8
 ```
+
+The user asked for this screen on 2026-12-23. One side bar has the Schema panel at the top and the Files panel below. The top bar, the tabs, the lists, the grid, the legend and the dialogs work with the mouse. The user can move the lines between the panels, and the app saves the sizes. The editor has line numbers and SQL colors. The icons come from a Nerd Font, and `DBTERM_ICONS=off` removes them.
 
 The status bar shows the workspace and the current connection. A long message can take their place until the next key.
 If a run changed the database (MySQL) or the search path (PostgreSQL) of the session, the status bar shows the new value directly after the connection: `shop (mysql) → final_two`. This part, `READ-ONLY`, `TX open` and the number of changes are always visible.
@@ -103,11 +106,11 @@ driver = "sqlite"
 path = "data/app.db"     # relative to the workspace
 ```
 
-The app does not connect when it opens a workspace. It connects when the user runs SQL or opens a schema node.
+The app connects to the current connection when it opens a workspace, and when the user changes the tab or the connection. Without a stored password, it waits for the user. It never connects because of a change in the text, and it does not open a SQLite file on a network path by itself.
 
 ## 5. SQL files
 
-- The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, `node_modules`, and folders that it cannot read. `f5` loads the list again.
+- The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, `node_modules`, `AppData`, `go/pkg`, and folders that it cannot read. `f5` loads the list again.
 - The user can create, open, edit and save files. Each open file has a tab. An asterisk shows unsaved text.
 - The editor has undo and redo. The Bubbles text area has neither, so the app keeps text snapshots.
 
@@ -257,15 +260,17 @@ The app refuses a write while the user has an open transaction. The user can set
 
 | Key | Action |
 |---|---|
-| `alt+1` to `alt+4` | Go to Files, Schema, Editor or Results |
-| `f6` | Go to the next panel |
+| `alt+1` to `alt+4` | Go to Schema, Files, Editor or Results |
+| `f6`, or `tab` outside the editor | Go to the next panel |
+| `f7` / `f8` | Make the panel smaller or larger |
+| `ctrl+b` | Hide or show the side bar |
 | `ctrl+s` / `ctrl+n` | Save / new file |
 | `ctrl+pgup` / `ctrl+pgdown` | Previous / next tab |
 | `alt+w` | Close the tab |
 | `ctrl+z` / `ctrl+y` | Undo / redo |
 | shift + arrows, `ctrl+g` | Select / select all |
 | `ctrl+t` | Connection list: pick, add, edit or delete |
-| `ctrl+o` | Switch workspace |
+| `ctrl+o` | Switch workspace, or open a folder |
 | `ctrl+space` | Autocomplete |
 | `alt+h` | History |
 | `alt+x` | Cancel the active query, write, export or table load |

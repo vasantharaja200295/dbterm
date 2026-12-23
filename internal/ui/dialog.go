@@ -231,6 +231,12 @@ func (a *App) drawDialog(lines []string) {
 	}
 	c := &canvas{a: a, w: width - 4}
 	title := d.draw(c, a.height-4)
+	top := 0
+	if len(c.lines)+6 <= a.height { // more space on a large screen
+		top = 1
+		c.lines = append([]string{strings.Repeat(" ", c.w)}, c.lines...)
+		c.blank()
+	}
 	rows := make([]string, 0, len(c.lines))
 	for _, line := range c.lines {
 		rows = append(rows, " "+line+" ")
@@ -239,10 +245,11 @@ func (a *App) drawDialog(lines []string) {
 	x, y := (a.width-width)/2, max((a.height-len(box))/2, 0)
 	overlay(lines, box, x, y, width)
 	for _, z := range c.zones {
-		z.x, z.y = z.x+x+2, z.y+y+1
+		z.x, z.y = z.x+x+2, z.y+y+1+top
 		a.zones = append(a.zones, z)
 	}
-	a.zone(rect{x + width - 5, y, 4, 1}, func(int, int) tea.Cmd { return a.key(keyPress("esc")) }, nil)
+	overlay(lines, []string{paint(th.accent, " ✕ ")}, x+width-5, y, 3)
+	a.zone(rect{x + width - 5, y, 3, 1}, func(int, int) tea.Cmd { return a.key(keyPress("esc")) }, nil)
 }
 
 // draw puts the dialog in the canvas, with h lines at most, and returns the

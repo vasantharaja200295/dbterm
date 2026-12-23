@@ -89,12 +89,8 @@ func (a *App) askConn() {
 		fixed = err.Error()
 	} else if name != "" {
 		fixed = "This file uses @conn " + name + ". Change the comment to use a different connection."
-		if _, known := a.lookup(name); known {
-			a.msg = fixed
-			return
-		}
 	}
-	// The user can add the connection of the comment in the list.
+	// The user can still add and edit connections in the list.
 	a.listConns(t.connKey, fixed)
 }
 
@@ -107,8 +103,11 @@ func (a *App) listConns(key, fixed string) {
 		all = append([]workspace.Connection{*a.temp}, all...)
 	}
 	question := "Use this connection:"
-	if len(all) == 0 {
+	switch {
+	case len(all) == 0:
 		question = "The workspace has no connections."
+	case fixed != "":
+		question = fixed
 	}
 	d := &dialog{title: "Connections", question: question,
 		hints: []hint{{"enter", "Use"}, {"a", "Add"}, {"e", "Edit"}, {"d", "Delete"}, {"esc", "Close"}}}

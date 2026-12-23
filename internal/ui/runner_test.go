@@ -529,10 +529,11 @@ func TestConnOrder(t *testing.T) {
 	conn("local")
 	send(a, "ctrl+t")
 	const refused = "This file uses @conn %s. Change the comment to use a different connection."
-	shows(t, a, fmt.Sprintf(refused, "local"))
-	if a.dialog != nil {
-		t.Fatal("ctrl+t opens the list")
+	if got := dialogText(a); got != fmt.Sprintf(refused, "local") {
+		t.Error(got)
 	}
+	send(a, "down", "enter")
+	conn("local") // the pick does not replace the comment
 
 	// With a problem in the comment, the list opens. The user can add the
 	// connection there, but a pick does not replace the comment.

@@ -27,6 +27,29 @@ With a SQLite file, the app does not restore or save the open tabs.
 
 Press `f1` for all keys. Outside the editor, `?` also shows the help.
 
+## Screen
+
+- The side bar has the tables of the current connection at the top, and the `.sql` files below.
+- Each open file has a tab. `✕` closes it, and `●` shows unsaved text.
+- The line above the status line shows the keys of the active panel.
+
+You can use the mouse or the keys:
+
+| Mouse | Keys | Action |
+|---|---|---|
+| Click a panel | `alt+1` to `alt+4`, `f6`, or `tab` outside the editor | Go to the panel |
+| Click a table or a file | `enter` | Show the rows, or open the file |
+| Click `▸` | `right` | Show the columns of a table |
+| Drag the line between two panels | `f7` / `f8` | Change the size of the panel |
+| Click a tab | `ctrl+pgup` / `ctrl+pgdown` | Change the tab |
+| Double click a cell | `enter` in Results | Show the full value |
+| Drag in the text | `shift` and the arrows | Select text |
+| | `ctrl+b` | Hide or show the side bar |
+
+The app saves the sizes of the panels. To select text with the terminal itself, hold `shift` in most terminals.
+
+The icons need a Nerd Font in the terminal. Without one, set the variable `DBTERM_ICONS` to `off`.
+
 ## First connection
 
 1. Press `ctrl+t`.
@@ -39,12 +62,16 @@ The app saves the password in the credential store of the system, not in a file.
 If the store is not available, the app asks for the password in each session.
 For PostgreSQL, the app does not read the `PG*` variables or `.pgpass`.
 
-The app does not connect when it starts. It connects when you run SQL, or when you press `enter` in the Schema panel.
+The app connects to the current connection when it starts, and when you change the tab or the connection.
+If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
 
 ## Workspace file
 
 A workspace is a folder. Its connections are in `.dbterm/workspace.toml`.
 The file has no passwords, so you can put it in Git.
+
+The file list does not show `node_modules`, `AppData`, `go/pkg`, and folders that start with a dot or `$`.
+Press `ctrl+o` to open a different folder.
 
 ```toml
 default = "shop"
@@ -170,7 +197,7 @@ Passwords are in Windows Credential Manager, the macOS Keychain or the Linux Sec
 
 1. A save from the connection form removes the comments of `workspace.toml`. If the file changed on disk, start dbterm again.
 2. The table view does not show changes of an open transaction in your session. It does not see limits that you set in the session (read-only, `SET ROLE`).
-3. Typing is slow in long files: up to about 0.1 s for each key at 2,000 lines, and 0.55 s at 10,000 lines. There are no syntax colors.
+3. Typing is slow in long files: up to about 0.1 s for each key at 2,000 lines, and 0.55 s at 10,000 lines.
 4. The history file has the SQL that you run, also passwords in SQL such as `CREATE USER`. The app writes it at the end of a run, with the last 50 statements of the run. The file grows without a limit.
 5. MySQL: after `USE`, `SET`, `CALL`, `EXECUTE`, `XA`, `COMMIT`, `ROLLBACK` or `DROP DATABASE`, a separate run of `SHOW WARNINGS`, `SHOW ERRORS`, `ROW_COUNT()` or `FOUND_ROWS()` can give a wrong result. In a transaction, the same occurs after most other statements. `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `REPLACE` and `SHOW` are correct. In one script the results are correct.
 6. MySQL: `ZEROFILL`, and `FLOAT` and `DOUBLE` with fixed decimals, show without the extra zeros. The export has the same text.

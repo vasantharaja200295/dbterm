@@ -850,6 +850,7 @@ func cutLeft(s string, w int) string {
 func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
 	t := a.tab()
 	if t == nil {
+		a.msg = "Open a file first"
 		return nil
 	}
 	switch k := m.String(); k {

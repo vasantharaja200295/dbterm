@@ -416,7 +416,8 @@ func (a *App) connectAuto() tea.Cmd {
 	c, ok := a.lookup(name)
 	// Windows sends the login of the user to the server of such a path, and the
 	// workspace can come from a different person.
-	remote := strings.HasPrefix(filepath.ToSlash(a.config(c).Path), "//")
+	path := strings.ReplaceAll(c.Path, `\`, "/")
+	remote := strings.HasPrefix(path, "//") || strings.HasPrefix(path, "/??")
 	if !ok || a.conns[name] != nil || remote {
 		return nil
 	}
