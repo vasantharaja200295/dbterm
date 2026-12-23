@@ -40,8 +40,8 @@ func run(args []string) int {
 		store = workspace.OpenStore(filepath.Join(dir, "dbterm"))
 	}
 	app := ui.New(w, openFile, sqlitePath, store)
-	app.AutoConnect = true
-	if _, err := tea.NewProgram(app).Run(); err != nil {
+	app.Auto = true
+	if _, err := tea.NewProgram(app, tea.WithFilter(filter)).Run(); err != nil {
 		return fail(1, err.Error())
 	}
 	return 0

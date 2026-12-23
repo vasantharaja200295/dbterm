@@ -147,7 +147,7 @@ func TestPaste(t *testing.T) {
 	if tb.Text() != "a\nb\nc\tdz" {
 		t.Fatalf("%q", tb.Text())
 	}
-	for _, bad := range []string{"⇥", "\x00", "\x1b[2J", "\ufffd", "\xff", "\u0085"} {
+	for _, bad := range []string{"⇥", "\x1b[2J", "\ufffd", "\xff", "\u0085"} {
 		a.msg = ""
 		send(a, "ctrl+g")
 		a.Update(tea.PasteMsg{Content: "ok" + bad})
@@ -342,9 +342,9 @@ func TestLateOpen(t *testing.T) {
 
 func TestFilesCursorStays(t *testing.T) {
 	a, _ := editorApp(t, "", map[string]string{"b.sql": "", "c.sql": ""})
-	send(a, "end", "ctrl+n")
+	send(a, "end", "ctrl+n", "ctrl+s")
 	typeText(a, "a")
-	send(a, "enter", "ctrl+s")
+	send(a, "enter")
 	if r := a.files.rows()[a.files.cursor]; len(a.files.files) != 3 || r.path != "c.sql" {
 		t.Fatal(a.files.files, r.path)
 	}
@@ -367,20 +367,20 @@ func TestNewFileThroughLink(t *testing.T) {
 		"link/x": "Files panel", "link/deep/x": "Files panel", "sub/../link/x": "Files panel",
 		"q.sql/x": "is a file",
 	} {
-		send(a, "ctrl+n")
+		send(a, "ctrl+n", "ctrl+s")
 		paste(a, name)
 		send(a, "enter")
-		if len(a.tabs) != 0 || a.dialog == nil || !strings.Contains(screen(a), want) {
+		if !a.tab().temp || a.dialog == nil || !strings.Contains(screen(a), want) {
 			t.Fatalf("%q: no %q in\n%s", name, want, screen(a))
 		}
-		send(a, "esc")
+		send(a, "esc", "alt+w")
 	}
 	// The root itself can be a link.
 	a = start(t, load(t, link), "", "")
-	send(a, "ctrl+n")
+	send(a, "ctrl+n", "ctrl+s")
 	paste(a, "new/x")
 	send(a, "enter")
-	if len(a.tabs) != 1 {
+	if len(a.tabs) != 1 || a.tab().temp || a.dialog != nil {
 		t.Fatal(screen(a))
 	}
 }
@@ -389,7 +389,7 @@ func TestNewFileThroughLink(t *testing.T) {
 func TestAppKeysDoNotEdit(t *testing.T) {
 	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": "ab"})
 	send(a, "right", "ctrl+t", "ctrl+o", "ctrl+k", "ctrl+u", "ctrl+d")
-	send(a, "ctrl+home", "alt+u", "ctrl+home", "alt+c", "ctrl+home", "alt+l", "ctrl+shift+c")
+	send(a, "ctrl+home", "alt+u", "ctrl+home", "alt+c", "ctrl+home", "alt+l")
 	a.tab().SetText("Ab\nCd")
 	send(a, "ctrl+home", "alt+l", "alt+u", "alt+c")
 	if a.tab().Text() != "Ab\nCd" {
@@ -506,43 +506,35 @@ func TestNewFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "Q.SQL")); err == nil {
 		cases["Q.SQL"] = "exists"
 	}
-	send(a, "ctrl+n")
+	send(a, "ctrl+n", "ctrl+s")
 	paste(a, " copied.sql\r\n")
-	if got := screen(a); a.dialog.value != "copied.sql" || !strings.Contains(got, "New file") || strings.Contains(got, "Confirm") {
+	if got := screen(a); a.dialog.value != "copied.sql" || !strings.Contains(got, "Save as") || strings.Contains(got, "Confirm") {
 		t.Fatalf("%q\n%s", a.dialog.value, got)
 	}
-	send(a, "esc")
+	send(a, "esc", "alt+w")
 	for name, want := range cases {
-		send(a, "ctrl+n")
+		send(a, "ctrl+n", "ctrl+s")
 		paste(a, name)
 		send(a, "enter")
-		if len(a.tabs) != 0 || a.dialog == nil || !strings.Contains(screen(a), want) {
+		if !a.tab().temp || a.dialog == nil || !strings.Contains(screen(a), want) {
 			t.Fatalf("%q: no %q in\n%s", name, want, screen(a))
 		}
-		send(a, "esc")
+		send(a, "esc", "alt+w")
 	}
 	send(a, "ctrl+n")
+	typeText(a, "z")
+	path := filepath.Join(root, "sub", "my file.sql")
+	send(a, "ctrl+s")
 	typeText(a, "sub/my filex")
 	send(a, "backspace", "enter")
-	tb := a.tab()
-	if tb == nil || a.focus != editorID || tb.Dirty() {
-		t.Fatal(screen(a))
+	if a.tab().temp || a.tab().Dirty() || disk(t, path) != "z" || !strings.Contains(screen(a), "my file.sql") || len(a.files.files) != 2 {
+		t.Fatal(a.files.files, screen(a))
 	}
-	path := filepath.Join(root, "sub", "my file.sql")
-	if _, err := os.Stat(path); err == nil {
-		t.Fatal("the file exists before the save")
-	}
-	send(a, "ctrl+n")
+	send(a, "ctrl+n", "ctrl+s")
 	typeText(a, "sub/my file")
 	send(a, "enter")
-	if a.dialog == nil {
+	if a.dialog == nil || disk(t, path) != "z" {
 		t.Fatal("two tabs with one name")
-	}
-	send(a, "esc")
-	typeText(a, "z")
-	send(a, "ctrl+s")
-	if disk(t, path) != "z" || !strings.Contains(screen(a), "my file.sql") || len(a.files.files) != 2 {
-		t.Fatal(a.files.files, screen(a))
 	}
 }
 

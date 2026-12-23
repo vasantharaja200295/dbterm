@@ -23,17 +23,30 @@ type areas struct {
 
 const minSide, minRight = 20, 40
 
+// gap is the number of empty rows after the top bar, and before the status line.
+// A small window has no space for them.
+func (a *App) gap() int {
+	if a.height < 32 {
+		return 0
+	}
+	return 1
+}
+
+// body is the height of the panels: without the top bar, the legend, the status
+// line and the gaps.
+func (a *App) body() int { return a.height - 3 - 2*a.gap() }
+
 // areas computes the places from the size of the window and of the panels.
 func (a *App) areas() areas {
 	var r areas
-	body := a.height - 3 // the top bar, the legend and the status line
+	top, body := 1+a.gap(), a.body()
 	if !a.hidden {
 		side := a.layout.Side
 		if side == 0 {
 			side = min(max(a.width/4, 26), 44)
 		}
 		side = max(min(side, a.width-minRight), minSide)
-		r.side = rect{0, 1, side, body}
+		r.side = rect{0, top, side, body}
 		// Each list has a row with its name, and there is a line between them.
 		percent := a.layout.Schema
 		if percent == 0 {
@@ -41,7 +54,7 @@ func (a *App) areas() areas {
 		}
 		rows := body - 2 - 3
 		schema := max(min(rows*percent/100, rows-2), 2)
-		r.schema = rect{1, 3, side - 2, schema}
+		r.schema = rect{1, top + 2, side - 2, schema}
 		r.schemaDiv = r.schema.y + schema
 		r.files = rect{1, r.schemaDiv + 2, side - 2, rows - schema}
 	}
@@ -51,11 +64,11 @@ func (a *App) areas() areas {
 	}
 	x, w := r.side.w, a.width-r.side.w
 	h := max(min(body*percent/100, body-5), 6)
-	r.editor = rect{x, 1, w, h}
-	r.editorTabs = 2
-	r.text = rect{x + 1, 4, w - 2, h - 4}
-	r.results = rect{x, 1 + h, w, body - h}
-	r.grid = rect{x + 1, 2 + h, w - 2, body - h - 2}
+	r.editor = rect{x, top, w, h}
+	r.editorTabs = top + 1
+	r.text = rect{x + 1, top + 3, w - 2, h - 4}
+	r.results = rect{x, top + h, w, body - h}
+	r.grid = rect{x + 1, top + h + 1, w - 2, body - h - 2}
 	return r
 }
 
@@ -88,7 +101,7 @@ func (a *App) setSide(w int) {
 
 // setEditor sets the height of the editor box in rows.
 func (a *App) setEditor(h int) {
-	body := a.height - 3
+	body := a.body()
 	h = max(min(h, body-5), 6)
 	a.layout.Editor = (h*100 + body - 1) / body // areas rounds down
 	a.resize()
@@ -137,6 +150,12 @@ func (a *App) screen() []string {
 	r, c := a.areas(), a.shown()
 	lines := make([]string, 1, a.height)
 	lines[0] = a.topBar(c)
+	gap := func() {
+		for range a.gap() {
+			lines = append(lines, strings.Repeat(" ", a.width))
+		}
+	}
+	gap()
 
 	right := append(a.editorBox(c, r), a.resultsBox(c, r)...)
 	if a.hidden {
@@ -149,7 +168,7 @@ func (a *App) screen() []string {
 	// The lines between the panels move with the mouse. These zones come last,
 	// so they are above the panels.
 	if !a.hidden {
-		a.zone(rect{r.side.w - 1, 1, 2, r.side.h}, func(int, int) tea.Cmd {
+		a.zone(rect{r.side.w - 1, r.side.y, 2, r.side.h}, func(int, int) tea.Cmd {
 			a.drag = func(x, _ int, _ bool) { a.setSide(x + 1) }
 			return nil
 		}, nil)
@@ -165,7 +184,9 @@ func (a *App) screen() []string {
 		a.drag = func(_, y int, _ bool) { a.setEditor(y - r.editor.y) }
 		return nil
 	}, nil)
-	return append(lines, a.legend(), a.status(c))
+	lines = append(lines, a.legend())
+	gap()
+	return append(lines, a.status(c))
 }
 
 // strip builds one screen line from parts, and makes the parts clickable.
@@ -207,8 +228,8 @@ func (a *App) topBar(c shownConn) string {
 	inEditor := func(k string) func() tea.Cmd {
 		return func() tea.Cmd { a.focus = editorID; return a.key(keyPress(k)) }
 	}
-	s.add(th.barName, " "+icons.app+"dbterm ", a.press("f1"))
-	s.add(th.bar, " "+icons.workspace+safe(filepath.Base(a.w.Root), 20)+"  ", a.press("ctrl+o"))
+	s.add(th.bar+th.accent+bold, " "+icons.app+"dbterm  ", a.press("f1"))
+	s.add(th.bar, icons.workspace+safe(filepath.Base(a.w.Root), 20)+"   ", a.press("ctrl+o"))
 
 	state, name := th.muted, "No connection"
 	switch {
@@ -227,25 +248,31 @@ func (a *App) topBar(c shownConn) string {
 	}
 	conn := name + " "
 	rightW := 3 + widths.StringWidth(icons.conn+conn)
-	for _, b := range []struct {
+	type button struct {
 		icon, label string
 		click       func() tea.Cmd
-	}{
+	}
+	if d := c.state.db; d != nil && d.TxOpen() { // the user must see these two
+		if !d.TxFailed() {
+			s.add(th.bar+th.ok+bold, icons.commit+"Commit   ", a.press("alt+c"))
+		}
+		s.add(th.bar+th.bad+bold, icons.rollBack+"Roll back   ", a.press("alt+r"))
+	}
+	for _, b := range []button{
+		{icons.add, "New", a.press("alt+n")},
 		{icons.run, "Run", inEditor("ctrl+r")},
 		{icons.runFile, "Run file", inEditor("f5")},
 		{icons.stop, "Stop", a.press("alt+x")},
 		{icons.save, "Save", a.press("ctrl+s")},
-		{icons.add, "New", a.press("ctrl+n")},
 		{icons.conn, "Connections", a.press("ctrl+t")},
 		{icons.history, "History", a.press("alt+h")},
 		{icons.help, "Help", a.press("f1")},
 	} {
-		text := " " + b.icon + b.label + " "
-		if s.used+widths.StringWidth(text)+1+rightW > s.w {
+		if s.used+widths.StringWidth(b.icon+b.label)+3+rightW > s.w {
 			break // the legend and the help have all keys
 		}
-		s.add(th.barButton, text, b.click)
-		s.add(th.bar, " ", nil)
+		s.add(th.bar+th.accent, b.icon, b.click)
+		s.add(th.bar, b.label+"   ", b.click)
 	}
 	return s.end(th.bar, func(s *strip) {
 		s.add(th.bar+state, " ● ", a.press("ctrl+t"))
@@ -280,7 +307,11 @@ func (a *App) sideBox(c shownConn, r areas) []string {
 	if c.Name != "" {
 		detail += " (" + c.Driver + ")"
 	}
-	rows := []string{a.listTitle(schemaID, r.schema.y-1, w, "SCHEMA", detail, hint{"f5", icons.refresh})}
+	buttons := []hint{{"f5", icons.refresh}}
+	if c.state.db != nil {
+		buttons = append([]hint{{"f9", icons.disconnect}}, buttons...)
+	}
+	rows := []string{a.listTitle(schemaID, r.schema.y-1, w, "SCHEMA", detail, buttons...)}
 	rows = append(rows, pad(c.schemaView(w, r.schema.h, a.focus == schemaID), w, r.schema.h)...)
 	rows = append(rows, "")
 	rows = append(rows, a.listTitle(filesID, r.files.y-1, w, "FILES", filepath.Base(a.w.Root),
@@ -458,7 +489,7 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 type hint struct{ key, label string }
 
 var hints = map[panelID][]hint{
-	schemaID: {{"enter", "Open rows"}, {"right", "Columns"}, {"i", "Structure"}, {"f5", "Refresh"}, {"ctrl+t", "Connections"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
+	schemaID: {{"enter", "Open rows"}, {"right", "Columns"}, {"i", "Structure"}, {"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	filesID:  {{"enter", "Open"}, {"r", "Run file"}, {"ctrl+n", "New"}, {"f5", "Refresh"}, {"ctrl+o", "Open folder"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	editorID: {{"ctrl+r", "Run"}, {"ctrl+l", "Run line"}, {"f5", "Run file"}, {"ctrl+space", "Complete"}, {"ctrl+s", "Save"}, {"ctrl+z", "Undo"}, {"alt+w", "Close tab"}, {"f7", "Smaller"}, {"f8", "Larger"}},
 	resultsID: {{"enter", "View"}, {"e", "Edit"}, {"a", "Add"}, {"d", "Delete"}, {"n", "NULL"}, {"u", "Undo"}, {"w", "Write"}, {"p", "SQL"},
@@ -467,7 +498,8 @@ var hints = map[panelID][]hint{
 
 // legend shows the keys of the panel with the focus.
 func (a *App) legend() string {
-	s := &strip{a: a, y: a.height - 2, w: a.width}
+	s := &strip{a: a, y: a.height - 2 - a.gap(), w: a.width}
+	s.add("", " ", nil)
 	global := []hint{{"f6", "Next pane"}, {"f1", "Help"}, {"ctrl+q", "Quit"}}
 	rightW := hintsWidth(global)
 	a.addHints(s, hints[a.focus], rightW)
@@ -477,7 +509,7 @@ func (a *App) legend() string {
 func hintsWidth(hs []hint) int {
 	w := 0
 	for _, h := range hs {
-		w += widths.StringWidth(h.key+h.label) + 5
+		w += widths.StringWidth(h.key+h.label) + 4
 	}
 	return w
 }
@@ -488,8 +520,8 @@ func (a *App) addHints(s *strip, hs []hint, keep int) {
 		if s.used+hintsWidth([]hint{h})+keep > s.w {
 			return
 		}
-		s.add(th.chip, " "+h.key+" ", a.press(h.key))
-		s.add("", " "+h.label+"  ", a.press(h.key))
+		s.add(th.chip, h.key, a.press(h.key))
+		s.add(th.muted, " "+h.label+"   ", a.press(h.key))
 	}
 }
 
@@ -538,6 +570,9 @@ func (a *App) status(c shownConn) string {
 		}
 		if c.state.db != nil && c.state.db.TxOpen() {
 			state += " │ TX open"
+			if c.state.db.TxFailed() {
+				state += ", failed"
+			}
 		}
 		if c.state.running() || c.state.export != nil {
 			state += " │ running"
@@ -602,7 +637,7 @@ func keyPress(name string) tea.KeyPressMsg {
 	}
 	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace,
 		"up": tea.KeyUp, "down": tea.KeyDown, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "left": tea.KeyLeft, "right": tea.KeyRight,
-		"f1": tea.KeyF1, "f5": tea.KeyF5, "f6": tea.KeyF6, "f7": tea.KeyF7, "f8": tea.KeyF8}
+		"f1": tea.KeyF1, "f5": tea.KeyF5, "f6": tea.KeyF6, "f7": tea.KeyF7, "f8": tea.KeyF8, "f9": tea.KeyF9}
 	if code, ok := codes[name]; ok {
 		k.Code = code
 		return tea.KeyPressMsg(k)

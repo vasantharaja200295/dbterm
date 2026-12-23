@@ -215,8 +215,8 @@ func (c *canvas) keys(hs []hint) {
 		if x+w > c.w {
 			break
 		}
-		c.zone(x, w-2, 1, func(int, int) tea.Cmd { return c.a.key(keyPress(h.key)) }, nil)
-		b.WriteString(paint(th.chip, " "+h.key+" ") + " " + h.label + "  ")
+		c.zone(x, w-3, 1, func(int, int) tea.Cmd { return c.a.key(keyPress(h.key)) }, nil)
+		b.WriteString(paint(th.chip, h.key) + paint(th.muted, " "+h.label) + "   ")
 		x += w
 	}
 	c.add(b.String() + strings.Repeat(" ", c.w-x))
@@ -322,7 +322,7 @@ func (d *dialog) draw(c *canvas, h int) string {
 			if on {
 				return paint(th.selected, text)
 			}
-			return paint(th.barButton, text)
+			return paint(th.button, text)
 		}
 		const yes, no = "  Yes  ", "  No  "
 		line := button(0, yes, "y", d.onYes) + "  " + button(len(yes)+2, no, "n", !d.onYes)

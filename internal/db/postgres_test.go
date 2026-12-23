@@ -345,3 +345,39 @@ SELECT 7`
 		t.Errorf("the call gives %q", got)
 	}
 }
+
+// A script that starts a transaction and fails leaves no failed transaction.
+// A transaction of an earlier run stays, because the next statement of the user
+// must not run outside of it.
+func TestPostgresFailedTransaction(t *testing.T) {
+	d, ctx := open(t, dockerConfig(t, "postgres"), testPassword), context.Background()
+	script := func(texts ...string) (last Result) {
+		var ss []sqltext.Statement
+		for _, s := range texts {
+			ss = append(ss, stmt(s))
+		}
+		d.RunAll(ctx, ss, 0, func(_ int, r Result) { last = r })
+		return last
+	}
+	r := script("BEGIN", "CREATE TABLE failed_tx (i int)", "SELECT nothing()")
+	if r.Err == nil || !strings.HasSuffix(r.Err.Error(), "The transaction is rolled back.") || d.TxOpen() || d.TxFailed() {
+		t.Fatal(r.Err, d.TxOpen(), d.TxFailed())
+	}
+	if r := script("SELECT to_regclass('failed_tx') IS NULL"); r.Err != nil || r.Rows[0][0].Text != "true" {
+		t.Fatal(r)
+	}
+
+	script("BEGIN")
+	if r := script("SELECT nothing()"); r.Err == nil || !d.TxOpen() || !d.TxFailed() {
+		t.Fatal(r.Err, d.TxOpen(), d.TxFailed())
+	}
+	if r := script("SELECT 1"); !RefusedByTx(r.Err) || !d.TxFailed() {
+		t.Fatal(r.Err)
+	}
+	if r := script("ROLLBACK"); r.Err != nil || d.TxOpen() || d.TxFailed() {
+		t.Fatal(r.Err, d.TxOpen())
+	}
+	if r := script("SELECT 1"); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+}

@@ -34,7 +34,7 @@ func keyMsg(s string) tea.KeyPressMsg {
 	}
 	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab,
 		"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight,
-		"space": tea.KeySpace, "delete": tea.KeyDelete, "backspace": tea.KeyBackspace, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f5": tea.KeyF5, "f6": tea.KeyF6}
+		"space": tea.KeySpace, "delete": tea.KeyDelete, "backspace": tea.KeyBackspace, "home": tea.KeyHome, "end": tea.KeyEnd, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "f5": tea.KeyF5, "f6": tea.KeyF6, "f7": tea.KeyF7, "f8": tea.KeyF8, "f9": tea.KeyF9, "f1": tea.KeyF1}
 	if code, ok := codes[s]; ok {
 		k.Code = code
 		if code == tea.KeySpace && k.Mod == 0 {
@@ -151,7 +151,7 @@ func ordersDB(t *testing.T) string {
 func TestSizeAndFocus(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", "")
 	got := screen(a)
-	for _, want := range []string{"FILES", "SCHEMA", "Results", "No connection", "Click a file", "ctrl+q  Quit"} {
+	for _, want := range []string{"FILES", "SCHEMA", "Results", "No connection", "Click a file", "ctrl+q Quit"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}

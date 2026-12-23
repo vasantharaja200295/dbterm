@@ -205,6 +205,11 @@ func (postgresDialect) txOpen(conn *sql.Conn) bool {
 	return c != nil && c.Conn.Conn().PgConn().TxStatus() != 'I'
 }
 
+func (postgresDialect) txFailed(conn *sql.Conn) bool {
+	c := rawPg(conn)
+	return c != nil && c.Conn.Conn().PgConn().TxStatus() == 'E'
+}
+
 func (postgresDialect) withAffected(_ context.Context, conn *sql.Conn) (int64, error) {
 	if c := rawPg(conn); c != nil {
 		return c.affected, nil

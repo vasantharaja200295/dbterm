@@ -342,7 +342,7 @@ func TestExactText(t *testing.T) {
 	rows(a, "orders")
 	at(a, 1, 3)
 	send(a, "e")
-	shows(t, a, "two", "lines", "ctrl+s  Accept")
+	shows(t, a, "two", "lines", "ctrl+s Accept")
 	send(a, "enter") // a new line, not the end
 	if a.dialog == nil {
 		t.Fatal("enter accepts a value with two lines")
@@ -584,7 +584,7 @@ func TestLateSessionTable(t *testing.T) {
 	cmd = begin()
 	send(a, "ctrl+t")
 	a.dialog.cursor = 0
-	for a.dialog.items[a.dialog.cursor] != "local (sqlite)" {
+	for !strings.HasPrefix(a.dialog.items[a.dialog.cursor], "local (sqlite)") {
 		a.dialog.cursor++
 	}
 	send(a, "d", "y")
@@ -907,7 +907,7 @@ func TestDuringWrite(t *testing.T) {
 		t.Error("a new run or table", screen(a))
 	}
 	send(a, "ctrl+t")
-	for a.dialog.items[a.dialog.cursor] != "local (sqlite)" {
+	for !strings.HasPrefix(a.dialog.items[a.dialog.cursor], "local (sqlite)") {
 		a.dialog.key("down", 3, 3)
 	}
 	send(a, "d")
@@ -1020,7 +1020,7 @@ func TestLoseChangesAsks(t *testing.T) {
 	}
 	pickLocal := func() {
 		send(a, "ctrl+t")
-		for a.dialog.items[a.dialog.cursor] != "local (sqlite)" {
+		for !strings.HasPrefix(a.dialog.items[a.dialog.cursor], "local (sqlite)") {
 			a.dialog.cursor = (a.dialog.cursor + 1) % len(a.dialog.items)
 		}
 	}
@@ -1245,8 +1245,8 @@ func TestCopyCell(t *testing.T) {
 	a.tab().SetText("a\tb")
 	clip.text = "before"
 	send(a, "alt+3", "ctrl+c")
-	if clip.text != "before" {
-		t.Error("a copy without a selection")
+	if clip.text != "a\tb\n" {
+		t.Error("a copy without a selection takes the line")
 	}
 	send(a, "ctrl+g", "ctrl+c")
 	if clip.text != "a\tb" || a.tab().Text() != "a\tb" {

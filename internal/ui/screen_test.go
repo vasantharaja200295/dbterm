@@ -97,7 +97,7 @@ func TestMouse(t *testing.T) {
 	if a.active != 0 {
 		t.Fatal("the tab", a.active)
 	}
-	clickOn(t, a, " Run file ")
+	clickOn(t, a, "Run file")
 	if got := logged(t, a, "local"); got != "mouse" {
 		t.Fatalf("%q", got)
 	}
@@ -116,7 +116,7 @@ func TestMouse(t *testing.T) {
 	}
 
 	// A list, and a click beside a dialog.
-	clickOn(t, a, " Connections ")
+	clickOn(t, a, "Connections")
 	clickAt(a, 0, 5)
 	if a.dialog == nil {
 		t.Fatal("a click beside the dialog does something")
@@ -125,7 +125,7 @@ func TestMouse(t *testing.T) {
 	if a.dialog != nil || a.current() != "other" {
 		t.Fatal(a.current())
 	}
-	clickOn(t, a, "f1  Help")
+	clickOn(t, a, "f1 Help")
 	if a.dialog == nil || a.dialog.title != "Help" {
 		t.Fatal("no help")
 	}
@@ -133,7 +133,7 @@ func TestMouse(t *testing.T) {
 	if a.dialog.body.cursor != wheelRows {
 		t.Error("the wheel", a.dialog.body.cursor)
 	}
-	clickOn(t, a, "esc  Close")
+	clickOn(t, a, "esc Close")
 	if a.dialog != nil {
 		t.Error("close")
 	}
@@ -142,13 +142,13 @@ func TestMouse(t *testing.T) {
 func TestMouseForm(t *testing.T) {
 	a := connApp(t, "")
 	send(a, "ctrl+t")
-	clickOn(t, a, "a  Add")
+	clickOn(t, a, "a New")
 	clickOn(t, a, " sqlite ")
 	clickOn(t, a, "Name")
 	typeText(a, "mine")
 	clickOn(t, a, "Path")
 	typeText(a, "x.db")
-	clickOn(t, a, "enter  Save")
+	clickOn(t, a, "enter Save")
 	if c, ok := a.w.Find("mine"); !ok || c.Driver != "sqlite" || c.Path != "x.db" {
 		t.Error(c, screen(a))
 	}
@@ -304,7 +304,7 @@ func TestRandomMouse(t *testing.T) {
 			a.Update(tea.WindowSizeMsg{Width: 80 + random.IntN(100), Height: 20 + random.IntN(30)})
 		}
 		x, y := random.IntN(a.width), random.IntN(a.height)
-		if y == a.height-2 && x > a.width/2 || a.quitting { // not quit
+		if y == a.height-2-a.gap() && x > a.width/2 || a.quitting { // not quit
 			continue
 		}
 		switch random.IntN(5) {
@@ -327,7 +327,7 @@ func TestAutoConnect(t *testing.T) {
 	root := folder(t, map[string]string{"o.sql": "-- @conn other"})
 	w := load(t, root)
 	a := New(w, "", "", nil)
-	a.AutoConnect = true
+	a.Auto = true
 	cmd := a.Init()
 	_, next := a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	settle(a, tea.Batch(cmd, next))
@@ -343,14 +343,12 @@ func TestAutoConnect(t *testing.T) {
 
 	// The app does not connect because of a letter in the text.
 	b := New(load(t, root), "", "", nil)
-	b.AutoConnect = true
+	b.Auto = true
 	cmd = b.Init()
 	b.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	settle(b, cmd)
 	t.Cleanup(func() { b.dialog = nil; send(b, "ctrl+q", "y") })
 	send(b, "ctrl+n")
-	typeText(b, "n")
-	send(b, "enter")
 	typeText(b, "-- @conn other")
 	if b.conns["other"] != nil {
 		t.Error("the text opens a connection")
@@ -361,7 +359,7 @@ func TestAutoConnect(t *testing.T) {
 func TestAutoConnectPassword(t *testing.T) {
 	s := newServer(t, secret)
 	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
-	a.AutoConnect = true
+	a.Auto = true
 	settle(a, a.connectAuto())
 	if a.dialog != nil || s.got() != "" {
 		t.Fatal("the app asks by itself", s.got())
@@ -380,7 +378,7 @@ func TestAutoConnectPassword(t *testing.T) {
 	// The path of a file on a different computer.
 	b := New(&workspace.Workspace{Root: t.TempDir(), Default: "x", Connections: []workspace.Connection{
 		{Name: "x", Driver: "sqlite", Path: `\\evil.example\share\a.db`}}}, "", "", nil)
-	b.AutoConnect = true
+	b.Auto = true
 	if b.connectAuto() != nil {
 		t.Error("the app opens a file on the network")
 	}
@@ -490,5 +488,220 @@ func TestOpenFolder(t *testing.T) {
 	send(a, "enter")
 	if !strings.HasPrefix(a.msg, "Cannot switch") || !workspace.SameRoot(a.w.Root, other) {
 		t.Error(a.msg)
+	}
+}
+
+// The New button has all that the user can add.
+func TestNewMenu(t *testing.T) {
+	a := startStore(t, folder(t, nil), "", "", t.TempDir())
+	for i, title := range []string{"-", "", "Open a folder"} {
+		clickOn(t, a, "New")
+		shows(t, a, "SQL file", "Connection", "Workspace")
+		x, y := find(t, a, "SQL file")
+		clickAt(a, x, y+i)
+		if title == "-" {
+			if a.dialog != nil || !a.tab().temp {
+				t.Fatal("no temporary tab")
+			}
+			continue
+		}
+		if a.dialog == nil || a.dialog.title != title || (a.dialog.form != nil) != (title == "") {
+			t.Fatal(i, screen(a))
+		}
+		send(a, "esc")
+	}
+}
+
+func TestDisconnect(t *testing.T) {
+	root := folder(t, map[string]string{"q.sql": "BEGIN; INSERT INTO log VALUES ('x')", "z.sql": "SELECT 1"})
+	a := New(load(t, root), "", "", nil)
+	a.Auto = true
+	settle(a, a.Init())
+	_, cmd := a.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	settle(a, cmd)
+	t.Cleanup(func() { a.dialog = nil; send(a, "ctrl+q") })
+	shows(t, a, "log")
+	first := a.view().db
+	send(a, "f9")
+	shows(t, a, "Not connected", "Disconnected from local")
+	if _, err := first.Tables(t.Context()); err == nil {
+		t.Error("the database is open")
+	}
+	send(a, "f9")
+	shows(t, a, "The connection is not open")
+	openTabs(a, "z.sql") // a new tab does not connect again
+	if a.conns["local"] != nil {
+		t.Fatal("the app connects again by itself")
+	}
+
+	// An open transaction asks.
+	openTabs(a, "q.sql")
+	send(a, "f5")
+	db := a.view().db
+	send(a, "ctrl+t", "x")
+	if got := dialogText(a); got != "Disconnect from local? The open transaction will roll back." {
+		t.Fatal(got)
+	}
+	send(a, "n")
+	if a.view().db != db || !db.TxOpen() {
+		t.Fatal("no disconnects")
+	}
+	send(a, "f9", "y")
+	if a.conns["local"] != nil || logged(t, a, "local") != "" {
+		t.Error("yes")
+	}
+	send(a, "alt+1", "enter")
+	shows(t, a, "log")
+
+	// The button in the panel.
+	x, y := find(t, a, "SCHEMA")
+	clickAt(a, x+a.areas().side.w-5, y)
+	if a.conns["local"] != nil {
+		t.Error("the button", screen(a))
+	}
+}
+
+func TestDisconnectBusy(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log " + sqliteSlowRows}, "q.sql")
+	send(a, "alt+1", "enter", "alt+3")
+	_, cmd := a.Update(keyMsg("f5"))
+	run := background(cmd)
+	send(a, "f9")
+	if !strings.Contains(a.msg, "is busy") || a.conns["local"] == nil {
+		t.Error(a.msg)
+	}
+	send(a, "alt+x")
+	a.Update(<-run)
+}
+
+// With an open transaction, an empty tree tells why.
+func TestTablesInTransaction(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "q.sql"), "")
+	makeDB(t, filepath.Join(root, "e.db"), "CREATE TABLE x(i)", "DROP TABLE x")
+	a := start(t, load(t, root), "", filepath.Join(root, "e.db"))
+	openTabs(a, "q.sql")
+	send(a, "alt+1", "enter")
+	shows(t, a, "No tables")
+	hides(t, a, "Commit")
+	execute(a, "BEGIN; CREATE TABLE made (i)")
+	shows(t, a, "A transaction is open", "Roll back")
+	clickOn(t, a, "Commit")
+	shows(t, a, "made")
+	hides(t, a, "TX open", "Roll back")
+	execute(a, "BEGIN; CREATE TABLE other (i)")
+	clickOn(t, a, "Roll back")
+	hides(t, a, "TX open")
+	if n := len(a.view().schema.tables); n != 1 {
+		t.Error(n, "tables")
+	}
+	send(a, "alt+r")
+	shows(t, a, "No transaction is open")
+}
+
+// The user can run SQL without a file, and give it a name later.
+func TestTempTab(t *testing.T) {
+	root, dir := folder(t, map[string]string{"q.sql": "SELECT 1"}), t.TempDir()
+	open := func() *App {
+		a := New(load(t, root), "", "", workspace.OpenStore(dir))
+		a.Auto = true
+		cmd := a.Init()
+		_, next := a.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+		settle(a, tea.Batch(cmd, next))
+		return a
+	}
+	a := open()
+	if a.tab() == nil || !a.tab().temp || a.focus != editorID {
+		t.Fatal("no place to type", screen(a))
+	}
+	typeText(a, "INSERT INTO log VALUES ('temp')")
+	send(a, "esc", "f5")
+	if got := logged(t, a, "local"); got != "temp" {
+		t.Fatalf("%q", got)
+	}
+	send(a, "ctrl+n")
+	typeText(a, "SELECT 'zwei'")
+	send(a, "left", "esc")
+	want := a.tab().Text()
+	if !send(a, "ctrl+q") {
+		t.Fatal("the app asks about text that it keeps", screen(a))
+	}
+
+	// The next start has both tabs.
+	a = open()
+	if len(a.tabs) != 2 || a.active != 1 || a.tab().Text() != want || a.tab().Offset() != len(want)-1 || !a.tab().temp {
+		t.Fatal(len(a.tabs), a.active, screen(a))
+	}
+	send(a, "ctrl+s")
+	typeText(a, "zwei")
+	send(a, "enter")
+	if disk(t, filepath.Join(root, "zwei.sql")) != want || a.tab().temp || a.tab().Dirty() {
+		t.Fatal(screen(a))
+	}
+	// A close with text asks. Without a store, a quit asks too.
+	send(a, "ctrl+pgup", "alt+w")
+	shows(t, a, "Unsaved text will be lost")
+	send(a, "y")
+	if len(a.tabs) != 1 {
+		t.Error(len(a.tabs))
+	}
+	send(a, "ctrl+q")
+
+	b := startStore(t, root, "", "", t.TempDir())
+	b.store = nil
+	send(b, "ctrl+n")
+	typeText(b, "x")
+	if send(b, "ctrl+q"); b.dialog == nil {
+		t.Error("the text is lost")
+	}
+
+	// An empty temporary tab goes away if the user opens a file.
+	c := open()
+	c.closeTab(c.tab())
+	c.firstTab()
+	openTabs(c, "q.sql")
+	if len(c.tabs) != 1 || c.tab().temp {
+		t.Error("the empty tab stays", len(c.tabs))
+	}
+	send(c, "ctrl+q")
+}
+
+func TestCutCopyPaste(t *testing.T) {
+	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": "one\n\ttwo\nthree"})
+	clip := func() string { s, _ := readClip(); return s }
+	send(a, "ctrl+a", "ctrl+c")
+	if clip() != "one\n\ttwo\nthree" || a.tab().Dirty() {
+		t.Fatalf("%q", clip())
+	}
+	send(a, "ctrl+home", "shift+right", "shift+right", "ctrl+x")
+	if clip() != "on" || a.tab().Text() != "e\n\ttwo\nthree" {
+		t.Fatalf("%q %q", clip(), a.tab().Text())
+	}
+	send(a, "ctrl+v", "ctrl+z", "ctrl+y")
+	if got := a.tab().Text(); got != "one\n\ttwo\nthree" {
+		t.Fatalf("%q", got)
+	}
+	// Without a selection: the line.
+	send(a, "down", "ctrl+c")
+	if clip() != "\ttwo\n" {
+		t.Errorf("%q", clip())
+	}
+	send(a, "ctrl+x")
+	if got := a.tab().Text(); clip() != "\ttwo\n" || got != "one\nthree" {
+		t.Errorf("%q %q", clip(), got)
+	}
+	send(a, "ctrl+x", "ctrl+x", "ctrl+x") // the last one has no text
+	if got := a.tab().Text(); got != "" {
+		t.Errorf("%q", got)
+	}
+	send(a, "ctrl+z", "ctrl+z")
+	if got := a.tab().Text(); got != "one\nthree" {
+		t.Errorf("%q", got)
+	}
+	// Windows adds zero characters to a paste.
+	send(a, "ctrl+a")
+	paste(a, "\x00S\x00ELECT\r\x00\n1")
+	if got := a.tab().Text(); got != "SELECT\n1" {
+		t.Errorf("%q", got)
 	}
 }

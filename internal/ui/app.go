@@ -86,6 +86,9 @@ type App struct {
 	files  filesPanel
 	dialog *dialog
 	comp   *completion // the open autocomplete list, or nil
+	// quietWord tells that the user closed the list with esc. It stays closed
+	// until the next word.
+	quietWord bool
 
 	choices map[string]string // the ctrl+t choice for each file, by choiceKey
 	picked  string            // the last ctrl+t choice
@@ -97,12 +100,14 @@ type App struct {
 	drag   func(x, y int, end bool)
 	click  lastClick
 
-	// AutoConnect opens the current connection without a key.
-	AutoConnect bool
-	auto        autoState
+	// Auto opens the current connection, and a temporary tab, without a key.
+	Auto bool
+	auto autoState
+	off  map[string]bool // the user closed these connections, so the app does not open them by itself
 
 	tabs   []*tab
 	active int
+	kept   bool   // the state file has the text of the temporary tabs
 	open   string // the file argument
 	msg    string // a short message; the next key clears it
 	inputs int    // counts keys, pastes and opens, to find a late file read
@@ -158,6 +163,8 @@ func (a *App) Init() tea.Cmd {
 	cmds := []tea.Cmd{a.loadFiles()}
 	if a.open != "" {
 		cmds = append(cmds, a.readFile(a.open, true))
+	} else {
+		a.firstTab()
 	}
 	return tea.Batch(tea.RequestBackgroundColor, a.tag(tea.Batch(append(cmds, a.connectAuto())...)))
 }
@@ -259,9 +266,25 @@ func (a *App) restore(s session) {
 			a.active = len(a.tabs) - 1
 		}
 	}
+	for i, temp := range s.state.Temp {
+		t := a.tempTab(filepath.Base(temp.Name))
+		if badText(temp.Text) || strings.Count(temp.Text, "\n") >= maxLines {
+			continue // a different program changed it
+		}
+		offset := max(min(temp.Cursor, len(temp.Text)), 0)
+		for offset > 0 && offset < len(temp.Text) && !utf8.RuneStart(temp.Text[offset]) {
+			offset--
+		}
+		t.set(snapshot{temp.Text, offset})
+		a.tabs = append(a.tabs, t)
+		if len(s.files)+i <= s.state.Active {
+			a.active = len(a.tabs) - 1
+		}
+	}
 }
 
-// saveState writes the tabs and the choices. Unsaved text is not part of it.
+// saveState writes the tabs, the text of the temporary tabs, and the choices.
+// The unsaved text of a file is not part of it.
 func (a *App) saveState() error {
 	if a.store == nil {
 		return nil
@@ -277,8 +300,9 @@ func (a *App) saveState() error {
 		rel, err := filepath.Rel(a.w.Root, path)
 		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
 	}
-	for i, t := range a.tabs {
-		if i == a.active {
+	active := a.tab()
+	for _, t := range a.tabs {
+		if t == active && !t.temp {
 			s.Active = len(s.OpenFiles)
 		}
 		if rel, ok := relative(t.file.Path); ok && !t.file.IsNew() {
@@ -287,6 +311,15 @@ func (a *App) saveState() error {
 		}
 	}
 	s.Active = max(min(s.Active, len(s.OpenFiles)-1), 0)
+	for _, t := range a.tabs {
+		if !t.temp || t.Text() == "" {
+			continue
+		}
+		if t == active {
+			s.Active = len(s.OpenFiles) + len(s.Temp)
+		}
+		s.Temp = append(s.Temp, workspace.TempFile{Name: filepath.Base(t.file.Path), Text: t.Text(), Cursor: t.Offset()})
+	}
 	for path, name := range a.choices {
 		if rel, ok := relative(path); ok {
 			s.Conns[rel] = name
@@ -316,6 +349,18 @@ func (a *App) askSwitch() {
 		a.dialog.items = append(a.dialog.items, cutLeft(cleanCell(root), modalWidth(a.width)-4))
 	}
 	a.dialog.pick = func(i int) tea.Cmd { return a.loadWorkspace(roots[i]) }
+}
+
+// askNew shows what the user can make or open.
+func (a *App) askNew() {
+	acts := []func() tea.Cmd{
+		func() tea.Cmd { a.newTemp(); return nil },
+		func() tea.Cmd { return a.openForm("") },
+		func() tea.Cmd { a.askFolder(""); return nil },
+	}
+	a.dialog = &dialog{title: "New", question: "What do you want to add?",
+		items: []string{icons.file + "SQL file", icons.conn + "Connection", icons.workspace + "Workspace: open a folder"},
+		pick:  func(i int) tea.Cmd { return acts[i]() }}
 }
 
 // askFolder asks for the folder of a different workspace.
@@ -366,6 +411,7 @@ func (a *App) loaded(m loadedMsg) tea.Cmd {
 		a.note("The workspace did not switch. Press ctrl+o again.")
 		return nil
 	}
+	a.keepTemp()
 	reasons := a.quitReasons()
 	if len(reasons) == 0 {
 		return a.switchTo(m.session)
@@ -386,9 +432,10 @@ func (a *App) switchTo(s session) tea.Cmd {
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	a.w, a.temp, a.conns = s.w, nil, map[string]*connState{}
 	a.files, a.focus, a.dialog = filesPanel{}, filesID, nil
-	a.choices, a.picked, a.open, a.msg = nil, "", "", ""
+	a.choices, a.picked, a.open, a.msg, a.off = nil, "", "", "", nil
 	a.tabs, a.active = nil, 0
 	a.restore(s)
+	a.firstTab()
 	a.resize()
 	if saveErr != nil {
 		a.note("Cannot save the state: " + reason(saveErr))
@@ -408,7 +455,7 @@ type autoState struct {
 // workspace or a connection. It never asks for a password by itself.
 func (a *App) connectAuto() tea.Cmd {
 	now := autoState{a.tab(), a.w, a.picked}
-	if !a.AutoConnect || a.quitting || a.auto == now {
+	if !a.Auto || a.quitting || a.auto == now {
 		return nil
 	}
 	a.auto = now
@@ -418,7 +465,7 @@ func (a *App) connectAuto() tea.Cmd {
 	// workspace can come from a different person.
 	path := strings.ReplaceAll(c.Path, `\`, "/")
 	remote := strings.HasPrefix(path, "//") || strings.HasPrefix(path, "/??")
-	if !ok || a.conns[name] != nil || remote {
+	if !ok || a.conns[name] != nil || a.off[name] || remote {
 		return nil
 	}
 	_, cmd := a.conn(name)
@@ -509,6 +556,7 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 		s = &connState{}
 		a.conns[name] = s
 	}
+	delete(a.off, name)
 	m, ctx := connMsg{name: name, req: a.next(), cfg: a.config(c)}, a.ctx
 	s.req, s.opening, s.input, s.quiet, s.locked = m.req, true, a.inputs, false, false
 	s.schema.loading, s.schema.err = true, ""
@@ -672,7 +720,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		cmd = a.mouse(m)
 	case tea.PasteMsg:
-		a.paste(m.Content)
+		// In a Windows console, the library adds zero characters to a paste.
+		a.paste(strings.ReplaceAll(m.Content, "\x00", ""))
 	case openedMsg:
 		a.opened(m)
 	case clipMsg:
@@ -771,7 +820,15 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "f7", "f8":
 		a.grow(map[string]int{"f7": -1, "f8": 1}[k])
 	case "ctrl+n":
-		a.askName("", "")
+		a.newTemp()
+	case "alt+n":
+		a.askNew()
+	case "alt+c":
+		return a.endTx("COMMIT")
+	case "alt+r":
+		return a.endTx("ROLLBACK")
+	case "f9":
+		return a.askDisconnect(a.current())
 	case "ctrl+s":
 		if t := a.tab(); t != nil {
 			return a.save(t, false)
@@ -810,7 +867,7 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		case schemaID:
 			return a.schemaKey(k)
 		case editorID:
-			return a.editorKey(m)
+			return tea.Batch(a.editorKey(m), a.autoComplete(m))
 		case resultsID:
 			return a.resultsKey(k)
 		}

@@ -101,7 +101,7 @@ func TestRestore(t *testing.T) {
 	openTabs(a, "a.sql", "sub/b.sql", "c.sql")
 	a.tabs[0].GoTo(2)
 	send(a, "ctrl+pgdown", "ctrl+t", "down", "enter") // a.sql uses "other"
-	a.newFile("never")
+	a.newTemp()
 	a.active = 1
 	a.tabs[1].set(snapshot{a.tabs[1].Text(), 8}) // before é
 	a.tabs[2].SetText("unsaved")

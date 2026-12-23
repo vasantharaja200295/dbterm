@@ -611,7 +611,7 @@ func TestPopupView(t *testing.T) {
 						t.Errorf("%v %v: width %d: %q", size, grapheme, w, line)
 					}
 				}
-				if !strings.Contains(got, "Complete") || strings.Contains(a.View().Content, "\x1b[31m") {
+				if !strings.Contains(got, "tab: accept") || strings.Contains(a.View().Content, "\x1b[31m") {
 					t.Errorf("%v %v: no list, or a code from a name:\n%s", size, grapheme, got)
 				}
 				send(a, "esc")
@@ -644,7 +644,7 @@ func TestHelp(t *testing.T) {
 		}
 		send(a, "esc")
 	}
-	if !strings.Contains(screen(a), "f1  Help") {
+	if !strings.Contains(screen(a), "f1 Help") {
 		t.Error("no f1 help in the status bar")
 	}
 
@@ -750,6 +750,72 @@ func TestHelp(t *testing.T) {
 		})
 		if (found > 0) != (groups[name] != nil) {
 			t.Errorf("%s: %d keys, but its groups are %q", name, found, groups[name])
+		}
+	}
+}
+
+// The list opens while the user types, as in a code editor.
+func TestAutoComplete(t *testing.T) {
+	a := completeApp(t, "|")
+	send(a, "S")
+	if a.comp != nil {
+		t.Error("one letter opens the list")
+	}
+	send(a, "E")
+	if a.comp == nil || a.comp.items[0].text != "SELECT" {
+		t.Fatal("two letters do not open the list")
+	}
+	shows(t, a, "tab: accept", "SELECT")
+	send(a, "tab")
+	if got := a.tab().Text(); got != "SELECT" {
+		t.Fatal(got)
+	}
+	typeText(a, " * FROM ord")
+	if a.comp == nil || a.comp.items[0].text != "orders" {
+		t.Fatal("no table", screen(a))
+	}
+	send(a, "tab", "space")
+
+	// enter makes a new line, and the text stays as the user typed it.
+	typeText(a, "or")
+	if a.comp == nil {
+		t.Fatal("no list")
+	}
+	before := a.tab().Text()
+	send(a, "enter")
+	if got := a.tab().Text(); got != before+"\n" || a.comp != nil {
+		t.Fatalf("%q", got)
+	}
+	// After an arrow, enter accepts.
+	typeText(a, "WHERE orders.")
+	if a.comp == nil || !strings.HasSuffix(a.tab().Text(), "orders.") {
+		t.Fatal("no columns after the dot", screen(a))
+	}
+	want := a.comp.items[1].text
+	send(a, "down", "enter")
+	if got := a.tab().Text(); !strings.HasSuffix(got, "orders."+want) {
+		t.Fatalf("%q", got)
+	}
+
+	// esc closes the list for this word.
+	typeText(a, " an")
+	send(a, "esc")
+	typeText(a, "d")
+	if a.comp != nil {
+		t.Error("the list opens again in the same word")
+	}
+	typeText(a, " se")
+	if a.comp == nil {
+		t.Error("the list does not open in the next word")
+	}
+	send(a, "esc")
+
+	// A full word, a number, a string and a comment have no list and no message.
+	for _, text := range []string{"\nselect", "\n1234", "\n'sel", "\n-- sel"} {
+		a.tab().SetText("")
+		typeText(a, strings.TrimPrefix(text, "\n"))
+		if a.comp != nil || a.msg != "" {
+			t.Errorf("%q: %v %q", text, a.comp, a.msg)
 		}
 	}
 }

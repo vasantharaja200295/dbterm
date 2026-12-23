@@ -28,6 +28,8 @@ type dialect interface {
 	cancel(ctx context.Context, conn *sql.Conn) (query context.Context, stop context.CancelFunc, done func() (lost bool))
 	// txOpen reads the true transaction state of the session.
 	txOpen(conn *sql.Conn) bool
+	// txFailed tells if the open transaction accepts only a rollback.
+	txFailed(conn *sql.Conn) bool
 	// txUnsure tells if only txOpen knows the state after a statement with
 	// this first keyword. open is the state before it.
 	txUnsure(keyword string, open bool) bool

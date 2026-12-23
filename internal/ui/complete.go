@@ -455,6 +455,37 @@ type completion struct {
 	from, to int
 	items    []candidate
 	loading  bool
+	auto     bool // the app opened the list, not the user
+	moved    bool // the user selected an item with an arrow
+}
+
+// autoLetters is the number of typed letters that open the list.
+const autoLetters = 2
+
+// autoComplete opens the list after a typed letter, or after the "." of a name.
+func (a *App) autoComplete(m tea.KeyPressMsg) tea.Cmd {
+	t := a.tab()
+	if t == nil || a.dialog != nil || m.Text == "" {
+		return nil
+	}
+	if !filters(m) { // the next word
+		a.quietWord = false
+		return nil
+	}
+	if a.quietWord || t.ta.HasSelection() {
+		return nil
+	}
+	return a.fill(&completion{tab: t, text: t.Text(), offset: t.Offset(), auto: true}, false)
+}
+
+// wanted tells if the list of the app has something for the user: a name that is
+// longer than the typed text.
+func (c *completion) wanted() bool {
+	typed := c.text[c.from:c.offset]
+	if len(typed) < autoLetters && !strings.HasSuffix(c.text[:c.from], ".") {
+		return false
+	}
+	return len(c.items) > 1 || c.loading || len(c.items) == 1 && !strings.EqualFold(c.items[0].text, typed)
 }
 
 // openComplete handles ctrl+space. It never opens a connection.
@@ -502,7 +533,9 @@ func (a *App) fill(c *completion, retry bool) tea.Cmd {
 	c.from, c.to, c.items = found.from, found.to, found.items
 	c.cursor = max(slices.IndexFunc(c.items, func(i candidate) bool { return i.text == selected }), 0)
 	a.comp = c
-	if len(c.items) == 0 && !c.loading {
+	if c.auto && !c.wanted() {
+		a.comp = nil
+	} else if len(c.items) == 0 && !c.loading {
 		a.comp = nil
 		a.msg = noneText
 	}
@@ -556,17 +589,20 @@ func (a *App) compKey(m tea.KeyPressMsg) (cmd tea.Cmd, done bool) {
 	switch k := m.String(); {
 	case k == "up" || k == "down":
 		c.key(k, len(c.items), completeRows)
+		c.moved = true
 		return nil, true
-	case (k == "tab" || k == "enter") && len(c.items) > 0:
+	// enter makes a new line if the app opened the list and the user selected
+	// nothing. Else a short name at the end of a line would change.
+	case (k == "tab" || k == "enter" && (!c.auto || c.moved)) && len(c.items) > 0:
 		a.comp = nil
 		a.msg = c.tab.replace(c.from, c.to, c.items[c.cursor].text)
 		return nil, true
 	case k == "esc":
-		a.comp = nil
+		a.comp, a.quietWord = nil, true
 		return nil, true
 	case filters(m):
 		cmd = a.editorKey(m)
-		c.text, c.offset, c.list, c.items = c.tab.Text(), c.tab.Offset(), list{}, nil
+		c.text, c.offset, c.list, c.items, c.moved = c.tab.Text(), c.tab.Offset(), list{}, nil, false
 		return tea.Batch(cmd, a.fill(c, true)), true
 	}
 	a.comp = nil
@@ -576,6 +612,9 @@ func (a *App) compKey(m tea.KeyPressMsg) (cmd tea.Cmd, done bool) {
 // popup draws the list at the cursor, over the lines of the screen.
 func (a *App) popup(lines []string) {
 	c := a.comp
+	if c.auto && len(c.items) == 0 { // only "Loading…"
+		return
+	}
 	area := c.tab.ta // a copy, to read the place of the cursor
 	area.SetVirtualCursor(false)
 	cursor := area.Cursor()
@@ -592,7 +631,7 @@ func (a *App) popup(lines []string) {
 	w = min(w, 44)
 	h := max(min(len(c.items), completeRows), 1)
 	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + safe(c.items[i].text, 44) })
-	title := "Complete"
+	title := "tab: accept"
 	if c.loading {
 		if len(rows) == 0 {
 			rows = []string{fit(" Loading…", w-2)}
@@ -610,7 +649,7 @@ func (a *App) popup(lines []string) {
 	a.zone(rect{x + 1, top + 1, w - 2, len(rows)}, func(_, y int) tea.Cmd {
 		if c.top+y < len(c.items) {
 			c.cursor = c.top + y
-			return a.key(keyPress("enter"))
+			return a.key(keyPress("tab"))
 		}
 		return nil
 	}, nil)

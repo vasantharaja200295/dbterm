@@ -397,6 +397,16 @@ func (r *run) log(store *workspace.Store, root string) {
 	}
 }
 
+// endTx runs COMMIT or ROLLBACK on the current connection.
+func (a *App) endTx(sql string) tea.Cmd {
+	name := a.current()
+	if s := a.conns[name]; s == nil || s.db == nil || !s.db.TxOpen() {
+		a.msg = "No transaction is open"
+		return nil
+	}
+	return a.request(runPlan{Conn: name, Statements: []sqltext.Statement{{Text: sql, Line: 1}}}, nil, sql, nil, "")
+}
+
 // cancelRun stops the work of the current connection. If it has none and others
 // is set, it stops the run, the write or the export of a different one. One key
 // stops one thing.
@@ -524,6 +534,8 @@ func changesSchema(d sqltext.Dialect, ss []sqltext.Statement) bool {
 // runError returns the text for statement n, or for a run without results.
 func runError(n int, r db.Result) string {
 	switch {
+	case db.RefusedByTx(r.Err):
+		return fmt.Sprintf("Statement %d, line %d did not run.\nAn earlier statement of the open transaction failed. PostgreSQL accepts nothing more until a rollback.\nClick \"Roll back\" at the top or press alt+r. Then correct the SQL, and run it again from the start.", n, r.Line)
 	case errors.Is(r.Err, db.ErrMayHaveChanged), errors.Is(r.Err, db.ErrCancelRolledBack):
 		return r.Err.Error()
 	case errors.Is(r.Err, context.Canceled) && !errors.Is(r.Err, db.ErrSessionLost):

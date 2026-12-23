@@ -18,19 +18,19 @@ const (
 
 // theme has the style codes of the screen.
 type theme struct {
-	accent, border, muted   string
-	ok, warn, bad           string
-	bar, barName, barButton string // the top bar
-	status, statusWarn      string // the last line
-	tabOn, tabOff           string
-	chip                    string // a key in the legend
-	selected, selectedOff   string // a row of a list, with and without the focus
-	header, row             string // the grid
-	marked                  string // selected text
-	lineNo, lineNoOn        string
-	folder, file, table     string
-	view, column, key       string
-	syntax                  [classCount]string
+	accent, border, muted string
+	ok, warn, bad         string
+	bar, button           string // the top bar and the input lines; the buttons of a dialog
+	status, statusWarn    string // the last line
+	tabOn, tabOff         string
+	chip                  string // a key in the legend
+	selected, selectedOff string // a row of a list, with and without the focus
+	header, row           string // the grid
+	marked                string // selected text
+	lineNo, lineNoOn      string
+	folder, file, table   string
+	view, column, key     string
+	syntax                [classCount]string
 }
 
 func fg(rgb int) string { return color(38, rgb) }
@@ -42,10 +42,10 @@ func color(kind, rgb int) string {
 var dark = theme{
 	accent: fg(0x56b6c2), border: fg(0x4b5263), muted: fg(0x7f848e),
 	ok: fg(0x98c379), warn: fg(0xe5c07b), bad: fg(0xe06c75),
-	bar: bg(0x181a1f) + fg(0xabb2bf), barName: bg(0x56b6c2) + fg(0x181a1f) + bold, barButton: bg(0x2c313a) + fg(0xd7dae0),
+	bar: bg(0x2c313a) + fg(0xd7dae0), button: bg(0x3e4451) + fg(0xd7dae0),
 	status: bg(0x2b5b84) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
 	tabOn: bg(0x3e4451) + fg(0xffffff) + bold, tabOff: bg(0x21252b) + fg(0x9da5b4),
-	chip:     bg(0x3e4451) + fg(0x56b6c2) + bold,
+	chip:     fg(0x56b6c2) + bold,
 	selected: bg(0x2b5b84) + fg(0xffffff) + bold, selectedOff: bg(0x3e4451) + fg(0xffffff),
 	header: bg(0x2c313a) + fg(0x61afef) + bold, row: bg(0x2c313a),
 	marked: bg(0x3a5a8c) + fg(0xffffff),
@@ -60,10 +60,10 @@ var dark = theme{
 var light = theme{
 	accent: fg(0x0184bc), border: fg(0xb0b4ba), muted: fg(0x8a8d94),
 	ok: fg(0x3f8a3d), warn: fg(0xa86a00), bad: fg(0xd1383d),
-	bar: bg(0xe4e6ea) + fg(0x383a42), barName: bg(0x0184bc) + fg(0xffffff) + bold, barButton: bg(0xd2d6dc) + fg(0x26282e),
+	bar: bg(0xe4e6ea) + fg(0x383a42), button: bg(0xd2d6dc) + fg(0x26282e),
 	status: bg(0x0184bc) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
 	tabOn: bg(0xc8ccd4) + fg(0x101114) + bold, tabOff: bg(0xeceef1) + fg(0x5b5e66),
-	chip:     bg(0xd2d6dc) + fg(0x00628c) + bold,
+	chip:     fg(0x00628c) + bold,
 	selected: bg(0x0184bc) + fg(0xffffff) + bold, selectedOff: bg(0xd2d6dc) + fg(0x101114),
 	header: bg(0xe4e6ea) + fg(0x2f5fd0) + bold, row: bg(0xeceef1),
 	marked: bg(0xadd0f5) + fg(0x101114),
@@ -83,7 +83,7 @@ var th = &dark
 type iconSet struct {
 	app, workspace, run, runFile, stop, save, add, conn, history, help, export string
 	schema, group, table, view, column, key, index, link                       string
-	folder, folderOpen, file, refresh, results, lock                           string
+	folder, folderOpen, file, refresh, results, disconnect, commit, rollBack   string
 }
 
 // The pictures are from Font Awesome in each Nerd Font.
@@ -92,13 +92,14 @@ var nerdIcons = iconSet{
 	add: "\uf067 ", conn: "\uf1e6 ", history: "\uf1da ", help: "\uf059 ", export: "\uf019 ",
 	schema: "\uf0e8 ", group: "\uf07b ", table: "\uf0ce ", view: "\uf06e ", column: "\uf0db ", key: "\uf084 ",
 	index: "\uf0e7 ", link: "\uf0c1 ",
-	folder: "\uf07b ", folderOpen: "\uf07c ", file: "\uf1c9 ", refresh: "\uf021 ", results: "\uf0ce ", lock: "\uf023 ",
+	folder: "\uf07b ", folderOpen: "\uf07c ", file: "\uf1c9 ", refresh: "\uf021 ", results: "\uf0ce ", disconnect: "\uf011 ",
+	commit: "\uf00c ", rollBack: "\uf0e2 ",
 }
 
 // icons is empty with DBTERM_ICONS=off, for a terminal without a Nerd Font.
 var icons = func() iconSet {
 	if os.Getenv("DBTERM_ICONS") == "off" {
-		return iconSet{refresh: "↻ ", add: "+ "}
+		return iconSet{refresh: "↻ ", add: "+ ", disconnect: "⏻ "}
 	}
 	return nerdIcons
 }()

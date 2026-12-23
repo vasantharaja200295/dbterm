@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"dbterm/internal/sqltext"
 )
 
@@ -60,6 +62,7 @@ type DB struct {
 	moved atomic.Pointer[string] // see Moved
 	busy  atomic.Bool
 	tx    atomic.Bool
+	fail  atomic.Bool     // the open transaction accepts only a rollback
 	life  context.Context // ends at Close
 	end   context.CancelFunc
 	// mu protects conn. A run holds it, so that Close does not free the
@@ -150,6 +153,17 @@ func (d *DB) Close() error {
 
 // Dialect returns the SQL dialect of the database.
 func (d *DB) Dialect() sqltext.Dialect { return d.dl.sql() }
+
+// TxFailed tells if the open transaction accepts only a rollback, because a
+// statement in it failed. Only PostgreSQL does this.
+func (d *DB) TxFailed() bool { return d.fail.Load() }
+
+// RefusedByTx tells if the server refused the statement because an earlier one
+// failed.
+func RefusedByTx(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "25P02"
+}
 
 // TxOpen tells if the session has an open transaction.
 func (d *DB) TxOpen() bool { return d.tx.Load() }

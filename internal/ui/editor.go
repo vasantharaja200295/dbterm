@@ -54,6 +54,7 @@ type tab struct {
 	shown   []string
 	draw    drawState
 	size    [2]int // of the last resize
+	temp    bool   // there is no file yet; the first save asks for the name
 	code    bool   // SQL with line numbers and colors, not the value of a cell
 	dialect sqltext.Dialect
 
@@ -96,6 +97,8 @@ func newTab(f *workspace.File) *tab {
 	}
 	ta.KeyMap.DeleteCharacterForward.SetKeys("delete") // not ctrl+d
 	ta.KeyMap.CharacterBackward.SetKeys("left")        // ctrl+b is an app key
+	ta.KeyMap.LineStart.SetKeys("home")
+	ta.KeyMap.SelectAll.SetKeys("ctrl+a", "ctrl+g")
 	ta.Focus()
 	t := &tab{ta: ta, file: f}
 	t.set(snapshot{f.Text, 0})
@@ -422,12 +425,13 @@ func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
 		t.Undo()
 	case "ctrl+y":
 		t.Redo()
-	case "ctrl+v":
+	case "ctrl+v", "ctrl+shift+v":
 		return readClipboard(t), ""
-	case "ctrl+c":
-		if s := t.Selection(); s != "" {
-			return copyText(s), ""
-		}
+	case "ctrl+c", "ctrl+shift+c":
+		s, _ := t.toCopy()
+		return copyText(s), ""
+	case "ctrl+x":
+		return t.cut()
 	case "tab":
 		return nil, t.paste("\t")
 	case "delete":
@@ -446,6 +450,41 @@ func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
 		return t.update(m)
 	}
 	return nil, ""
+}
+
+// toCopy returns the selection, or the line of the cursor if there is none. rest
+// is the text without that line.
+func (t *tab) toCopy() (s string, rest snapshot) {
+	if s = t.Selection(); s != "" {
+		return s, rest
+	}
+	text, offset := t.Text(), t.Offset()
+	from := strings.LastIndexByte(text[:offset], '\n') + 1
+	to := len(text)
+	if n := strings.IndexByte(text[from:], '\n'); n >= 0 {
+		to = from + n + 1
+	}
+	s = strings.TrimSuffix(text[from:to], "\n") + "\n"
+	if to == len(text) && from > 0 { // the last line: its line break is before it
+		from--
+	}
+	return s, snapshot{text[:from] + text[to:], from}
+}
+
+// cut copies the selection or the line, and deletes it.
+func (t *tab) cut() (tea.Cmd, string) {
+	if t.Text() == "" {
+		return nil, ""
+	}
+	s, rest := t.toCopy()
+	if t.ta.HasSelection() {
+		_, note := t.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		return copyText(s), note
+	}
+	t.push(snapshot{t.Text(), t.Offset()})
+	t.redo = nil
+	t.set(rest)
+	return copyText(s), ""
 }
 
 func (t *tab) resize(w, h int) {
@@ -769,6 +808,9 @@ func (a *App) opened(m openedMsg) {
 			return
 		}
 		t.connKey = a.choiceKey(t.file.Path)
+		// An empty temporary tab was only a place to type.
+		a.tabs = slices.DeleteFunc(a.tabs, func(t *tab) bool { return t.temp && t.Text() == "" && len(t.undo) == 0 })
+		a.active = max(min(a.active, len(a.tabs)-1), 0)
 		a.tabs = append(a.tabs, t)
 		i = len(a.tabs) - 1
 		a.resize()
@@ -867,6 +909,10 @@ func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
 // save writes the tab to its file. It runs in Update, because Write changes the
 // File.
 func (a *App) save(t *tab, force bool) tea.Cmd {
+	if t.temp {
+		a.askName(t, "", "")
+		return nil
+	}
 	_, statErr := os.Lstat(t.file.Path)
 	err := t.file.Write(t.Text(), force)
 	switch {
@@ -906,7 +952,7 @@ func (a *App) askClose() {
 func (a *App) unsaved() []string {
 	var names []string
 	for _, t := range a.tabs {
-		if t.Dirty() {
+		if t.Dirty() && !(t.temp && a.kept) {
 			names = append(names, filepath.Base(t.file.Path))
 		}
 	}
@@ -955,7 +1001,14 @@ func (a *App) quitReasons() []string {
 	return out
 }
 
+// keepTemp saves the text of the temporary tabs before a question, so that the
+// question does not name them.
+func (a *App) keepTemp() {
+	a.kept = a.store != nil && a.temp == nil && a.saveState() == nil
+}
+
 func (a *App) askQuit() tea.Cmd {
+	a.keepTemp()
 	reasons := a.quitReasons()
 	switch {
 	case a.quitting || len(reasons) == 0:
@@ -967,10 +1020,44 @@ func (a *App) askQuit() tea.Cmd {
 	return nil
 }
 
-// askName asks for the name of a new file. note tells why the last name failed.
-func (a *App) askName(value, note string) {
-	a.dialog = &dialog{title: "New file", question: "New file name\n" + note, value: value,
-		done: func(value string) tea.Cmd { a.newFile(value); return nil }}
+// tempTab makes a tab without a file. The name has no ".sql", so it is never the
+// path of a file that the app shows.
+func (a *App) tempTab(name string) *tab {
+	path := filepath.Join(a.w.Root, name)
+	t := newTab(workspace.NewFile(path))
+	t.temp, t.code, t.connKey = true, true, path
+	return t
+}
+
+// newTemp opens a new temporary tab. The user can run SQL in it, and give it a
+// name with a save.
+func (a *App) newTemp() {
+	name := ""
+	for i := 1; name == ""; i++ {
+		name = "untitled-" + strconv.Itoa(i)
+		if slices.ContainsFunc(a.tabs, func(t *tab) bool { return t.temp && filepath.Base(t.file.Path) == name }) {
+			name = ""
+		}
+	}
+	t := a.tempTab(name)
+	delete(a.choices, t.connKey) // of an old tab with this name
+	a.tabs = append(a.tabs, t)
+	a.active, a.focus = len(a.tabs)-1, editorID
+	a.resize()
+}
+
+// firstTab gives the user a place to type if no file is open.
+func (a *App) firstTab() {
+	if a.Auto && len(a.tabs) == 0 {
+		a.newTemp()
+	}
+}
+
+// askName asks for the file name of a temporary tab. note tells why the last
+// name failed.
+func (a *App) askName(t *tab, value, note string) {
+	a.dialog = &dialog{title: "Save as", question: "File name, in the folder " + safe(filepath.Base(a.w.Root), 40) + ":\n" + note, value: value,
+		done: func(value string) tea.Cmd { return a.saveAs(t, value) }}
 }
 
 const hiddenFolder = "The Files panel does not show that folder."
@@ -1000,8 +1087,8 @@ func (a *App) checkFolders(name string) string {
 	return ""
 }
 
-// newFile opens a tab for a file that is not on disk yet.
-func (a *App) newFile(value string) {
+// saveAs gives a temporary tab its file, and saves it.
+func (a *App) saveAs(t *tab, value string) tea.Cmd {
 	name := strings.TrimSpace(value)
 	if name != "" && !strings.EqualFold(filepath.Ext(name), ".sql") {
 		name += ".sql"
@@ -1027,13 +1114,15 @@ func (a *App) newFile(value string) {
 		}
 	}
 	if note != "" {
-		a.askName(value, note)
-		return
+		a.askName(t, value, note)
+		return nil
 	}
-	t := newTab(workspace.NewFile(path))
-	t.code = true
-	t.connKey = a.choiceKey(path)
-	a.tabs = append(a.tabs, t)
-	a.active, a.focus = len(a.tabs)-1, editorID
-	a.resize()
+	t.file, t.temp = workspace.NewFile(path), false
+	key := a.choiceKey(path)
+	if name, ok := a.choices[t.connKey]; ok { // the connection stays
+		a.choices[key] = name
+		delete(a.choices, t.connKey)
+	}
+	t.connKey = key
+	return a.save(t, false)
 }

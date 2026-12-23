@@ -34,6 +34,8 @@ func (sqliteDialect) lost(context.Context, *sql.Conn) bool { return false }
 // place is always the same, because SQLite has no such setting.
 func (sqliteDialect) place(context.Context, *sql.Conn) (string, error) { return "", nil }
 
+func (sqliteDialect) txFailed(*sql.Conn) bool { return false }
+
 // canWrite is false, because SQLite has no stored functions.
 func (sqliteDialect) canWrite(context.Context, *sql.DB, string) bool { return false }
 

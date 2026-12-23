@@ -231,14 +231,14 @@ func TestAddFirstConnection(t *testing.T) {
 	s := newServer(t, secret)
 	a := connApp(t, "")
 	send(a, "ctrl+t")
-	shows(t, a, "Connections", "no connections", "a  Add")
+	shows(t, a, "Connections", "no connections", "a New")
 	send(a, "enter", "e", "d")
 	if a.dialog == nil {
 		t.Fatal("the empty list closes")
 	}
 	send(a, "a")
 	shows(t, a, "Name", "Driver", "Host", "Port", "User", "Database", "Password", "TLS", "Read-only",
-		"enter  Save", "ctrl+t  Test", "esc  Close", "tab")
+		"enter Save", "ctrl+t Test", "esc Close", "tab")
 	fill(a, " shop ", "", "127.0.0.1", s.port, "app", "shop")
 	typeText(a, secret)
 	shows(t, a, strings.Repeat("•", len([]rune(secret))))
@@ -374,7 +374,7 @@ func TestFormSize(t *testing.T) {
 					t.Errorf("%v %s: width %d, want %d: %q", size, what, got, width, line)
 				}
 			}
-			shows(t, a, "╭ ", "╰", "enter  Save", "esc  Close")
+			shows(t, a, "╭ ", "╰", "enter Save", "esc Close")
 		}
 		check("empty")
 		if size[1] == 24 {

@@ -20,9 +20,17 @@ const (
 	maxHistorySQL = 1 << 20
 )
 
+// TempFile is a tab without a file on disk.
+type TempFile struct {
+	Name   string `json:"name"`
+	Text   string `json:"text"`
+	Cursor int    `json:"cursor,omitempty"`
+}
+
 // State is what the app restores for one workspace. The paths are relative to
-// the root, with "/". It has no text of the files.
+// the root, with "/". It has the text of the temporary tabs only.
 type State struct {
+	Temp      []TempFile        `json:"temp,omitempty"`
 	OpenFiles []string          `json:"open_files,omitempty"`
 	Active    int               `json:"active,omitempty"`
 	Cursors   map[string]int    `json:"cursors,omitempty"` // byte offsets

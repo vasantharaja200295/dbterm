@@ -541,7 +541,7 @@ func TestConnOrder(t *testing.T) {
 		a.tab().SetText(comment + "\n" + text)
 		before := fmt.Sprint(a.choices, a.picked)
 		send(a, "ctrl+t")
-		shows(t, a, "local (sqlite)", "a  Add")
+		shows(t, a, "local (sqlite)", "a New")
 		send(a, "down", "enter")
 		if a.msg != want || a.dialog != nil || a.current() != "" || fmt.Sprint(a.choices, a.picked) != before {
 			t.Errorf("%s: %q %q %v", comment, a.msg, a.current(), a.choices)

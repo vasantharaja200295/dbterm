@@ -406,6 +406,8 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 		return wrap("Password needed.\nClick or press enter.", w, h)
 	case !s.loaded:
 		return wrap("Not connected.\nClick or press enter.", w, h)
+	case len(s.tables) == 0 && c.state.db != nil && c.state.db.TxOpen():
+		return wrap("No tables.\nA transaction is open. New tables show after COMMIT.", w, h)
 	case len(s.tables) == 0:
 		return wrap("No tables", w, h)
 	}

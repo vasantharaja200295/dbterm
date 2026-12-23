@@ -56,18 +56,41 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 	}
 	defer d.busy.Store(false)
 	defer d.settle()
+	before := d.tx.Load()
 	for i, s := range ss {
 		next := ""
 		if i+1 < len(ss) {
 			next = ss[i+1].Text
 		}
 		r := d.run(ctx, s, maxRows, i == 0, next, nil)
+		if r.Err != nil && !before && d.TxFailed() {
+			r.Err = d.rollBackFailed(r.Err)
+		}
 		each(i, r)
 		if r.Err != nil {
 			return r.Err
 		}
 	}
 	return nil
+}
+
+// rolledBack is the error of a statement, after a rollback by the app.
+type rolledBack struct{ error }
+
+func (e rolledBack) Error() string { return e.error.Error() + ". The transaction is rolled back." }
+func (e rolledBack) Unwrap() error { return e.error }
+
+// rollBackFailed ends the transaction that this script started and that failed.
+// It has nothing to save, and it would refuse the next run. If an earlier run
+// started it, it stays: a later statement of the user must not run outside of
+// the transaction.
+func (d *DB) rollBackFailed(cause error) error {
+	ctx, cancel := context.WithTimeout(d.life, connectLimit)
+	defer cancel()
+	if r := d.run(ctx, sqltext.Statement{Text: "ROLLBACK"}, 0, false, "", nil); r.Err != nil {
+		return cause
+	}
+	return rolledBack{cause}
 }
 
 // settle asks the session what the last statement of a script left open. The
@@ -94,6 +117,7 @@ func (d *DB) settle() {
 func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string, out *exporter) (r Result) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	defer func() { d.fail.Store(d.conn != nil && d.tx.Load() && d.dl.txFailed(d.conn)) }()
 	// A panic can leave a lock in the driver, so a new session takes the place
 	// of this one, and nothing waits for its end.
 	defer func() {

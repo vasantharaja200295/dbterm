@@ -110,11 +110,14 @@ func (a *App) listConns(key, fixed string) {
 		question = fixed
 	}
 	d := &dialog{title: "Connections", question: question,
-		hints: []hint{{"enter", "Use"}, {"a", "Add"}, {"e", "Edit"}, {"d", "Delete"}, {"esc", "Close"}}}
+		hints: []hint{{"a", "New"}, {"enter", "Use"}, {"e", "Edit"}, {"d", "Delete"}, {"x", "Disconnect"}, {"esc", "Close"}}}
 	for i, c := range all {
 		text := c.Name + " (" + c.Driver + ")"
 		if c.ReadOnly {
 			text += " READ-ONLY"
+		}
+		if s := a.conns[c.Name]; s != nil && s.db != nil {
+			text += "  ● connected"
 		}
 		d.items = append(d.items, cleanCell(text))
 		if c.Name == a.current() {
@@ -133,7 +136,7 @@ func (a *App) listConns(key, fixed string) {
 			}
 			a.choices[key] = a.picked
 		}
-		if a.AutoConnect && a.current() == a.picked { // the user asked for it, so it can ask for a password
+		if a.Auto && a.current() == a.picked { // the user asked for it, so it can ask for a password
 			_, cmd := a.conn(a.picked)
 			return cmd
 		}
@@ -165,8 +168,52 @@ func (a *App) listConns(key, fixed string) {
 			return a.askLost(name, "Edit the connection "+head(name, 30), func() tea.Cmd { return a.openForm(name) })
 		}),
 		"d": change(a.askDelete),
+		"x": func(i int) tea.Cmd {
+			if i < 0 {
+				return nil
+			}
+			a.dialog = nil
+			return a.askDisconnect(all[i].Name)
+		},
 	}
 	a.dialog = d
+}
+
+// askDisconnect closes a connection. It asks first if the user loses something.
+func (a *App) askDisconnect(name string) tea.Cmd {
+	s := a.conns[name]
+	switch {
+	case s == nil || s.db == nil && !s.opening:
+		a.note("The connection is not open")
+		return nil
+	case s.running() || s.write != nil || s.export != nil:
+		a.note(head(name, 30) + " is busy. Press alt+x to stop it first.")
+		return nil
+	}
+	act := func() tea.Cmd {
+		c, _ := a.lookup(name)
+		if a.conns[name] != s { // it is gone
+			return nil
+		}
+		if a.off == nil {
+			a.off = map[string]bool{}
+		}
+		a.off[name] = true
+		a.note("Disconnected from " + head(name, 30))
+		return a.replaced(name, c)
+	}
+	var lost []string
+	if s.db != nil && s.db.TxOpen() {
+		lost = append(lost, "The open transaction will roll back.")
+	}
+	if text := a.lost(name); text != "" {
+		lost = append(lost, text)
+	}
+	if len(lost) == 0 {
+		return act()
+	}
+	a.ask("Disconnect from "+head(name, 30)+"? "+strings.Join(lost, " "), act)
+	return nil
 }
 
 // target returns the connection for a run of the text. If there is none, it

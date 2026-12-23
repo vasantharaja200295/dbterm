@@ -168,6 +168,8 @@ func (*mysqlDialect) txOpen(conn *sql.Conn) bool {
 	return !errors.Is(err, &mysql.MySQLError{Number: 1305}) // it does not exist
 }
 
+func (*mysqlDialect) txFailed(*sql.Conn) bool { return false }
+
 // place reads the bytes of the name, because the session can have a different
 // character set.
 func (*mysqlDialect) place(ctx context.Context, conn *sql.Conn) (string, error) {
