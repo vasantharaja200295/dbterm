@@ -600,9 +600,13 @@ func TestRowGoesTo(t *testing.T) {
 		{"unknown comment", "-- @conn nope\n", choose("other"), "", "nope"},
 		{"unknown choice", "", choose("gone"), "", "gone"},
 		{"no default", "", func(a *App) { a.w.Default = "" }, "", "no connection"},
+		{"comment switched off", "-- -- @conn other\n", nil, "local", "local (sqlite)"},
+		{"address", "-- me@conn.example\n", nil, "local", "local (sqlite)"},
 		{"two names", "-- @conn other\n-- @conn local\n", nil, "", "-- @conn name"},
 	}
-	for _, bad := range []string{"-- @conn: other", "-- @conn=other", "-- @Conn other", "-- @conn", "/* @conn other */", "# @conn other"} {
+	for _, bad := range []string{"-- @conn: other", "-- @conn=other", "-- @Conn other", "-- @conn", "/* @conn other */", "# @conn other",
+		"--- @conn other", "---- @conn other ----", "--! @conn other", "-- - @conn other", "-- <@conn other>", "-- [@conn other]",
+		"/*-- @conn other */", "-- @connection other", "## @conn other"} {
 		cases = append(cases, struct {
 			name, comment string
 			setup         func(a *App)

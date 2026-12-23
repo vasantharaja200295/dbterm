@@ -1,6 +1,6 @@
 # The databases for the tests. The data is in memory.
 # Start: docker compose up -d --wait
-# Test:  DBTERM_TEST_DOCKER=1 go test ./...
+# Test:  DBTERM_TEST_DOCKER=1 go test -p 1 ./...
 # Stop:  docker compose down
 name: dbterm-test
 services:

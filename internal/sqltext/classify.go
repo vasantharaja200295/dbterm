@@ -307,30 +307,41 @@ func ConnName(src string) (name string, err error) {
 	return name, nil
 }
 
-// connComment returns the name in a comment, or "" if it has none. ok is false
-// for a comment that starts with "@conn" in a form that is not valid.
+// connComment returns the name in a "-- @conn name" comment, or "" if the
+// comment is about something else. ok is false if a line of the comment starts
+// with "@conn", or with a longer word such as "@connection", in a different
+// form. The start is the first letter or digit, with the "@" before it.
 func connComment(comment string) (name string, ok bool) {
-	body, line := strings.CutPrefix(comment, "--")
-	if line {
-		rest, found := strings.CutPrefix(strings.TrimSpace(body), "@conn")
-		r, _ := utf8.DecodeRuneInString(rest)
-		if name := strings.TrimSpace(rest); found && name != "" && unicode.IsSpace(r) {
-			return name, true
-		}
+	if name = validConn(comment); name != "" || switchedOff(comment) {
+		return name, true
 	}
-	body = strings.TrimPrefix(strings.TrimPrefix(body, "/*"), "#")
-	for part := range strings.FieldsFuncSeq(body, func(r rune) bool { return !line && (r == '\n' || r == '\r') }) {
-		// IsPrint is false for a character that the user cannot see.
-		part = strings.TrimLeftFunc(part, func(r rune) bool { return r == '*' || r == ' ' || !unicode.IsPrint(r) })
-		if len(part) < len("@conn") || !strings.EqualFold(part[:len("@conn")], "@conn") {
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(part[len("@conn"):])
-		if size == 0 || r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) { // not a longer word
+	// Only PostgreSQL ends a "--" comment at a CR, and scans the rest alone.
+	block := !strings.HasPrefix(comment, "--")
+	for line := range strings.FieldsFuncSeq(comment, func(r rune) bool { return block && (r == '\n' || r == '\r') }) {
+		rest := strings.TrimLeftFunc(line, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		if strings.HasSuffix(line[:len(line)-len(rest)], "@") && len(rest) >= len("conn") && strings.EqualFold(rest[:len("conn")], "conn") {
 			return "", false
 		}
 	}
 	return "", true
+}
+
+// validConn returns the name in a comment of the valid form, or "".
+func validConn(comment string) string {
+	body, line := strings.CutPrefix(comment, "--")
+	rest, found := strings.CutPrefix(strings.TrimSpace(body), "@conn")
+	if r, _ := utf8.DecodeRuneInString(rest); !line || !found || !unicode.IsSpace(r) {
+		return ""
+	}
+	return strings.TrimSpace(rest)
+}
+
+// switchedOff tells if the user put a comment mark before a valid comment, as
+// in "-- -- @conn name".
+func switchedOff(comment string) bool {
+	body, line := strings.CutPrefix(comment, "--")
+	inner := strings.TrimSpace(body)
+	return line && !strings.HasPrefix(body, "-") && (validConn(inner) != "" || strings.HasPrefix(inner, "--") && switchedOff(inner))
 }
 
 // EditableTable returns the table of a simple SELECT, without quotes. The

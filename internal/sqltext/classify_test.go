@@ -86,13 +86,15 @@ func TestConnName(t *testing.T) {
 		{"SELECT 1;\n-- @conn shop", ""},
 		{"SELECT 1;\n/* @conn shop */", ""},
 		{"SELECT '\n-- @conn shop\n'", ""},
-		// Other words.
-		{"-- @connshop\n", ""},
-		{"-- @connection shop\n", ""},
-		{"-- @conn_shop\n# @connections\n/* @connect */", ""},
+		// Other words before it.
 		{"-- see @conn shop", ""},
-		{"-- me@conn shop\n/* a@conn.example */", ""},
-		{"-- -- @conn shop\nSELECT 1", ""}, // the user switched it off
+		{"-- me@conn shop\n/* a@conn.example */\n# 1@conn.example", ""},
+		{"-- @con shop\n-- @ conn shop\n-- conn shop", ""},
+		// The user switched it off.
+		{"-- -- @conn shop\nSELECT 1", ""},
+		{"-- --@conn shop\nSELECT 1", ""},
+		{"-- -- -- @conn shop\nSELECT 1", ""},
+		{"-- -- @conn other\n-- @conn shop\nSELECT 1", "shop"},
 		{"", ""},
 	} {
 		if got, err := ConnName(c.src); got != c.want || err != nil {
@@ -104,6 +106,9 @@ func TestConnName(t *testing.T) {
 		"/* @conn other */", "/** @conn other */", "/*\n * @conn other\n */", "/*\n * Report\n * @conn other\n */",
 		"/*@conn other", "# @conn other", "#@conn: other", "-- * @conn other", "-- \u200b@conn other", "-- @conn\u200bother",
 		"-- @conn shop\n-- @conn other", "-- @conn shop\n-- @conn Shop", "-- @conn shop\n/* @conn shop */",
+		"--- @conn other", "---- @conn other ----", "--! @conn other", "-- - @conn other", "-- <@conn other>", "-- [@conn other]",
+		"/*-- @conn other */", "/*\n-- @conn other\n*/", "-- @connection other", "-- @connshop", "-- @Conn_shop", "/* @connect */", "## @conn other",
+		"# -- @conn other", "-- \"@conn\" other", "-- @@conn other", "-- -- @conn: other", "---- -- @conn other", "-- → @conn other",
 		"-- a\n\n/* b */ -- @conn: other", ";-- @conn=other", "--@conn=other",
 	} {
 		got, err := ConnName(src + "\nDELETE FROM t")

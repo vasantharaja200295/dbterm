@@ -277,7 +277,10 @@ func (a *App) detailLoaded(m detailMsg) {
 func (a *App) schemaKey(k string) tea.Cmd {
 	name := a.current()
 	if k == "f5" {
-		if a.view().db == nil {
+		switch c := a.view(); {
+		case c.schema.loading:
+			return nil
+		case c.db == nil:
 			a.msg = "The connection is not open"
 			return nil
 		}

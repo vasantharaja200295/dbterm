@@ -129,7 +129,8 @@ The app uses the first match:
 2. The connection that the user picked for this file with `ctrl+t`.
 3. The SQLite file of the command line, or else the `default` connection of the workspace.
 
-The app looks at all comments before the first statement. If a comment there starts with `@conn` in a different form, or if two of them have different names, the app shows an error and runs nothing.
+The app looks at all comments before the first statement. If a line of a comment there starts with `@conn` in a different form, or if two of them have different names, the app shows an error and runs nothing.
+The start is the first letter or digit, with the `@` before it. Thus `--- @conn x` and `-- @connection x` are errors, and `me@conn.example` is not. `-- -- @conn x` is switched off and counts as no comment.
 
 This connection is the current connection. If no file is open, the current connection is the last one that the user picked, or `default`.
 If the user goes to a tab with a different connection, the Schema panel changes to that database.

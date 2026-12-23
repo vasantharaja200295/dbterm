@@ -83,11 +83,11 @@ If you start dbterm with a SQLite file, that file takes the place of `default`.
 The app reads all comments before the first statement. Only this form is valid: `-- @conn name`.
 The app runs nothing from the file, and shows the reason, if:
 
-- a comment there starts with `@conn` in a different form, for example `/* @conn shop */`, `-- @conn: shop` or `-- @Conn shop`
+- a line of a comment there starts with `@conn` in a different form, for example `/* @conn shop */`, `-- @conn: shop`, `-- @Conn shop`, `--- @conn shop` or `-- @connection shop`. Marks and spaces before `@conn` do not count
 - two of these comments have different names
 - the comment, or your saved choice, names an unknown connection
 
-A comment after the first statement has no effect.
+To switch the comment off, write `-- -- @conn shop`. A comment after the first statement has no effect.
 
 `USE` in MySQL and `SET search_path` in PostgreSQL stay active for all later runs on that connection.
 If a run changed the database or the search path, the status bar shows the new value, for example `shop (mysql) → final_two`.
@@ -195,8 +195,9 @@ The PostgreSQL and MySQL tests use the databases of `compose.yaml` (ports 55432 
 
 ```sh
 docker compose up -d --wait
-DBTERM_TEST_DOCKER=1 go test ./...
+DBTERM_TEST_DOCKER=1 go test -p 1 ./...
 docker compose down
 ```
 
+`-p 1` is necessary, because the packages use the same servers.
 In PowerShell, set the variable with `$env:DBTERM_TEST_DOCKER = "1"`.

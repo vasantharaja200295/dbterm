@@ -597,6 +597,16 @@ func TestReload(t *testing.T) {
 	if node() != "name TEXT" {
 		t.Error("the cursor moved to", node())
 	}
+	// One load at a time.
+	_, first := a.Update(keyMsg("f5"))
+	_, second := a.Update(keyMsg("f5"))
+	if first == nil || second != nil {
+		t.Error("want exactly one load")
+	}
+	settle(a, first)
+	if a.view().schema.loading {
+		t.Error("the tree still loads")
+	}
 }
 
 // The run keys work only in the editor. In a different panel they say so.
