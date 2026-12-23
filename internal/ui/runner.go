@@ -477,6 +477,8 @@ func changesSchema(d sqltext.Dialect, ss []sqltext.Statement) bool {
 // runError returns the text for statement n, or for a run without results.
 func runError(n int, r db.Result) string {
 	switch {
+	case errors.Is(r.Err, db.ErrMayHaveChanged):
+		return r.Err.Error()
 	case errors.Is(r.Err, context.Canceled) && !errors.Is(r.Err, db.ErrSessionLost):
 		return "Cancelled"
 	case n == 0 || errors.Is(r.Err, context.Canceled): // the cancel cost a transaction

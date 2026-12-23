@@ -28,7 +28,17 @@ var (
 	ErrBusy = errors.New("the connection is busy")
 	// ErrSessionLost tells that the server closed the session.
 	ErrSessionLost = errors.New("the database session is lost")
+	// ErrMayHaveChanged tells that the database can have saved the change of a
+	// cancelled statement. The error is also the error of the cancel.
+	ErrMayHaveChanged = errors.New("Cancelled. The statement may have changed data. Check it first.")
 )
+
+// changedError is ErrMayHaveChanged with its cancel.
+type changedError struct{ cause error }
+
+func (e changedError) Error() string        { return ErrMayHaveChanged.Error() }
+func (e changedError) Is(target error) bool { return target == ErrMayHaveChanged }
+func (e changedError) Unwrap() error        { return e.cause }
 
 // DB is an open database. It has one session for the SQL of the user, and a
 // pool for schema reads and table pages.

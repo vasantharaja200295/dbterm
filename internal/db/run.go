@@ -118,6 +118,7 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 	open := d.tx.Load()
 	// A cancel can undo a write, or end a transaction.
 	mayCancel := func() bool { return !open && !d.unsure && !d.dl.canWrite(ctx, d.pool, s.Text) }
+	sent := ctx.Err() == nil // after a cancel, the driver sends nothing
 	r, lost := d.exec(ctx, d.conn, s, maxRows, mayCancel)
 	if r.Err != nil {
 		wait := ctx
@@ -146,6 +147,12 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 		d.tx.Store(true)
 	case effect == sqltext.TxEnd:
 		d.tx.Store(false)
+	}
+	// Without a transaction, the database can have saved the change. A
+	// cancelled COMMIT that ends the transaction can have worked.
+	if sent && ctx.Err() != nil && r.Err == ctx.Err() && !d.tx.Load() &&
+		(!open || sqltext.Commits(dia, s.Text)) && !sqltext.PlainRead(dia, s.Text) {
+		r.Err = changedError{r.Err}
 	}
 	if lost { // the statement ended correctly before the loss
 		if d.tx.Load() {

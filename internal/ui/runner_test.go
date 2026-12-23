@@ -1056,3 +1056,17 @@ func TestRenderReadsTextOnce(t *testing.T) {
 		t.Errorf("a draw builds the text %.1f times for the connection", times)
 	}
 }
+
+// The database can save a write that the user cancels.
+func TestCancelledWriteText(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "SELECT 1; INSERT INTO log " + sqliteSlowRows}, "q.sql")
+	send(a, "alt+2", "enter", "alt+3") // the run needs an open connection
+	_, cmd := a.Update(keyMsg("f5"))
+	run := background(cmd)
+	time.Sleep(200 * time.Millisecond)
+	send(a, "alt+x")
+	finish(t, a, run)
+	shows(t, a, "2/2", "Cancelled. The statement may have changed data. Check it first.")
+}
+
+const sqliteSlowRows = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c"

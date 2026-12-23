@@ -113,3 +113,29 @@ func TestAtComments(t *testing.T) {
 		})
 	}
 }
+
+func TestPlainRead(t *testing.T) {
+	for _, c := range []struct {
+		d    Dialect
+		stmt string
+		want bool
+	}{
+		{SQLite, "SELECT 1", true},
+		{SQLite, "select replace(a, 'x', 'y') from t", true},
+		{SQLite, "WITH a AS (SELECT replace(x, 1, 2) FROM t) SELECT * FROM a", true},
+		{SQLite, "WITH a AS (SELECT 1) DELETE FROM t", false},
+		{SQLite, "WITH a AS (SELECT 1) REPLACE INTO t SELECT * FROM a", false},
+		{SQLite, "PRAGMA user_version = 2", false},
+		{SQLite, "INSERT INTO t VALUES (1)", false},
+		{Postgres, "SELECT * INTO copy FROM t", false},
+		{Postgres, "SELECT * FROM t FOR UPDATE", true},
+		{Postgres, "SELECT '\\'", false},
+		{Postgres, "EXPLAIN ANALYZE DELETE FROM t", false},
+		{MySQL, "SELECT @a := 1", false},
+		{MySQL, "SELECT SLEEP(1)", true},
+	} {
+		if got := PlainRead(c.d, c.stmt); got != c.want {
+			t.Errorf("%q: %v", c.stmt, got)
+		}
+	}
+}

@@ -170,6 +170,34 @@ func Names(d Dialect, stmt string) (names []string, ok bool) {
 	return names, true
 }
 
+// PlainRead tells if the words of the statement show that it only reads. It
+// does not ask the server, so a function that the statement calls can write.
+func PlainRead(d Dialect, stmt string) bool {
+	// For a server, Names tells if code can hide in a string or a comment.
+	if _, ok := Names(d, stmt); !ok && d != SQLite {
+		return false
+	}
+	t := tokens(d, stmt)
+	kw := word(t, 0)
+	switch kw {
+	case "SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "(":
+	default:
+		return false
+	}
+	for i := range t {
+		switch word(t, i) {
+		case "INTO":
+			return false
+		case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE":
+			// A SELECT can have FOR UPDATE, and REPLACE is also a function.
+			if kw != "SELECT" && kw != "SHOW" && !(word(t, i) == "REPLACE" && word(t, i+1) == "(") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Commits tells if the statement is a COMMIT or one of its other forms.
 func Commits(d Dialect, stmt string) bool {
 	t := tokens(d, stmt)
