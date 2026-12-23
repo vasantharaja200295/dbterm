@@ -281,6 +281,9 @@ func (postgresDialect) table(ctx context.Context, q querier, schema, name string
 // pgSettings change the text of a value, or how the server reads it.
 var pgSettings = []string{"TimeZone", "DateStyle", "IntervalStyle", "extra_float_digits", "lc_monetary", "bytea_output"}
 
+// These are positions in pgSettings.
+const pgDateStyle, pgDigits = 1, 3
+
 // sessionTable uses a savepoint, because an error or a cancel would end the
 // transaction of the user.
 func (p postgresDialect) sessionTable(ctx context.Context, c *appConn, schema, name string) (t Table, err error) {
@@ -320,51 +323,127 @@ func (p postgresDialect) sessionTable(ctx context.Context, c *appConn, schema, n
 		return t, fmt.Errorf("%q is %s", name, problem)
 	}
 	t.Schema, t.Name = r.Rows[0][0].Text, r.Rows[0][1].Text
-	query := "SELECT pg_catalog.current_setting('client_encoding')"
+	query := `SELECT pg_catalog.current_setting('client_encoding'), current_user,
+		'on' IN (pg_catalog.current_setting('transaction_read_only'), pg_catalog.current_setting('default_transaction_read_only'))`
 	for _, s := range pgSettings {
 		query += ", pg_catalog.current_setting('" + s + "')"
 	}
 	if r, err = c.run(ctx, query); err != nil {
 		return t, err
 	}
-	// In a different encoding, the text of a value is wrong.
-	if e := r.Rows[0][0].Text; e != "UTF8" {
-		return t, fmt.Errorf("The client_encoding of the session is %s, not UTF8", e)
+	row := rowTexts(r.Rows[0])
+	var user string
+	if err := c.d.pool.QueryRowContext(ctx, "SELECT current_user").Scan(&user); err != nil {
+		return t, err
 	}
-	for _, v := range r.Rows[0][1:] {
-		t.settings = append(t.settings, v.Text)
+	t.settings = row[3:]
+	switch {
+	case row[0] != "UTF8": // the text of a value is wrong
+		return t, fmt.Errorf("The client_encoding of the session is %s, not UTF8", row[0])
+	case row[1] != user:
+		return t, fmt.Errorf("The session has the role %q, but a write uses the role %q", row[1], user)
+	case row[2] == "true":
+		return t, errors.New("The session is read-only")
+	}
+	if n, err := strconv.Atoi(t.settings[pgDigits]); err != nil || n < 1 {
+		return t, errors.New("The session does not show all digits. Set extra_float_digits to 1")
+	}
+	if !strings.HasPrefix(t.settings[pgDateStyle], "ISO") {
+		// The names of time zones are not certain.
+		col, err := pgColumn(ctx, c, t, nil, "^timestamptz$")
+		if err != nil {
+			return t, err
+		}
+		if col != "" {
+			return t, fmt.Errorf("The time zone of the column %q is not certain. Set DateStyle to ISO", col)
+		}
 	}
 	return t, nil
 }
 
-func (postgresDialect) begin(ctx context.Context, c *appConn, t Table) error {
-	// With READ COMMITTED, a lock shows the newest values of the row.
-	if _, err := c.run(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED"); err != nil {
-		return err
+func rowTexts(row []Cell) (out []string) {
+	for _, v := range row {
+		out = append(out, v.Text)
 	}
+	return out
+}
+
+// pgColumn returns the first of the columns that has a server type with this
+// name pattern, also inside an array, a domain, a range or a composite type.
+// No columns means all columns.
+func pgColumn(ctx context.Context, c *appConn, t Table, columns []string, pattern string) (string, error) {
+	// Before version 14, pg_range has no rngmultitypid. The JSON gives NULL.
+	r, err := c.run(ctx, `WITH RECURSIVE part (col, oid) AS (
+			SELECT a.attname::text, a.atttypid
+			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+			WHERE n.nspname = $1::text::name AND c.relname = $2::text::name AND ($3::text[] IS NULL OR a.attname::text = ANY($3::text[]))
+		UNION
+			SELECT part.col, x.oid FROM part JOIN pg_catalog.pg_type p ON p.oid = part.oid
+			CROSS JOIN LATERAL (
+				SELECT p.typelem UNION ALL SELECT p.typbasetype
+				UNION ALL SELECT a.atttypid FROM pg_catalog.pg_attribute a
+					WHERE a.attrelid = p.typrelid AND a.attnum > 0 AND NOT a.attisdropped
+				UNION ALL SELECT r.rngsubtype FROM pg_catalog.pg_range r
+					WHERE p.oid IN (r.rngtypid, (pg_catalog.to_jsonb(r) ->> 'rngmultitypid')::oid)) x (oid)
+			WHERE x.oid <> 0)
+		SELECT part.col FROM part JOIN pg_catalog.pg_type p ON p.oid = part.oid
+		JOIN pg_catalog.pg_namespace n ON n.oid = p.typnamespace
+		WHERE n.nspname = 'pg_catalog' AND p.typname ~ $4::text LIMIT 1`, t.Schema, t.Name, columns, pattern)
+	if err != nil || len(r.Rows) == 0 {
+		return "", err
+	}
+	return r.Rows[0][0].Text, nil
+}
+
+func (postgresDialect) begin(ctx context.Context, c *appConn, _ Table) error {
+	// With READ COMMITTED, a lock shows the newest values of the row.
+	_, err := c.run(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED")
+	return err
+}
+
+func (postgresDialect) useSettings(ctx context.Context, c *appConn, t Table) error {
 	if t.settings != nil {
 		if _, err := c.run(ctx, "SELECT set_config(s.name, s.value, true) FROM unnest($1::text[], $2::text[]) s (name, value)",
 			pgSettings, t.settings); err != nil {
 			return err
 		}
 	}
-	for _, col := range t.keyColumns() {
-		if col.Type != "real" && col.Type != "double precision" {
+	r, err := c.run(ctx, "SELECT current_setting('extra_float_digits')::int < 1, current_setting('DateStyle') !~ '^ISO'")
+	if err != nil {
+		return err
+	}
+	now := rowTexts(r.Rows[0])
+	for _, x := range []struct {
+		wrong         bool
+		pattern, text string
+	}{
+		{true, "^reg", "has a reg type, so its text depends on the search_path"},
+		{now[0] == "true", "^float[48]$", "does not show all digits. Set extra_float_digits to 1"},
+		{now[1] == "true", "^timestamptz$", "has a time zone that is not certain. Set DateStyle to ISO"},
+	} {
+		if !x.wrong {
 			continue
 		}
-		r, err := c.run(ctx, "SELECT current_setting('extra_float_digits')::int")
+		col, err := pgColumn(ctx, c, t, t.PrimaryKey(), x.pattern)
 		if err != nil {
 			return err
 		}
-		if n, err := strconv.Atoi(r.Rows[0][0].Text); err != nil || n < 1 {
-			return fmt.Errorf("The key column %q does not show all digits. Set extra_float_digits to 1", col.Name)
+		if col != "" {
+			return fmt.Errorf("The key column %q %s", col, x.text)
 		}
 	}
 	return nil
 }
 
-func (postgresDialect) value(_ Column, v Cell, _ string) (any, error) { return v.Text, nil }
-func (postgresDialect) written(context.Context, *appConn) error       { return nil }
+func (postgresDialect) value(c Column, v Cell, _ string) (any, error) {
+	if c.Type == "bytea" {
+		return nil, fmt.Errorf("The column %q has binary data", c.Name)
+	}
+	return v.Text, nil
+}
+
+func (postgresDialect) written(context.Context, *appConn, Change) error { return nil }
 
 // notSaved is true for an ERROR. A FATAL error can come after the COMMIT.
 func (postgresDialect) notSaved(_ *sql.Conn, err error) bool {

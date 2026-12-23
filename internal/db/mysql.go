@@ -240,49 +240,73 @@ func (*mysqlDialect) table(ctx context.Context, q querier, _, name string) (Tabl
 // not show temporary tables.
 func (*mysqlDialect) sessionTable(ctx context.Context, c *appConn, schema, name string) (Table, error) {
 	t := Table{Name: name}
-	r, err := c.run(ctx, "SELECT COALESCE(DATABASE(), ''), @@lower_case_table_names, COALESCE(@@character_set_results, 'NULL'), @@time_zone")
+	r, err := c.run(ctx, `SELECT COALESCE(DATABASE(), ''), @@lower_case_table_names, COALESCE(@@character_set_results, 'NULL'), @@time_zone,
+		IF(FIND_IN_SET('`+mysqlPad+`', @@sql_mode), '`+mysqlPad+`', '')`)
 	if err != nil {
 		return t, err
 	}
-	row, own := r.Rows[0], c.d.config.Database
+	row, own := rowTexts(r.Rows[0]), c.d.config.Database
 	if schema == "" {
-		schema = row[0].Text
+		schema = row[0]
 	}
-	if schema != own && (row[1].Text == "0" || !strings.EqualFold(schema, own)) {
+	if schema != own && (row[1] == "0" || !strings.EqualFold(schema, own)) {
 		return t, fmt.Errorf("The table %q is in the database %q. This connection edits only %q", name, schema, own)
 	}
 	// In a different character set, the text of a value is wrong.
-	if set := row[2].Text; set != "utf8mb4" {
-		return t, fmt.Errorf("The character_set_results of the session is %s, not utf8mb4", set)
+	if row[2] != "utf8mb4" {
+		return t, fmt.Errorf("The character_set_results of the session is %s, not utf8mb4", row[2])
 	}
-	t.settings = []string{row[3].Text}
+	t.settings = row[3:]
 	if r, err = c.run(ctx, "SHOW CREATE TABLE "+c.d.tableName(t)); err != nil {
 		return t, err
 	}
 	if strings.HasPrefix(r.Rows[0][1].Text, "CREATE TEMPORARY") {
 		return t, fmt.Errorf("%q is a temporary table", name)
 	}
+	// The name of this variable depends on the server version.
+	r, err = c.run(ctx, "SHOW SESSION VARIABLES WHERE variable_name IN ('transaction_read_only', 'tx_read_only') AND value = 'ON'")
+	if err != nil {
+		return t, err
+	}
+	if len(r.Rows) > 0 {
+		return t, errors.New("The session is read-only")
+	}
+	const roles = "SELECT COALESCE(CURRENT_ROLE(), 'NONE')"
+	if r, err = c.run(ctx, roles); errors.Is(err, &mysql.MySQLError{Number: 1305}) { // a server without roles
+		return t, nil
+	} else if err != nil {
+		return t, err
+	}
+	var pool string
+	if err := c.d.pool.QueryRowContext(ctx, roles).Scan(&pool); err != nil {
+		return t, err
+	}
+	if now := r.Rows[0][0].Text; now != pool {
+		return t, fmt.Errorf("The session has the role %s, but a write uses the role %s", now, pool)
+	}
 	return t, nil
 }
 
 func (*mysqlDialect) begin(ctx context.Context, c *appConn, t Table) error {
-	for _, col := range t.keyColumns() {
-		if mysqlType(col) == "float" {
-			return fmt.Errorf("The key column %q does not show all digits, because its type is FLOAT", col.Name)
-		}
-	}
 	// Without a strict mode, the server cuts a value and gives only a warning.
-	// The second mode stores a 0 in an AUTO_INCREMENT column.
+	// The second mode stores a 0 in an AUTO_INCREMENT column. The method
+	// written needs the notes in English.
 	if _, err := c.run(ctx, `SET SESSION sql_mode =
-		CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO')`); err != nil {
+		CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'),
+		sql_notes = 1, lc_messages = 'en_US'`); err != nil {
 		return err
 	}
-	if t.settings != nil {
-		if _, err := c.run(ctx, "SET SESSION time_zone = ?", t.settings[0]); err != nil {
-			return err
+	// A normal user has no right to set this, so set it only if it is wrong.
+	r, err := c.run(ctx, "SELECT @@max_error_count")
+	if err != nil {
+		return err
+	}
+	if r.Rows[0][0].Text == "0" {
+		if _, err := c.run(ctx, "SET SESSION max_error_count = 1024"); err != nil {
+			return fmt.Errorf("The max_error_count of the server is 0, so the app cannot see if the server cuts a value: %w", err)
 		}
 	}
-	r, err := c.run(ctx, `SELECT t.engine FROM information_schema.tables t LEFT JOIN information_schema.engines e ON e.engine = t.engine
+	r, err = c.run(ctx, `SELECT t.engine FROM information_schema.tables t LEFT JOIN information_schema.engines e ON e.engine = t.engine
 		WHERE t.table_schema = DATABASE() AND t.table_name = ? AND COALESCE(e.transactions, 'NO') <> 'YES'`, t.Name)
 	if err != nil {
 		return err
@@ -294,16 +318,52 @@ func (*mysqlDialect) begin(ctx context.Context, c *appConn, t Table) error {
 	return err
 }
 
+// mysqlPad is the SQL mode that shows a CHAR with the spaces at its end.
+const mysqlPad = "PAD_CHAR_TO_FULL_LENGTH"
+
+var mysqlOffset = regexp.MustCompile(`^[+-]\d+:\d+$`)
+
+func (*mysqlDialect) useSettings(ctx context.Context, c *appConn, t Table) error {
+	if t.settings != nil {
+		if _, err := c.run(ctx, "SET SESSION time_zone = ?, sql_mode = CONCAT_WS(',', NULLIF(REPLACE(@@sql_mode, '"+mysqlPad+"', ''), ''), NULLIF(?, ''))",
+			t.settings[0], t.settings[1]); err != nil {
+			return err
+		}
+	}
+	for _, col := range t.keyColumns() {
+		switch mysqlType(col) {
+		case "float":
+			return fmt.Errorf("The key column %q does not show all digits, because its type is FLOAT", col.Name)
+		case "timestamp":
+			// Two rows show the same text in the hour that summer time repeats.
+			r, err := c.run(ctx, "SELECT IF(@@time_zone = 'SYSTEM', @@system_time_zone, @@time_zone)")
+			if err != nil {
+				return err
+			}
+			if zone := r.Rows[0][0].Text; !strings.EqualFold(zone, "UTC") && !mysqlOffset.MatchString(zone) {
+				return fmt.Errorf("The key column %q is a TIMESTAMP, and the time zone %s can repeat an hour. Set time_zone to '+00:00'", col.Name, zone)
+			}
+		}
+	}
+	return nil
+}
+
 // mysqlType returns the type without the length and the options.
 func mysqlType(c Column) string {
 	i := strings.IndexAny(c.Type+" ", " (")
 	return strings.ToLower(c.Type[:i])
 }
 
+// mysqlBinary matches the types that show binary data.
+var mysqlBinary = regexp.MustCompile(`blob|binary|vector|geom|point|linestring|polygon`)
+
 var mysqlLabel = regexp.MustCompile(`'((?:[^']|'')*)'`)
 
 func (*mysqlDialect) value(c Column, v Cell, _ string) (any, error) {
 	text, typ := strings.TrimSpace(v.Text), mysqlType(c)
+	if mysqlBinary.MatchString(typ) {
+		return nil, fmt.Errorf("The column %q has binary data", c.Name)
+	}
 	n, err := strconv.ParseInt(text, 10, 64)
 	u, uerr := strconv.ParseUint(text, 10, 64)
 	switch typ {
@@ -319,7 +379,7 @@ func (*mysqlDialect) value(c Column, v Cell, _ string) (any, error) {
 		return nil, fmt.Errorf("%s is not a number for the column %q", short(v), c.Name)
 	case "enum", "set":
 		// The server takes a number that is not a label as a position.
-		isLabel := func(m []string) bool { return m[1] == text }
+		isLabel := func(m []string) bool { return m[1] == v.Text }
 		if (err == nil || uerr == nil) && !slices.ContainsFunc(mysqlLabel.FindAllStringSubmatch(c.Type, -1), isLabel) {
 			return nil, fmt.Errorf("%s is not a value of the column %q", short(v), c.Name)
 		}
@@ -327,16 +387,28 @@ func (*mysqlDialect) value(c Column, v Cell, _ string) (any, error) {
 	return v.Text, nil
 }
 
+// mysqlCut matches a note about a column.
+var mysqlCut = regexp.MustCompile(` for column '.*' at row \d+$`)
+
 // written finds the notes for a cut value. The strict mode gives no error for
-// the time of a DATE, or for spaces at the end.
-func (*mysqlDialect) written(ctx context.Context, c *appConn) error {
+// the time of a DATE, or for spaces at the end. A generated column can also
+// have a note, but the user did not type its value.
+func (*mysqlDialect) written(ctx context.Context, c *appConn, change Change) error {
 	r, err := c.run(ctx, "SHOW WARNINGS")
 	if err != nil {
 		return err
 	}
 	for _, row := range r.Rows {
-		if code := row[1].Text; code == "1265" || code == "1292" {
-			return errors.New(row[2].Text)
+		code, note := row[1].Text, row[2].Text
+		if code != "1265" && code != "1292" {
+			continue
+		}
+		typed := !mysqlCut.MatchString(note)
+		for name := range change.New {
+			typed = typed || strings.Contains(note, " for column '"+name+"' at row ")
+		}
+		if typed {
+			return errors.New(note)
 		}
 	}
 	return nil

@@ -54,13 +54,16 @@ type dialect interface {
 	// the schema, the name and the settings, or the reason why the table is
 	// not editable. It keeps an open transaction as it is.
 	sessionTable(ctx context.Context, c *appConn, schema, name string) (Table, error)
-	// begin starts the transaction that writes to t, with the settings of t.
+	// begin starts the transaction that writes to t.
 	begin(ctx context.Context, c *appConn, t Table) error
+	// useSettings sets the settings of t. It returns an error if the text of a
+	// key can then mean two rows.
+	useSettings(ctx context.Context, c *appConn, t Table) error
 	// value returns the parameter that stores the text of v, which is not
 	// NULL. class is the storage class of the old value in SQLite, or "".
 	value(c Column, v Cell, class string) (any, error)
-	// written finds a value that the last write cut without an error.
-	written(ctx context.Context, c *appConn) error
+	// written finds a new value that the last write cut without an error.
+	written(ctx context.Context, c *appConn, change Change) error
 	// notSaved tells if err is a clear answer that the COMMIT saved nothing.
 	notSaved(conn *sql.Conn, err error) bool
 	// quoteText returns the SQL text of a string, without control characters.

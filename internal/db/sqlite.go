@@ -227,7 +227,14 @@ func (sqliteDialect) sessionTable(ctx context.Context, c *appConn, schema, name 
 	case r.Rows[0][0].Text != "main":
 		return Table{}, fmt.Errorf("The table %q is in the attached database %q", name, r.Rows[0][0].Text)
 	}
-	return Table{Name: r.Rows[0][1].Text}, nil
+	t := Table{Name: r.Rows[0][1].Text}
+	if r, err = c.run(ctx, "PRAGMA query_only"); err != nil {
+		return Table{}, err
+	}
+	if r.Rows[0][0].Text != "0" {
+		return Table{}, errors.New("The session is read-only, because query_only is on")
+	}
+	return t, nil
 }
 
 // begin takes the write lock. A cancel does not stop the wait of SQLite for a
@@ -318,7 +325,8 @@ func sqliteKeyFilter(c Column, ref, text string, param func(any) string) string 
 	return ref + " IN (" + list + ")"
 }
 
-func (sqliteDialect) written(context.Context, *appConn) error { return nil }
+func (sqliteDialect) useSettings(context.Context, *appConn, Table) error { return nil }
+func (sqliteDialect) written(context.Context, *appConn, Change) error    { return nil }
 
 // notSaved ends the transaction. This works only if the COMMIT did not.
 func (sqliteDialect) notSaved(conn *sql.Conn, _ error) bool {

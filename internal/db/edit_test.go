@@ -95,6 +95,19 @@ func (s *spyLost) lost(ctx context.Context, conn *sql.Conn) bool {
 	return lost
 }
 
+// spyBegin changes the write connection before the app prepares it.
+type spyBegin struct {
+	dialect
+	setup string
+}
+
+func (s *spyBegin) begin(ctx context.Context, c *appConn, t Table) error {
+	if _, err := c.run(ctx, s.setup); err != nil {
+		return err
+	}
+	return s.dialect.begin(ctx, c, t)
+}
+
 // testEdit has the tests of row changes for all databases.
 func testEdit(t *testing.T, c Config, password string) {
 	ctx := context.Background()
@@ -215,7 +228,7 @@ func testEdit(t *testing.T, c Config, password string) {
 			c     Change
 			err   string
 		}{
-			"no key":         {d, noKey, first, "primary key"},
+			"no key":         {d, noKey, first, "has no primary key"},
 			"view":           {d, view, first, "view"},
 			"read-only":      {readOnly, table, first, "read-only"},
 			"binary new":     {d, table, Change{Kind: Insert, New: binary}, "binary"},
@@ -665,7 +678,7 @@ func TestSQLiteEdit(t *testing.T) {
 		for _, x := range []struct{ start, typed, class, preview string }{
 			{"5", "6", "integer", "6"}, {"5", "1.5", "real", "1.5"}, {"5", "six", "text", "'six'"}, {"5", "007", "text", "'007'"},
 			{"5", "99999999999999999999", "text", "'99999999999999999999'"}, {"5", "0x10", "text", "'0x10'"}, {"5", "inf", "text", "'inf'"},
-			{"2.5", "3", "real", "3"}, {"2.5", "1e3", "real", "1000"}, {"2.5", "9007199254740993", "integer", "9007199254740993"},
+			{"2.5", "3", "real", "3.0"}, {"2.5", "1e3", "real", "1000.0"}, {"2.5", "9007199254740993", "integer", "9007199254740993"},
 			{"'x'", "6", "text", "'6'"}, {"NULL", "6", "text", "'6'"}, {"5", "", "text", "''"},
 		} {
 			mustRun(t, d, "DELETE FROM loose")
@@ -713,6 +726,50 @@ func TestSQLiteEdit(t *testing.T) {
 			t.Error(err)
 		}
 		want(t, d, "SELECT count(*) FROM child_t", "0")
+	})
+
+	t.Run("answer of the COMMIT", func(t *testing.T) {
+		conn, err := d.pool.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// Without a transaction, a ROLLBACK is not possible after the error.
+		if err := (&appConn{d: d, conn: conn}).commit(ctx); !errors.Is(err, ErrCommitUnknown) {
+			t.Errorf("got %v", err)
+		}
+	})
+
+	t.Run("conflict rule of the table", func(t *testing.T) {
+		recreate(t, d, "rule", "k INTEGER PRIMARY KEY ON CONFLICT REPLACE, u TEXT UNIQUE ON CONFLICT REPLACE, n TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'dd'")
+		mustRun(t, d, "INSERT INTO rule VALUES (1, 'a', 'x'), (2, 'b', 'y')")
+		table := tableOf(t, d, "rule")
+		for _, c := range []Change{
+			{Kind: Update, Key: cells("k", 1), Old: cells("u", "a"), New: cells("u", "b")},
+			{Kind: Update, Key: cells("k", 1), New: cells("k", 2)},
+			{Kind: Update, Key: cells("k", 1), Old: cells("n", "x"), New: cells("n", nil)},
+			{Kind: Insert, New: cells("k", 3, "u", "b", "n", "z")},
+			{Kind: Insert, New: cells("k", 2, "n", "z")},
+			{Kind: Insert, New: cells("k", 3, "n", nil)},
+		} {
+			if err := d.Apply(ctx, table, []Change{c}); err == nil {
+				t.Errorf("no error for %+v", c)
+			}
+			if r := d.Run(ctx, stmt(d.Preview(table, []Change{c})[0]), 0); r.Err == nil {
+				t.Errorf("no error for the preview %s", r.SQL)
+			}
+			want(t, d, "SELECT * FROM rule ORDER BY k", "1", "a", "x", "2", "b", "y")
+		}
+	})
+
+	t.Run("query_only", func(t *testing.T) {
+		mustRun(t, d, "PRAGMA query_only = 1")
+		_, err := d.SessionTable(ctx, "", "rule")
+		contains(t, err, "query_only")
+		mustRun(t, d, "PRAGMA query_only = 0")
+		if _, err := d.SessionTable(ctx, "", "rule"); err != nil {
+			t.Error(err)
+		}
 	})
 
 	t.Run("WITHOUT ROWID and attached", func(t *testing.T) {
@@ -824,14 +881,95 @@ func TestPostgresEdit(t *testing.T) {
 		_, err := d.SessionTable(ctx, "", "sets")
 		contains(t, err, "UTF8")
 		mustRun(t, d, "RESET client_encoding")
-		mustRun(t, d, "SET extra_float_digits = 0")
+		// The pool can also hide digits.
 		recreate(t, d, "sets", "k double precision PRIMARY KEY, v text")
 		mustRun(t, d, "INSERT INTO sets VALUES (0.1, 'a'), (0.1000000000000001, 'a')")
-		table, err := d.SessionTable(ctx, "", "sets")
-		if err != nil {
-			t.Fatal(err)
+		mustRun(t, d, "ALTER DATABASE edit_db SET extra_float_digits = 0")
+		defer mustRun(t, d, "ALTER DATABASE edit_db RESET extra_float_digits")
+		short := open(t, c, testPassword)
+		contains(t, short.Apply(ctx, tableOf(t, short, "sets"), change(text("0.1"), "a", "b")), "digits")
+	})
+
+	t.Run("ambiguous settings", func(t *testing.T) {
+		defer mustRun(t, d, "RESET ALL")
+		mustRun(t, d, "CREATE DOMAIN moment AS timestamptz")
+		mustRun(t, d, "CREATE DOMAIN ratio AS float8")
+		mustRun(t, d, "CREATE TYPE pair AS (a int, b moment[])")
+		mustRun(t, d, "CREATE TYPE share AS (a int, b ratio)")
+		for typ, setting := range map[string]string{
+			"timestamptz": "DateStyle", "timestamptz[]": "DateStyle", "moment": "DateStyle", "moment[]": "DateStyle", "pair": "DateStyle",
+			"pair[]": "DateStyle", "tstzrange": "DateStyle", "tstzmultirange": "DateStyle",
+			"real": "extra_float_digits", "double precision": "extra_float_digits", "float8[]": "extra_float_digits", "ratio": "extra_float_digits",
+			"share": "extra_float_digits", "point": "extra_float_digits",
+		} {
+			mustRun(t, d, "RESET ALL")
+			recreate(t, d, "ambi", "k int PRIMARY KEY, v "+typ)
+			if _, err := d.SessionTable(ctx, "", "ambi"); err != nil {
+				t.Errorf("%s: %v", typ, err)
+			}
+			mustRun(t, d, "SET "+setting+" = "+map[string]string{"DateStyle": "'SQL, DMY'", "extra_float_digits": "0"}[setting])
+			if _, err := d.SessionTable(ctx, "", "ambi"); err == nil || !strings.Contains(err.Error(), setting) {
+				t.Errorf("%s: got %v", typ, err)
+			}
 		}
-		contains(t, d.Apply(ctx, table, change(text("0.1"), "a", "b")), "digits")
+		mustRun(t, d, "RESET ALL")
+		mustRun(t, d, "SET DateStyle = 'ISO, DMY'")
+		recreate(t, d, "ambi", "k timestamptz PRIMARY KEY")
+		if _, err := d.SessionTable(ctx, "", "ambi"); err != nil {
+			t.Error(err)
+		}
+		// The text of a name depends on the search path.
+		mustRun(t, d, "CREATE DOMAIN rel AS regclass")
+		for _, typ := range []string{"regclass", "regtype", "rel"} {
+			recreate(t, d, "ambi", "k "+typ+" PRIMARY KEY, v text")
+			mustRun(t, d, "INSERT INTO ambi VALUES ('"+map[string]string{"regtype": "int4"}[typ]+map[string]string{"regclass": "ambi", "rel": "ambi"}[typ]+"', 'a')")
+			r := mustRun(t, d, "SELECT k FROM ambi")
+			contains(t, d.Apply(ctx, tableOf(t, d, "ambi"), change(r.Rows[0][0], "a", "b")), "reg")
+		}
+	})
+
+	t.Run("constant defaults", func(t *testing.T) {
+		defer mustRun(t, d, "RESET ALL")
+		for _, x := range [][2]string{
+			{"timestamptz DEFAULT '2026-01-05 07:00+00'", "SET TIME ZONE 'Asia/Kolkata'"}, {"date DEFAULT '2026-01-05'", "SET DateStyle = 'SQL, DMY'"},
+			{"interval DEFAULT '1 day 02:00'", "SET IntervalStyle = 'iso_8601'"}, {`bytea DEFAULT '\x00ff'`, "SET bytea_output = 'escape'"},
+		} {
+			mustRun(t, d, "RESET ALL")
+			recreate(t, d, "defs", "k int PRIMARY KEY, v "+x[0]+", w text")
+			mustRun(t, d, "INSERT INTO defs (k, w) VALUES (1, 'a')")
+			mustRun(t, d, x[1])
+			table, err := d.SessionTable(ctx, "", "defs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Apply(ctx, table, []Change{{Kind: Update, Key: cells("k", 1), Old: cells("w", "a"), New: cells("w", "b")}}); err != nil {
+				t.Errorf("%s: %v", x[0], err)
+			}
+		}
+	})
+
+	t.Run("limits of the session", func(t *testing.T) {
+		recreate(t, d, "limits", "k int PRIMARY KEY, v text")
+		mustRun(t, d, "CREATE ROLE edit_role")
+		defer mustRun(t, d, "DROP ROLE edit_role")
+		for _, x := range [][3]string{
+			{"SET default_transaction_read_only = on", "RESET default_transaction_read_only", "read-only"},
+			{"BEGIN READ ONLY", "ROLLBACK", "read-only"}, {"SET ROLE edit_role", "RESET ROLE", "edit_role"},
+			{"SET SESSION AUTHORIZATION edit_role", "RESET SESSION AUTHORIZATION", "edit_role"},
+		} {
+			mustRun(t, d, x[0])
+			_, err := d.SessionTable(ctx, "", "limits")
+			mustRun(t, d, x[1])
+			contains(t, err, x[2])
+		}
+		if _, err := d.SessionTable(ctx, "", "limits"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("binary column", func(t *testing.T) {
+		refuses(t, d, "bytea", "x", "", `\x00`)
+		mustApply(t, d, tableOf(t, d, "types_t"), Change{Kind: Insert, New: cells("id", 5, "v", nil)})
 	})
 
 	t.Run("search path", func(t *testing.T) {
@@ -938,6 +1076,20 @@ func TestPostgresEdit(t *testing.T) {
 		if err := d.Apply(short, table, change(text("1"), "a", "b")); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
 			t.Errorf("got %v after %v", err, time.Since(start))
 		}
+		// The end of the session gives a FATAL error. It is not a clear answer.
+		done := make(chan error, 1)
+		go func() { done <- d.Apply(ctx, table, change(text("1"), "a", "b")) }()
+		killed := false
+		for range 100 {
+			r := mustRun(t, admin, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = 'COMMIT' AND state = 'active' AND datname = 'edit_db'")
+			if killed = len(r.Rows) == 1; killed {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := <-done; !killed || !errors.Is(err, ErrCommitUnknown) || !strings.Contains(err.Error(), "57P01") {
+			t.Errorf("killed %v: got %v", killed, err)
+		}
 		want(t, d, "SELECT k, v FROM trig ORDER BY k", "1", "a", "2", "a")
 	})
 
@@ -1003,26 +1155,15 @@ func TestMySQLEdit(t *testing.T) {
 	})
 
 	t.Run("server without strict mode", func(t *testing.T) {
-		// Only the new connections of this pool have these modes.
 		loose := open(t, c, testPassword)
-		mode := func(sql string) {
-			for range maxConns - 1 {
-				conn, err := loose.pool.Conn(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.Close()
-				if _, err := conn.ExecContext(ctx, sql); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
+		plain := loose.dl
 		for _, m := range []string{"", "NO_BACKSLASH_ESCAPES,ANSI_QUOTES"} {
-			mode("SET sql_mode = '" + m + "'")
+			// The server can also hide the notes.
+			loose.dl = &spyBegin{plain, "SET sql_mode = '" + m + "', sql_notes = 0, max_error_count = 0"}
 			for typ, bad := range map[string][]string{
 				"INT": {"1.5", "x", "", "2147483648"}, "INT UNSIGNED": {"-1"}, "TINYINT": {"300"}, "DECIMAL(5,2)": {"x", "12345"},
 				"VARCHAR(3)": {"abcd", "ab   "}, "DATE": {"2026-02-31", "x", "2026-01-05 10:00:00"},
-				"ENUM('a','b''2''c')": {"2", "c", " 1", "+1"}, "SET('x','y')": {"3", "x,2"},
+				"ENUM('a','b''2''c')": {"2", "c", " 1", "+1"}, "SET('x','y')": {"3", "x,2"}, "ENUM('2','a')": {" 2"}, "SET('2','a')": {" 2"},
 				"BIT(10)": {"x", "1024", "-1", "1.5"}, "BIT(64)": {"-1"}, "JSON": {"{"}, "TIME": {"x"},
 			} {
 				refuses(t, loose, typ, bad...)
@@ -1043,6 +1184,81 @@ func TestMySQLEdit(t *testing.T) {
 				t.Errorf("mode %q, %v", mode, err)
 			}
 		}
+	})
+
+	t.Run("binary column", func(t *testing.T) {
+		for _, typ := range []string{"BINARY(2)", "VARBINARY(5)", "BLOB", "LONGBLOB", "GEOMETRY", "POINT", "MULTIPOLYGON"} {
+			refuses(t, d, typ, "", "x")
+			mustApply(t, d, tableOf(t, d, "types_t"), Change{Kind: Insert, New: cells("id", 5, "v", nil)})
+		}
+	})
+
+	t.Run("generated column", func(t *testing.T) {
+		mustRun(t, d, "CREATE TABLE gen (k INT PRIMARY KEY, price DECIMAL(10,2), total DECIMAL(10,2) AS (price * 1.175), day DATE, `a'b` VARCHAR(3))")
+		mustRun(t, d, "INSERT INTO gen (k, price) VALUES (1, 1)")
+		table := tableOf(t, d, "gen")
+		mustApply(t, d, table, Change{Kind: Update, Key: cells("k", 1), Old: cells("price", "1.00"), New: cells("price", "1.11")},
+			Change{Kind: Insert, New: cells("k", 2, "price", "1.11")})
+		want(t, d, "SELECT total FROM gen", "1.30", "1.30")
+		for _, bad := range []map[string]Cell{cells("price", "1.111"), cells("price", "1.11", "day", "2026-01-05 10:00:00"), cells("price", "1.11", "a'b", "ab  ")} {
+			bad["k"] = text("3")
+			contains(t, d.Apply(ctx, table, []Change{{Kind: Insert, New: bad}}), "for column")
+		}
+	})
+
+	t.Run("TIMESTAMP in the key", func(t *testing.T) {
+		defer mustRun(t, d, "SET time_zone = DEFAULT")
+		mustRun(t, d, "CREATE TABLE stamps (at TIMESTAMP, n INT, v VARCHAR(5), PRIMARY KEY (n, at))")
+		mustRun(t, d, "SET time_zone = '+00:00'")
+		// These two rows show the same text in Berlin.
+		mustRun(t, d, "INSERT INTO stamps VALUES ('2026-10-25 00:30:00', 1, 'a'), ('2026-10-25 01:30:00', 1, 'a')")
+		for _, zone := range []string{"Europe/Berlin", "+05:00", "-03:30", "UTC", "SYSTEM"} {
+			mustRun(t, d, "SET time_zone = '"+zone+"'")
+			r := mustRun(t, d, "SELECT * FROM stamps LIMIT 1")
+			table, err := d.SessionTable(ctx, "", "stamps")
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := map[string]Cell{"at": r.Rows[0][0], "n": text("1")}
+			err = d.Apply(ctx, table, []Change{{Kind: Update, Key: at, Old: cells("v", "a"), New: cells("v", "a")}})
+			if zone == "Europe/Berlin" {
+				contains(t, err, "TIMESTAMP")
+			} else if err != nil {
+				t.Errorf("%s: %v", zone, err)
+			}
+		}
+	})
+
+	t.Run("limits of the session", func(t *testing.T) {
+		mustRun(t, d, "CREATE TABLE limits (k INT PRIMARY KEY)")
+		mustRun(t, d, "DROP ROLE IF EXISTS edit_role")
+		mustRun(t, d, "CREATE ROLE edit_role")
+		defer mustRun(t, d, "DROP ROLE edit_role")
+		mustRun(t, d, "GRANT edit_role TO root")
+		for _, x := range [][3]string{{"SET SESSION TRANSACTION READ ONLY", "SET SESSION TRANSACTION READ WRITE", "read-only"}, {"SET ROLE edit_role", "SET ROLE NONE", "edit_role"}} {
+			mustRun(t, d, x[0])
+			_, err := d.SessionTable(ctx, "", "limits")
+			mustRun(t, d, x[1])
+			contains(t, err, x[2])
+		}
+		if _, err := d.SessionTable(ctx, "", "limits"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("full length of CHAR", func(t *testing.T) {
+		mustRun(t, d, "CREATE TABLE pads (k CHAR(5) PRIMARY KEY, v CHAR(5))")
+		mustRun(t, d, "INSERT INTO pads VALUES ('a', 'x'), ('b', 'x')")
+		mustRun(t, d, "SET @old = @@sql_mode")
+		mustRun(t, d, "SET sql_mode = CONCAT(@@sql_mode, ',PAD_CHAR_TO_FULL_LENGTH')")
+		row := mustRun(t, d, "SELECT * FROM pads WHERE v = 'x    ' ORDER BY k LIMIT 1").Rows[0]
+		table, err := d.SessionTable(ctx, "", "pads")
+		mustRun(t, d, "SET sql_mode = @old")
+		if err != nil || row[0].Text != "a    " {
+			t.Fatalf("%+v, %v", row, err)
+		}
+		mustApply(t, d, table, Change{Kind: Update, Key: map[string]Cell{"k": row[0]}, Old: map[string]Cell{"v": row[1]}, New: cells("v", "y")})
+		want(t, d, "SELECT * FROM pads", "a", "y", "b", "x")
 	})
 
 	t.Run("engine and key", func(t *testing.T) {

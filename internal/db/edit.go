@@ -152,7 +152,11 @@ func (d *DB) literal(c Column, v, old Cell) string {
 	case string:
 		return d.dl.quoteText(value)
 	case float64:
-		return number(value, 64)
+		text := number(value, 64)
+		if !strings.ContainsAny(text, ".e") { // SQLite would store an integer
+			text += ".0"
+		}
+		return text
 	}
 	return fmt.Sprint(value)
 }
@@ -161,6 +165,12 @@ func (d *DB) literal(c Column, v, old Cell) string {
 // a new value and of a key value. The calls come in the order of the text.
 func (d *DB) statement(t Table, c Change, value, key func(Column) string) string {
 	table := d.tableName(t)
+	// A rule such as ON CONFLICT REPLACE in a SQLite table would delete a
+	// different row, or change a NULL.
+	abort := ""
+	if d.Dialect() == sqltext.SQLite {
+		abort = "OR ABORT "
+	}
 	where := func() string {
 		var out []string
 		for _, col := range t.keyColumns() {
@@ -180,16 +190,20 @@ func (d *DB) statement(t Table, c Change, value, key func(Column) string) string
 	}
 	switch {
 	case c.Kind == Update:
-		return "UPDATE " + table + " SET " + strings.Join(sets, ", ") + where()
+		return "UPDATE " + abort + table + " SET " + strings.Join(sets, ", ") + where()
 	case len(names) == 0 && d.Dialect() != sqltext.MySQL:
-		return "INSERT INTO " + table + " DEFAULT VALUES"
+		return "INSERT " + abort + "INTO " + table + " DEFAULT VALUES"
 	}
-	return "INSERT INTO " + table + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
+	return "INSERT " + abort + "INTO " + table + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(values, ", ") + ")"
 }
 
 // Apply writes all changes in one transaction, in their order. If a row is not
 // as the user saw it, the error is a ConflictError. After an error no change
 // is saved, except after ErrCommitUnknown.
+//
+// For a table from SessionTable, the settings and the limits of the session
+// count. For a table from Table, and thus for the rows of Browse, only the
+// settings of the connection count, also if the session is read-only.
 func (d *DB) Apply(ctx context.Context, t Table, cs []Change) error {
 	if err := d.check(t, cs); err != nil || len(cs) == 0 {
 		return err
@@ -308,6 +322,11 @@ func (c *appConn) write(ctx context.Context, t Table, cs []Change) error {
 	if now.View || !slices.Equal(now.Columns, t.Columns) {
 		return fmt.Errorf("The definition of the table %q changed. Load the table again", t.Name)
 	}
+	// This comes after the comparison, because the settings also change the
+	// text of a default value.
+	if err := d.dl.useSettings(ctx, c, t); err != nil {
+		return err
+	}
 	for i, change := range cs {
 		conflict, err := c.change(ctx, t, change)
 		if conflict != "" {
@@ -350,7 +369,7 @@ func (c *appConn) change(ctx context.Context, t Table, change Change) (conflict 
 	if r.Affected != 1 {
 		return "", fmt.Errorf("The database changed %d rows, not 1. A trigger or a rule can be the reason", r.Affected)
 	}
-	return "", d.dl.written(ctx, c)
+	return "", d.dl.written(ctx, c, change)
 }
 
 // value returns the parameter for a value.
