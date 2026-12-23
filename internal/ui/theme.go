@@ -23,8 +23,6 @@ type theme struct {
 	bar, button           string // the top bar and the input lines; the buttons of a dialog
 	status, statusWarn    string // the last line
 	tabOn, tabOff         string
-	barEdge, statusEdge   string // the colors of the bars, for half a row
-	warnEdge              string
 	chip                  string // a key in the legend
 	selected, selectedOff string // a row of a list, with and without the focus
 	header, row           string // the grid
@@ -45,7 +43,6 @@ var dark = theme{
 	accent: fg(0x56b6c2), border: fg(0x4b5263), muted: fg(0x7f848e),
 	ok: fg(0x98c379), warn: fg(0xe5c07b), bad: fg(0xe06c75),
 	bar: bg(0x2c313a) + fg(0xd7dae0), button: bg(0x3e4451) + fg(0xd7dae0),
-	barEdge: fg(0x2c313a), statusEdge: fg(0x2b5b84), warnEdge: fg(0xb5651d),
 	status: bg(0x2b5b84) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
 	tabOn: bg(0x3e4451) + fg(0xffffff) + bold, tabOff: bg(0x21252b) + fg(0x9da5b4),
 	chip:     fg(0x56b6c2) + bold,
@@ -64,7 +61,6 @@ var light = theme{
 	accent: fg(0x0184bc), border: fg(0xb0b4ba), muted: fg(0x8a8d94),
 	ok: fg(0x3f8a3d), warn: fg(0xa86a00), bad: fg(0xd1383d),
 	bar: bg(0xe4e6ea) + fg(0x383a42), button: bg(0xd2d6dc) + fg(0x26282e),
-	barEdge: fg(0xe4e6ea), statusEdge: fg(0x0184bc), warnEdge: fg(0xb5651d),
 	status: bg(0x0184bc) + fg(0xffffff), statusWarn: bg(0xb5651d) + fg(0xffffff),
 	tabOn: bg(0xc8ccd4) + fg(0x101114) + bold, tabOff: bg(0xeceef1) + fg(0x5b5e66),
 	chip:     fg(0x00628c) + bold,

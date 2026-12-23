@@ -304,7 +304,7 @@ func TestRandomMouse(t *testing.T) {
 			a.Update(tea.WindowSizeMsg{Width: 80 + random.IntN(100), Height: 20 + random.IntN(30)})
 		}
 		x, y := random.IntN(a.width), random.IntN(a.height)
-		if y == a.height-2-a.gap() && x > a.width/2 || a.quitting { // not quit
+		if y == a.height-2 && x > a.width/2 || a.quitting { // not quit
 			continue
 		}
 		switch random.IntN(5) {

@@ -551,8 +551,8 @@ func TestConnOrder(t *testing.T) {
 	if got := strings.Join(a.shown().schemaView(60, 5, false), ""); !strings.Contains(got, "nope") {
 		t.Error(got)
 	}
-	if !strings.Contains(lastLine(a), "nope") {
-		t.Error(lastLine(a))
+	if !strings.Contains(a.status(a.shown()), "nope") {
+		t.Error(a.status(a.shown()))
 	}
 
 	// Without a tab: the last choice.
@@ -604,7 +604,7 @@ func TestRowGoesTo(t *testing.T) {
 				c.setup(a)
 			}
 			a.tab().GoTo(strings.Count(c.comment, "\n") + 1)
-			if got := ansi.Strip(lastLine(a)); !strings.Contains(got, c.status) {
+			if got := ansi.Strip(a.status(a.shown())); !strings.Contains(got, c.status) {
 				t.Errorf("status %q", got)
 			}
 			if c.want == "" {
@@ -1321,9 +1321,4 @@ func TestPanicInRun(t *testing.T) {
 	if got := logged(t, a, "local"); got != "b b" {
 		t.Error(got)
 	}
-}
-
-func lastLine(a *App) string {
-	line, _ := a.status(a.shown())
-	return line
 }

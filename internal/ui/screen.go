@@ -23,24 +23,14 @@ type areas struct {
 
 const minSide, minRight = 20, 40
 
-// gap is the number of rows after the top bar, and before the status line. The
-// bar fills one half of the row, so the space is half a row. A small window has
-// no gap.
-func (a *App) gap() int {
-	if a.height < 32 {
-		return 0
-	}
-	return 1
-}
-
-// body is the height of the panels: without the top bar, the legend, the status
-// line and the gaps.
-func (a *App) body() int { return a.height - 3 - 2*a.gap() }
+// body is the height of the panels: without the top bar, the legend and the status
+// line.
+func (a *App) body() int { return a.height - 3 }
 
 // areas computes the places from the size of the window and of the panels.
 func (a *App) areas() areas {
 	var r areas
-	top, body := 1+a.gap(), a.body()
+	top, body := 1, a.body()
 	if !a.hidden {
 		side := a.layout.Side
 		if side == 0 {
@@ -137,7 +127,7 @@ func (a *App) render() string {
 	lines := a.screen()
 	if a.dialog != nil {
 		for i, line := range lines { // the dialog stands out
-			lines[i] = paint(th.border, halfRows.Replace(ansi.Strip(line)))
+			lines[i] = paint(th.border, ansi.Strip(line))
 		}
 		a.zones = a.zones[:0]
 		a.drawDialog(lines)
@@ -147,19 +137,10 @@ func (a *App) render() string {
 	return strings.Join(lines, "\n")
 }
 
-// halfRows removes the edges of the bars behind a dialog.
-var halfRows = strings.NewReplacer("▀", " ", "▄", " ")
-
 func (a *App) screen() []string {
 	r, c := a.areas(), a.shown()
 	lines := make([]string, 1, a.height)
 	lines[0] = a.topBar(c)
-	gap := func(style, half string) {
-		for range a.gap() {
-			lines = append(lines, paint(style, strings.Repeat(half, a.width)))
-		}
-	}
-	gap(th.barEdge, "▀")
 
 	right := append(a.editorBox(c, r), a.resultsBox(c, r)...)
 	if a.hidden {
@@ -188,10 +169,7 @@ func (a *App) screen() []string {
 		a.drag = func(_, y int, _ bool) { a.setEditor(y - r.editor.y) }
 		return nil
 	}, nil)
-	lines = append(lines, a.legend())
-	status, edge := a.status(c)
-	gap(edge, "▄")
-	return append(lines, status)
+	return append(lines, a.legend(), a.status(c))
 }
 
 // strip builds one screen line from parts, and makes the parts clickable.
@@ -521,7 +499,7 @@ var hints = map[panelID][]hint{
 
 // legend shows the keys of the panel with the focus.
 func (a *App) legend() string {
-	s := &strip{a: a, y: a.height - 2 - a.gap(), w: a.width}
+	s := &strip{a: a, y: a.height - 2, w: a.width}
 	s.add("", " ", nil)
 	global := []hint{{"f6", "Next pane"}, {"f1", "Help"}, {"ctrl+q", "Quit"}}
 	rightW := hintsWidth(global)
@@ -577,8 +555,7 @@ func frame(title string, w, h int, focused bool, lines []string, dividers ...int
 	return append(out, color+"╰"+strings.Repeat("─", w-2)+"╯"+reset)
 }
 
-// status returns the last line, and the color of its edge.
-func (a *App) status(c shownConn) (line, edge string) {
+func (a *App) status(c shownConn) string {
 	text, state := "no connection", ""
 	if c.err != nil {
 		text = c.err.Error()
@@ -608,9 +585,9 @@ func (a *App) status(c shownConn) (line, edge string) {
 			state += " │ " + count(n, "change")
 		}
 	}
-	style, edge := th.status, th.statusEdge
+	style := th.status
 	if state != "" { // the user must see it
-		style, edge = th.statusWarn, th.warnEdge
+		style = th.statusWarn
 	}
 	// The state is always visible. The names and the message can be cut.
 	root := cut(cleanCell(head(filepath.Base(a.w.Root), 20)), 20)
@@ -632,7 +609,7 @@ func (a *App) status(c shownConn) (line, edge string) {
 			text += strings.Repeat(" ", free-len(place)) + place
 		}
 	}
-	return style + fit(text, a.width) + reset, edge
+	return style + fit(text, a.width) + reset
 }
 
 // safe cleans s and cuts it to w columns.
