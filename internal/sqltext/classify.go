@@ -143,6 +143,10 @@ func Names(d Dialect, stmt string) (names []string, ok bool) {
 		s := t[i].text
 		n, found := name(d, t, i)
 		switch {
+		// A session can have other rules for a backslash. Then the string ends
+		// at a different place.
+		case strings.Contains(s, `\`) && (s[0] == '"' && d == MySQL || strings.HasPrefix(strings.TrimLeft(s, "eE"), "'")):
+			return nil, false
 		case d == MySQL && (strings.HasPrefix(s, "/*") || // the server runs this comment
 			s[0] == '$' || // a part of a name such as a$b
 			s == ":" && word(t, i+1) == "="): // a user variable changes
@@ -153,6 +157,10 @@ func Names(d Dialect, stmt string) (names []string, ok bool) {
 			n, found = strings.ReplaceAll(s[1:len(s)-1], `""`, `"`), true
 		case !found && d == MySQL && isWord(s[0]): // 1f is a name in MySQL
 			n, found = s, true
+		}
+		// With an argument, this function changes the session.
+		if d == MySQL && strings.EqualFold(n, "LAST_INSERT_ID") && word(t, i+1) == "(" && word(t, i+2) != ")" {
+			return nil, false
 		}
 		if found && !seen[n] {
 			seen[n] = true

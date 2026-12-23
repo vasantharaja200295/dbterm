@@ -214,10 +214,17 @@ func TestMySQLLimitKeepsWrites(t *testing.T) {
 			t.Errorf("%s: %d rows, %s written", sql, len(r.Rows), count(t, d, "written"))
 		}
 	}
+	// These change only the session. The server reaches the end of a small
+	// table before the cancel.
 	mustRun(t, d, "SET @n = 0")
-	mustRun(t, d, "SELECT @n := @n + 1 FROM w")
-	if got := rowText(mustRun(t, d, "SELECT @n")); !slices.Equal(got, []string{"3000"}) {
+	mustRun(t, d, "SELECT @n := @n + 1 FROM w, (SELECT 1 FROM w LIMIT 100) b")
+	if got := rowText(mustRun(t, d, "SELECT @n")); !slices.Equal(got, []string{"300000"}) {
 		t.Errorf("variable %q", got)
+	}
+	mustRun(t, d, "SELECT LAST_INSERT_ID(0)")
+	mustRun(t, d, "SELECT LAST_INSERT_ID(LAST_INSERT_ID() + 1) FROM w, (SELECT 1 FROM w LIMIT 100) b")
+	if got := rowText(mustRun(t, d, "SELECT LAST_INSERT_ID()")); !slices.Equal(got, []string{"300000"}) {
+		t.Errorf("last id %q", got)
 	}
 }
 

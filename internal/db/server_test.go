@@ -326,14 +326,29 @@ func testServer(t *testing.T, c Config) {
 				t.Cleanup(func() { conn.Close() })
 			}
 		}
+		recreate(t, other, "full_w", "x INTEGER")
+		if c.Driver == "mysql" {
+			root := rootDB(t)
+			mustRun(t, root, "DROP FUNCTION IF EXISTS full_f")
+			mustRun(t, root, "CREATE FUNCTION full_f(i INT) RETURNS INT DETERMINISTIC BEGIN INSERT INTO full_w VALUES (i); RETURN SLEEP(0.002); END")
+		} else {
+			mustRun(t, other, "DROP FUNCTION IF EXISTS full_f")
+			mustRun(t, other, "CREATE FUNCTION full_f(int) RETURNS int LANGUAGE sql AS 'INSERT INTO full_w VALUES ($1); SELECT 1 FROM pg_sleep(0.002)'")
+		}
 		d := open(t, c, testPassword)
 		id := sessionID(t, d)
 		fill(d)
-		// The question gets no connection, so the app reads all rows.
+		// The question gets no connection, so the app reads all rows. A cancel
+		// would undo the writes of the function. The function is slow, so that
+		// the query is not complete when the question ends. The rows are wide,
+		// so that the server sends them immediately.
 		start := time.Now()
-		r := d.Run(ctx, stmt("SELECT a.x FROM many a"), 10)
-		if took := time.Since(start); r.Err != nil || !r.More || took < time.Second || took > 5*time.Second {
+		r := d.Run(ctx, stmt("SELECT full_f(x), repeat('x', 5000) FROM many"), 10)
+		if took := time.Since(start); r.Err != nil || !r.More || took < time.Second || took > 10*time.Second {
 			t.Errorf("%v after %v", r.Err, took)
+		}
+		if got := count(t, other, "full_w"); got != "1499" {
+			t.Errorf("%s rows written", got)
 		}
 		run, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()

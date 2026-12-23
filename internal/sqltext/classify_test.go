@@ -217,6 +217,18 @@ func TestNames(t *testing.T) {
 		{MySQL, "SELECT 1 /*M! , f(a) */", "-"},
 		{MySQL, "SELECT a$b(1)", "-"}, // the scanner splits this name
 		{MySQL, "SELECT ':=', ':' = '='", "SELECT"},
+		// The session can read a backslash in a string in a different way.
+		{Postgres, `SELECT 'a\', f(1), 'b'`, "-"},
+		{Postgres, `SELECT E'a\'', f(1)`, "-"},
+		{Postgres, `SELECT $$a\$$, "b\"(1)`, `select b\`},
+		{MySQL, `SELECT 'a\', f(1), 'b'`, "-"},
+		{MySQL, `SELECT "a\", f(1), "b"`, "-"},
+		{MySQL, "SELECT `a\\`, 'b'", `SELECT a\`},
+		// With an argument, this function changes the session.
+		{MySQL, "SELECT last_insert_id (x) FROM t", "-"},
+		{MySQL, "SELECT `LAST_INSERT_ID`(5)", "-"},
+		{MySQL, "SELECT LAST_INSERT_ID( /* a */ ), last_insert_id FROM t", "SELECT LAST_INSERT_ID last_insert_id FROM t"},
+		{Postgres, "SELECT last_insert_id(x)", "select last_insert_id x"},
 	} {
 		names, ok := Names(c.d, c.sql)
 		got := strings.Join(names, " ")
