@@ -148,7 +148,7 @@ func (a *App) Init() tea.Cmd {
 	if a.open == "" {
 		return a.tag(a.loadFiles())
 	}
-	return a.tag(tea.Batch(a.loadFiles(), a.readFile(a.open, false)))
+	return a.tag(tea.Batch(a.loadFiles(), a.readFile(a.open, true)))
 }
 
 // wsMsg is a message of a command, with the workspace that started it.
@@ -698,7 +698,7 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "alt+w":
 		a.askClose()
 	case "alt+x":
-		return a.cancelRun()
+		return a.cancelRun(true)
 	case "ctrl+t":
 		a.askConn()
 	case "ctrl+o":
@@ -714,6 +714,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			a.active = (a.active + step) % n
 		}
 	default:
+		if a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
+			a.msg = "Go to the editor first (alt+3)"
+			return nil
+		}
 		switch a.focus {
 		case filesID:
 			return a.filesKey(k)

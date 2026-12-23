@@ -256,6 +256,7 @@ func (a *App) startExport(j exportJob, format, path string, replace bool) tea.Cm
 func (a *App) exported(m exportedMsg) {
 	m.state.export = nil
 	a.drop(stopExportText)
+	a.drop(stopText("export", m.conn))
 	where := ""
 	if a.conns[m.conn] != m.state || m.conn != a.current() {
 		where = m.conn + ": "

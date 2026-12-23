@@ -43,6 +43,21 @@ const (
 		SQL SQLEXCEPTION SQLSTATE SQLWARNING SSL STARTING STORED SYMMETRIC SYSDATE SYSTEM TERMINATED TINYINT
 		TRAILING UNDO UNLOCK UNSIGNED USAGE UTC_DATE UTC_TIME UTC_TIMESTAMP VARCHAR VARYING VERBOSE WHILE WRITE
 		ZEROFILL`
+	// With the lists above, these are all keywords of SQLite, and all reserved
+	// words of MySQL 8.4 and PostgreSQL 17. The app writes them with quotes. In
+	// the text of the user they can be names, because one of the databases
+	// permits that.
+	otherQuoted = `ABORT ACTION AFTER ALWAYS BIT BOOLEAN COALESCE COLLATION CONFLICT CURRENT DAY_HOUR DAY_MICROSECOND DAY_MINUTE
+		DAY_SECOND DEC DEFERRED DETERMINISTIC DISTINCTROW ESCAPE EXCLUSIVE EXTRACT FAIL FIRST FLOAT4 FLOAT8 FOLLOWING
+		FULLTEXT GET GREATEST GROUPING HOUR_MICROSECOND HOUR_MINUTE HOUR_SECOND IMMEDIATE INSENSITIVE INSTEAD INT1 INT2
+		INT3 INT4 INT8 IO_AFTER_GTIDS IO_BEFORE_GTIDS JSON JSON_ARRAY JSON_ARRAYAGG JSON_EXISTS JSON_OBJECT
+		JSON_OBJECTAGG JSON_QUERY JSON_SCALAR JSON_SERIALIZE JSON_VALUE LAST LEAST LONGBLOB LONGTEXT LOW_PRIORITY
+		MEDIUMBLOB MEDIUMINT MEDIUMTEXT MERGE_ACTION MIDDLEINT MINUTE_MICROSECOND MINUTE_SECOND MODIFIES NATIONAL NCHAR
+		NO NONE NORMALIZE NOTHING NO_WRITE_TO_BINLOG NULLIF NULLS OPTIMIZER_COSTS OPTIONALLY OTHERS OVERLAY PLAN
+		POSITION PRECEDING QUALIFY QUERY READS READ_WRITE REINDEX REPEAT SECOND_MICROSECOND SETOF SQL_BIG_RESULT
+		SQL_BUFFER_RESULT SQL_NO_CACHE SQL_CALC_FOUND_ROWS SQL_SMALL_RESULT SUBSTRING SYSTEM_USER TABLESAMPLE TEMP TEMPORARY TIES TIME TIMESTAMP
+		TINYBLOB TINYTEXT TRANSACTION TREAT TRIM UNBOUNDED VARBINARY VARCHARACTER XMLATTRIBUTES XMLCONCAT XMLELEMENT
+		XMLEXISTS XMLFOREST XMLNAMESPACES XMLPARSE XMLPI XMLROOT XMLSERIALIZE XMLTABLE YEAR_MONTH`
 )
 
 var (
@@ -51,15 +66,20 @@ var (
 		sqltext.Postgres: strings.Fields(commonWords + " " + pgWords),
 		sqltext.MySQL:    strings.Fields(commonWords + " " + mysqlWords),
 	}
-	// One list for all dialects: quotes that are not necessary do no harm.
-	reserved = func() map[string]bool {
-		out := map[string]bool{}
-		for _, w := range strings.Fields(commonWords + " " + pgWords + " " + mysqlWords + " " + sqliteWords + " " + otherReserved) {
-			out[w] = true
-		}
-		return out
-	}()
+	// reserved words are not names in the text of the user, except with quotes.
+	reserved = wordSet(commonWords, pgWords, mysqlWords, sqliteWords, otherReserved)
+	// needQuotes is one list for all dialects: quotes that are not necessary do
+	// no harm.
+	needQuotes = wordSet(commonWords, pgWords, mysqlWords, sqliteWords, otherReserved, otherQuoted)
 )
+
+func wordSet(lists ...string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.Fields(strings.Join(lists, " ")) {
+		out[w] = true
+	}
+	return out
+}
 
 // The kinds of a candidate.
 const (
@@ -76,7 +96,7 @@ type candidate struct {
 
 // quoteName returns the name as the dialect reads it.
 func quoteName(d sqltext.Dialect, name string) string {
-	plain := name != "" && !reserved[strings.ToUpper(name)]
+	plain := name != "" && !needQuotes[strings.ToUpper(name)]
 	for i, r := range name {
 		switch {
 		case r == '_' || unicode.IsLetter(r):

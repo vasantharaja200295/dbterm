@@ -163,6 +163,7 @@ Passwords are in Windows Credential Manager, the macOS Keychain or the Linux Sec
 11. Read-only mode prevents accidents and is not a protection. Use a database user without write rights.
 12. TLS `prefer` and `require` do not check the certificate of the server.
 13. SQLite dates in a `SELECT` result show in the format of the app. The table view shows the stored text. An export has the stored text for a table, and for a `SELECT` that the app runs again.
+14. SQLite: foreign keys are on. Thus a script that makes a new table, copies the rows and drops the old table can delete rows of other tables through `ON DELETE CASCADE`. Run `PRAGMA foreign_keys = OFF` before such a script.
 
 ## Tests
 

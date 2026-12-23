@@ -582,6 +582,10 @@ func TestArgumentOpensTab(t *testing.T) {
 	if a.tab() == nil || !strings.Contains(screen(a), "SELECT 1") {
 		t.Fatal(screen(a))
 	}
+	typeText(a, "x") // the focus is in the editor
+	if got := a.tab().Text(); got != "xSELECT 1" {
+		t.Error(got)
+	}
 }
 
 func TestEditorWidths(t *testing.T) {

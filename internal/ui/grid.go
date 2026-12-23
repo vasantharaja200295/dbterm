@@ -346,6 +346,9 @@ func (a *App) loadPage(conn string) tea.Cmd {
 	if len(s.grid.res.Rows) == 0 {
 		limit = max(limit, v.want)
 	}
+	if v.ctx.Err() != nil { // the user stopped the last load
+		v.ctx, v.cancel = context.WithCancel(a.ctx)
+	}
 	v.req, v.loading, v.err = a.next(), true, ""
 	d, ctx, t, offset := s.db, v.ctx, v.t, len(s.grid.res.Rows)
 	schema, name, req := v.schema, v.name, v.req
@@ -369,6 +372,9 @@ func (a *App) pageLoaded(m pageMsg) {
 	v.loading = false
 	if m.result.Err != nil {
 		v.err = m.result.Err.Error() // the rows stay
+		if v.ctx.Err() != nil {
+			v.err = "Cancelled"
+		}
 		return
 	}
 	v.t = m.table
@@ -384,13 +390,13 @@ func (a *App) pageLoaded(m pageMsg) {
 
 // resultsKey moves in the grid. A move to the last row loads the next page.
 // enter shows the full value, or loads again after an error. "[" and "]" go to
-// another result, and esc cancels the run. The other keys edit rows.
+// another result, and esc cancels the run or the load. The other keys edit rows.
 func (a *App) resultsKey(k string) tea.Cmd {
 	s := a.view()
 	v := &s.table
 	switch k {
 	case "esc":
-		return a.cancelRun()
+		return a.cancelRun(false)
 	case "[":
 		return a.step(s, -1)
 	case "]":

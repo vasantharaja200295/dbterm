@@ -142,21 +142,23 @@ func isSQL(path string) bool { return strings.EqualFold(filepath.Ext(path), ".sq
 
 // SQLFiles returns the .sql files of the workspace, relative to the root, with
 // "/". It skips node_modules, folders that start with a dot, and folders that
-// the user or os.DirFS cannot read.
+// it cannot read.
 func (w *Workspace) SQLFiles() ([]string, error) {
-	var files []string
 	// WalkDir on a DirFS follows a root that is a link or a junction.
-	fsys := os.DirFS(w.Root)
+	return sqlFiles(w.Root, os.DirFS(w.Root))
+}
+
+func sqlFiles(root string, fsys fs.FS) ([]string, error) {
+	var files []string
 	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// DirFS gives ErrInvalid for a folder name that is not valid UTF-8.
-			if path != "." && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrInvalid)) {
+			if path != "." {
 				return fs.SkipDir
 			}
 			return err
 		}
 		if path == "." && !d.IsDir() {
-			return fmt.Errorf("%s is not a folder", w.Root)
+			return fmt.Errorf("%s is not a folder", root)
 		}
 		if d.IsDir() {
 			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {

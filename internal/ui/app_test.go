@@ -356,7 +356,7 @@ func TestFiles(t *testing.T) {
 	if r := a.files.rows()[a.files.cursor]; r.path != "z9.sql" || !strings.Contains(screen(a), "z9.sql") {
 		t.Error(r.path, screen(a))
 	}
-	send(a, "home")
+	send(a, "alt+1", "home")
 	if !strings.Contains(screen(a), "▾ reports") || !strings.Contains(screen(a), "monthly.sql") {
 		t.Error(screen(a))
 	}
@@ -546,5 +546,74 @@ func TestCursorStaysOnNode(t *testing.T) {
 	settle(a, columns)
 	if node() != "beta" {
 		t.Error("the cursor moved to", node())
+	}
+}
+
+// f5 loads the panel again. The cursor and the open nodes stay.
+func TestReload(t *testing.T) {
+	a := runApp(t, map[string]string{"b/x.sql": "", "c/y.sql": "", "m.sql": "", "z.sql": ""})
+	item := func() string { return a.files.rows()[a.files.cursor].path }
+	send(a, "alt+1", "home", "enter", "end", "up") // close b
+	if item() != "m.sql" {
+		t.Fatal(item())
+	}
+	write(t, filepath.Join(a.w.Root, "a.sql"), "")
+	write(t, filepath.Join(a.w.Root, "b", "new.sql"), "")
+	if err := os.Remove(filepath.Join(a.w.Root, "z.sql")); err != nil {
+		t.Fatal(err)
+	}
+	send(a, "f5")
+	shows(t, a, "a.sql", "▸ b", "▾ c", "y.sql")
+	hides(t, a, "z.sql", "new.sql", "x.sql")
+	if item() != "m.sql" {
+		t.Error("the cursor moved to", item())
+	}
+
+	// No connection opens.
+	send(a, "alt+2", "f5")
+	shows(t, a, "The connection is not open")
+	if len(a.conns) != 0 {
+		t.Error("f5 opens the connection")
+	}
+	send(a, "enter", "end", "right") // the columns of users
+	send(a, "down", "down")
+	node := func() string { return a.view().schema.rows()[a.view().schema.cursor].text }
+	if node() != "name TEXT" {
+		t.Fatal(node())
+	}
+	pool, err := openPool(a, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, sql := range []string{"CREATE TABLE added (x)", "ALTER TABLE users ADD COLUMN late TEXT"} {
+		if _, err := pool.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hides(t, a, "added", "late TEXT")
+	send(a, "f5")
+	shows(t, a, "added", "late TEXT", "▾ users")
+	if node() != "name TEXT" {
+		t.Error("the cursor moved to", node())
+	}
+}
+
+// The run keys work only in the editor. In a different panel they say so.
+func TestRunKeysOutsideEditor(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('x')"}, "q.sql")
+	for panel, keys := range map[string][]string{
+		"alt+1": {"ctrl+r", "ctrl+l", "ctrl+enter"}, "alt+2": {"ctrl+r", "ctrl+l", "ctrl+enter"},
+		"alt+4": {"ctrl+r", "ctrl+l", "ctrl+enter", "f5"},
+	} {
+		for _, k := range keys {
+			send(a, panel, k)
+			if a.msg != "Go to the editor first (alt+3)" {
+				t.Errorf("%s %s: %q", panel, k, a.msg)
+			}
+		}
+	}
+	if got := logged(t, a, "local"); got != "" || len(a.conns) != 0 {
+		t.Error("a key ran the SQL", got)
 	}
 }

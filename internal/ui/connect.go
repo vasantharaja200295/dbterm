@@ -80,24 +80,28 @@ func (a *App) choiceKey(path string) string {
 func (a *App) askConn() {
 	t := a.tab()
 	if t == nil {
-		a.listConns("")
+		a.listConns("", "")
 		return
 	}
+	fixed := ""
 	name, err := sqltext.ConnName(t.Text())
 	if err != nil {
-		a.msg = err.Error()
-		return
+		fixed = err.Error()
+	} else if name != "" {
+		fixed = "This file uses @conn " + name + ". Change the comment to use a different connection."
+		if _, known := a.lookup(name); known {
+			a.msg = fixed
+			return
+		}
 	}
-	if name != "" {
-		a.msg = "This file uses @conn " + name + ". Change the comment to use a different connection."
-		return
-	}
-	a.listConns(t.connKey)
+	// The user can add the connection of the comment in the list.
+	a.listConns(t.connKey, fixed)
 }
 
 // listConns lets the user pick the connection of the file with the key, or of
-// the app without a tab if key is "".
-func (a *App) listConns(key string) {
+// the app without a tab if key is "". If fixed is set, a pick shows this text
+// and changes nothing.
+func (a *App) listConns(key, fixed string) {
 	all := a.w.Connections
 	if a.temp != nil {
 		all = append([]workspace.Connection{*a.temp}, all...)
@@ -118,6 +122,10 @@ func (a *App) listConns(key string) {
 		}
 	}
 	d.pick = func(i int) tea.Cmd {
+		if fixed != "" {
+			a.note(fixed)
+			return nil
+		}
 		a.picked = all[i].Name
 		if key != "" {
 			if a.choices == nil {
@@ -167,7 +175,7 @@ func (a *App) target(key, text string) (workspace.Connection, bool) {
 	case name == "" && len(a.w.Connections) == 0:
 		a.note("The workspace has no connections. Press ctrl+t to add one.")
 	case name == "":
-		a.listConns(key)
+		a.listConns(key, "")
 	default:
 		return a.lookup(name)
 	}

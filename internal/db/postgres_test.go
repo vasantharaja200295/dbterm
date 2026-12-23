@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"dbterm/internal/sqltext"
 )
 
 // The environment and the files of libpq must not change the connection.
@@ -314,4 +316,31 @@ func TestPostgresSession(t *testing.T) {
 	mustRun(t, d, `CREATE ROLE odd LOGIN PASSWORD 'q''u\o"te $x %41 é'`)
 	c.User, c.Database = "odd", "dbterm"
 	mustRun(t, open(t, c, odd), "SELECT 1")
+}
+
+// The statements in a BEGIN ATOMIC body run only in a call of the function.
+func TestPostgresAtomicBody(t *testing.T) {
+	t.Parallel()
+	d := open(t, dockerConfig(t, "postgres"), testPassword)
+	recreate(t, d, "atomic_t", "x INTEGER")
+	src := `INSERT INTO atomic_t VALUES (1), (2);
+CREATE OR REPLACE FUNCTION atomic_f(n int) RETURNS bigint LANGUAGE sql
+BEGIN ATOMIC
+  DELETE FROM atomic_t WHERE x = CASE WHEN n > 0 THEN n ELSE 0 END RETURNING x;
+  SELECT count(*) FROM atomic_t;
+END;
+SELECT 7`
+	ss := sqltext.Split(sqltext.Postgres, src)
+	if len(ss) != 3 {
+		t.Fatalf("%+v", ss)
+	}
+	if err := d.RunAll(context.Background(), ss, 0, func(int, Result) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, d, "atomic_t"); got != "2" {
+		t.Errorf("%s rows before the call", got)
+	}
+	if got := rowText(mustRun(t, d, "SELECT atomic_f(1)")); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("the call gives %q", got)
+	}
 }

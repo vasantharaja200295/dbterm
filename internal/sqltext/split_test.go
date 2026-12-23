@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// atomic is a PostgreSQL function with statements in its body.
+const atomic = "CREATE OR REPLACE FUNCTION f(n int) RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n DELETE FROM t WHERE x = n;\n SELECT 1;\nEND"
+
+// The cursor in the body means the full function.
+func TestAtAtomic(t *testing.T) {
+	src := "SELECT 0;\n" + atomic + ";\nSELECT 2;"
+	for _, part := range []string{"CREATE", "BEGIN", "DELETE", "SELECT 1", "END"} {
+		if s, ok := At(Postgres, src, strings.Index(src, part)); !ok || s.Text != atomic {
+			t.Errorf("%s: %q", part, s.Text)
+		}
+	}
+}
+
 func TestSplit(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -38,6 +51,15 @@ func TestSplit(t *testing.T) {
 		{"pg rule parentheses", Postgres, "CREATE RULE r AS ON DELETE TO a DO (DELETE FROM a; DELETE FROM b; DELETE FROM c); SELECT 1", []string{"CREATE RULE r AS ON DELETE TO a DO (DELETE FROM a; DELETE FROM b; DELETE FROM c)", "SELECT 1"}},
 		{"pg extra close parenthesis", Postgres, "SELECT 1); SELECT (2; 3); SELECT '('; SELECT 4", []string{"SELECT 1)", "SELECT (2; 3)", "SELECT '('", "SELECT 4"}},
 		{"sqlite parenthesis", SQLite, "SELECT (1; SELECT 2", []string{"SELECT (1", "SELECT 2"}},
+		{"pg atomic function", Postgres, atomic + "; SELECT 2", []string{atomic, "SELECT 2"}},
+		{"pg atomic procedure", Postgres, "create procedure p() begin atomic delete from t; end; select 2", []string{"create procedure p() begin atomic delete from t; end", "select 2"}},
+		{"pg atomic nested case", Postgres, "CREATE FUNCTION f(a int) RETURNS int BEGIN ATOMIC SELECT CASE WHEN a > 1 THEN CASE a WHEN 2 THEN 3 END ELSE 4 END; SELECT 5; END; SELECT 6",
+			[]string{"CREATE FUNCTION f(a int) RETURNS int BEGIN ATOMIC SELECT CASE WHEN a > 1 THEN CASE a WHEN 2 THEN 3 END ELSE 4 END; SELECT 5; END", "SELECT 6"}},
+		{"pg dollar body", Postgres, "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$; SELECT 2", []string{"CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$", "SELECT 2"}},
+		{"pg quoted begin", Postgres, `CREATE FUNCTION f() RETURNS SETOF "begin" LANGUAGE sql AS 'SELECT 1'; SELECT 2`, []string{`CREATE FUNCTION f() RETURNS SETOF "begin" LANGUAGE sql AS 'SELECT 1'`, "SELECT 2"}},
+		{"pg quoted end in body", Postgres, `CREATE FUNCTION f() BEGIN ATOMIC SELECT "end" FROM t; SELECT 2; END; SELECT 3`, []string{`CREATE FUNCTION f() BEGIN ATOMIC SELECT "end" FROM t; SELECT 2; END`, "SELECT 3"}},
+		{"pg case outside a body", Postgres, "CREATE FUNCTION f(a int DEFAULT CASE WHEN true THEN 1 END) RETURNS int RETURN CASE WHEN a > 1 THEN 1 END; SELECT 2", []string{"CREATE FUNCTION f(a int DEFAULT CASE WHEN true THEN 1 END) RETURNS int RETURN CASE WHEN a > 1 THEN 1 END", "SELECT 2"}},
+		{"pg transaction", Postgres, "BEGIN; CREATE TABLE a (x int); INSERT INTO a VALUES (CASE WHEN true THEN 1 END); END; SELECT 2", []string{"BEGIN", "CREATE TABLE a (x int)", "INSERT INTO a VALUES (CASE WHEN true THEN 1 END)", "END", "SELECT 2"}},
 		{"open comment", SQLite, "SELECT 1; /* ; SELECT 2", []string{"SELECT 1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

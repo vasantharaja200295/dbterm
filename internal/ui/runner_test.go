@@ -96,6 +96,7 @@ func TestPlanLineAsks(t *testing.T) {
 		{sqltext.SQLite, "/* a\nSELECT 1 */ SELECT 2;", "SELECT 1", true},
 		{sqltext.SQLite, "/* a\n*/ SELECT 2;", "SELECT 2", true},
 		{sqltext.Postgres, "/* a\n/* b */ SELECT 1; */ SELECT 2", "/* b", true},
+		{sqltext.Postgres, "CREATE FUNCTION f() RETURNS void\nBEGIN ATOMIC\nDELETE FROM a;\nEND;", "DELETE", true},
 		// These comments can change the run.
 		{sqltext.MySQL, "/*! SET x = 1 */\nSELECT 1;", "SELECT", true},
 		{sqltext.MySQL, "/*M! SET x = 1 */\nSELECT 1;", "SELECT", true},
@@ -527,10 +528,31 @@ func TestConnOrder(t *testing.T) {
 	a.tab().SetText("-- @conn local\n" + text)
 	conn("local")
 	send(a, "ctrl+t")
-	shows(t, a, "This file uses @conn local. Change the comment to use a different connection.")
+	const refused = "This file uses @conn %s. Change the comment to use a different connection."
+	shows(t, a, fmt.Sprintf(refused, "local"))
 	if a.dialog != nil {
 		t.Fatal("ctrl+t opens the list")
 	}
+
+	// With a problem in the comment, the list opens. The user can add the
+	// connection there, but a pick does not replace the comment.
+	for comment, want := range map[string]string{"-- @conn nope": fmt.Sprintf(refused, "nope"), "-- @conn: other": "The @conn comment is not valid. Use: -- @conn name"} {
+		a.tab().SetText(comment + "\n" + text)
+		before := fmt.Sprint(a.choices, a.picked)
+		send(a, "ctrl+t")
+		shows(t, a, "local (sqlite)", "a add")
+		send(a, "down", "enter")
+		if a.msg != want || a.dialog != nil || a.current() != "" || fmt.Sprint(a.choices, a.picked) != before {
+			t.Errorf("%s: %q %q %v", comment, a.msg, a.current(), a.choices)
+		}
+	}
+	a.tab().SetText("-- @conn added\n" + text)
+	send(a, "ctrl+t", "a")
+	fill(a, "added")
+	send(a, "left", "tab") // sqlite
+	fill(a, "other.db")
+	send(a, "enter")
+	conn("added")
 
 	a.tab().SetText("-- @conn nope\n" + text)
 	send(a, "f5", "ctrl+l", "ctrl+r")
@@ -702,7 +724,7 @@ func TestTwoConnections(t *testing.T) {
 	send(a, "ctrl+pgup")
 	shows(t, a, "L77")
 
-	// Both run at the same time. A cancel stops only the current one.
+	// Both run at the same time. The first cancel stops only the current one.
 	a.tabs[0].SetText(slow)
 	a.tabs[1].SetText("-- @conn other\n" + slow)
 	a.focus = editorID
@@ -720,10 +742,114 @@ func TestTwoConnections(t *testing.T) {
 	send(a, "ctrl+pgup")
 	shows(t, a, "running")
 	hides(t, a, "Cancelled")
-	send(a, "ctrl+pgdown", "alt+x") // no run here
-	send(a, "ctrl+pgup", "alt+x")
+	// The current connection has no work now. esc stops only the current one.
+	send(a, "ctrl+pgdown", "alt+4", "esc")
+	shows(t, a, "No query is running")
+	send(a, "alt+x")
+	shows(t, a, "Stopping the query on local")
 	finish(t, a, one)
+	shows(t, a, "local: Cancelled")
+	hides(t, a, "Stopping")
+	send(a, "alt+x")
+	shows(t, a, "No query is running")
+}
+
+// alt+x stops the work of a different connection only if the current one has
+// none, and one thing for each key.
+func TestCancelOther(t *testing.T) {
+	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "o.sql": "-- @conn other\n" + slow}, "l.sql", "o.sql")
+	for _, conn := range []string{"local", "other"} {
+		_, cmd := a.conn(conn)
+		settle(a, cmd)
+	}
+	var stopped []string
+	stop := func(name string) func() { return func() { stopped = append(stopped, name) } }
+	l, o := a.conns["local"], a.conns["other"]
+	check := func(key, want, message string) {
+		t.Helper()
+		stopped = nil
+		send(a, key)
+		if got := strings.Join(stopped, " "); got != want {
+			t.Errorf("%s stopped %q, want %q", key, got, want)
+		}
+		if !strings.Contains(a.msg, message) || message == "" && a.msg != "" {
+			t.Errorf("%s: message %q, want %q", key, a.msg, message)
+		}
+	}
+	a.focus = resultsID // the current connection is "other"
+	l.write = &activeWrite{stop("local write")}
+	l.export = &activeExport{cancel: stop("local export")}
+	o.export = &activeExport{cancel: stop("other export")}
+	check("alt+x", "other export", stopExportText)
+	o.export = nil
+	check("esc", "", "No query is running")
+	check("alt+x", "local write", "Stopping the write on local…")
+	a.applied(appliedMsg{conn: "local", state: l, err: context.Canceled})
+	check("alt+x", "local export", "Stopping the export on local…")
+	a.exported(exportedMsg{conn: "local", state: l, err: context.Canceled})
+	hides(t, a, "Stopping")
+	check("alt+x", "", "No query is running")
+
+	// A run that waits for its connection.
+	d := l.db
+	l.db, l.opening = nil, true
+	defer func() { l.db = d }()
+	a.startRun(newRun(runPlan{Conn: "local", Statements: planned("SELECT 1")}))
+	check("alt+x", "", "local: Cancelled")
+	if l.running() {
+		t.Error("the run waits")
+	}
+}
+
+// A table that loads stops, and enter loads it again.
+func TestCancelTable(t *testing.T) {
+	for _, k := range []string{"alt+x", "esc"} {
+		a := twoTables(t)
+		send(a, "down")
+		_, load := a.Update(keyMsg("enter"))
+		a.focus = resultsID
+		shows(t, a, "loading…")
+		send(a, k)
+		settle(a, load)
+		shows(t, a, "Cancelled", "Press enter to try again")
+		hides(t, a, "loading…", "context canceled")
+		send(a, "enter")
+		if n := len(a.view().grid.res.Rows); n != 1 || a.view().table.err != "" {
+			t.Errorf("%s: %d rows, %q", k, n, a.view().table.err)
+		}
+	}
+
+	// The next page stops too, and the rows stay.
+	a := start(t, load(t, t.TempDir()), "", ordersDB(t))
+	send(a, "alt+2", "enter", "down", "enter", "alt+4")
+	_, page := a.Update(keyMsg("ctrl+end"))
+	send(a, "alt+x")
+	settle(a, page)
 	shows(t, a, "Cancelled")
+	if n := len(a.view().grid.res.Rows); n != 200 {
+		t.Error(n, "rows")
+	}
+	send(a, "enter")
+	if n := len(a.view().grid.res.Rows); n != 400 {
+		t.Error(n, "rows after enter")
+	}
+
+	// An active run is first. The next key stops the table.
+	a = runApp(t, map[string]string{"q.sql": slow}, "q.sql")
+	send(a, "alt+2", "enter", "alt+3")
+	_, cmd := a.Update(keyMsg("f5"))
+	run := background(cmd)
+	page = a.openTable("local", "", "users")
+	send(a, "alt+x")
+	if s := a.view(); s.run.ctx.Err() == nil || s.table.ctx.Err() != nil {
+		t.Error("run", s.run.ctx.Err(), "table", s.table.ctx.Err())
+	}
+	finish(t, a, run)
+	send(a, "alt+x")
+	settle(a, page)
+	if got := a.view().table.err; got != "Cancelled" {
+		t.Error(got)
+	}
 }
 
 func TestLateSchema(t *testing.T) {

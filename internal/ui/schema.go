@@ -272,9 +272,17 @@ func (a *App) detailLoaded(m detailMsg) {
 }
 
 // schemaKey handles the keys of the panel. enter connects, opens a group or
-// shows the rows of a table. right and left open and close a node.
+// shows the rows of a table. right and left open and close a node. f5 loads the
+// tree again.
 func (a *App) schemaKey(k string) tea.Cmd {
 	name := a.current()
+	if k == "f5" {
+		if a.view().db == nil {
+			a.msg = "The connection is not open"
+			return nil
+		}
+		return a.loadTables(name)
+	}
 	if name == "" {
 		return nil
 	}

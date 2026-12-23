@@ -21,7 +21,7 @@ var helpKeys = []struct {
 		{"ctrl+t", "Connection list"},
 		{"ctrl+o", "Switch workspace"},
 		{"alt+h", "History"},
-		{"alt+x", "Cancel the active query, write or export"},
+		{"alt+x", "Cancel the active query, write, export or table load, here or else on a different connection"},
 		{"f1", "Help"},
 		{"?", "Help, outside the editor"},
 		{"ctrl+q", "Quit"},
@@ -30,12 +30,14 @@ var helpKeys = []struct {
 		{"up down pgup pgdown home end", "Move"},
 		{"enter", "Open the file or the folder, or try again"},
 		{"r", "Run the file from disk, after a question"},
+		{"f5", "Load the file list again"},
 	}},
 	{"Schema", [][2]string{
 		{"up down pgup pgdown home end", "Move"},
 		{"enter", "Connect, open a group, or show the rows of a table"},
 		{"right left", "Open or close a node, or go to the parent"},
 		{"i", "Structure of the table"},
+		{"f5", "Load the tree again"},
 	}},
 	{"Editor", [][2]string{
 		{"ctrl+r", "Run the selection, or the statement at the cursor"},
@@ -44,12 +46,29 @@ var helpKeys = []struct {
 		{"f5", "Run the file"},
 		{"ctrl+space", "Autocomplete"},
 		{"ctrl+z ctrl+y", "Undo, redo"},
-		{"shift+arrows", "Select"},
-		{"ctrl+g", "Select all"},
-		{"ctrl+left ctrl+right", "Move one word; with shift, select"},
 		{"ctrl+c ctrl+v", "Copy the selection, paste"},
-		{"tab", "Insert a tab"},
+		{"up down left right", "Move"},
+		{"ctrl+p ctrl+b ctrl+f", "The same as up, left and right"},
+		{"home end", "Go to the start or the end of the line"},
+		{"ctrl+a ctrl+e", "The same as home and end"},
+		{"pgup pgdown", "Move one page"},
+		{"ctrl+home ctrl+end", "Go to the start or the end of the text"},
+		{"alt+< alt+>", "The same as ctrl+home and ctrl+end"},
+		{"ctrl+left ctrl+right", "Move one word"},
+		{"alt+left alt+right alt+b alt+f", "Move one word"},
+		{"shift+left shift+right", "Select characters"},
+		{"shift+up shift+down", "Select lines"},
+		{"ctrl+shift+left alt+shift+left", "Select the word before"},
+		{"ctrl+shift+right alt+shift+right", "Select the next word"},
+		{"alt+shift+b alt+shift+f", "Select one word"},
+		{"ctrl+g", "Select all"},
+		{"backspace shift+backspace ctrl+h", "Delete the character before"},
 		{"delete", "Delete the next character"},
+		{"ctrl+backspace alt+backspace", "Delete the word before"},
+		{"ctrl+w", "Delete the word before"},
+		{"ctrl+delete alt+delete alt+d", "Delete the next word"},
+		{"tab", "Insert a tab"},
+		{"enter ctrl+m", "New line"},
 	}},
 	{"Autocomplete list", [][2]string{
 		{"up down", "Move"},
@@ -66,7 +85,7 @@ var helpKeys = []struct {
 		{"x", "Export to CSV or JSON"},
 		{"i", "Structure of the table"},
 		{"[ ]", "Previous or next result"},
-		{"esc", "Cancel the active query, write or export"},
+		{"esc", "Cancel the active query, write, export or table load"},
 		{"e", "Edit the cell"},
 		{"n", "Set the cell to NULL"},
 		{"a d", "Add a row, mark a row for deletion"},
@@ -77,26 +96,28 @@ var helpKeys = []struct {
 	{"Cell editor", [][2]string{
 		{"enter", "Accept a value of one line; else a new line"},
 		{"ctrl+s", "Accept"},
-		{"esc", "Cancel"},
+		{"esc ctrl+q", "Cancel"},
 	}},
 	{"Dialogs", [][2]string{
 		{"y n", "Answer yes or no"},
 		{"left right tab", "Change the answer"},
 		{"enter", "Accept"},
-		{"esc", "Close"},
-		{"up down pgup pgdown", "Scroll"},
+		{"esc ctrl+q", "Close"},
+		{"up down pgup pgdown home end", "Scroll"},
+		{"backspace", "Delete the last character of a typed text"},
 	}},
 	{"Connection list", [][2]string{
 		{"enter", "Use the connection"},
 		{"a e d", "Add, edit or delete a connection"},
-		{"esc ctrl+t", "Close"},
+		{"esc ctrl+t ctrl+q", "Close"},
 	}},
 	{"Connection form", [][2]string{
 		{"tab shift+tab up down", "Move to a field"},
 		{"left right space", "Change a choice"},
 		{"ctrl+t", "Test the connection"},
 		{"enter", "Save"},
-		{"esc", "Close"},
+		{"backspace", "Delete the last character"},
+		{"esc ctrl+q", "Close"},
 	}},
 }
 
@@ -105,7 +126,7 @@ func helpText() string {
 	for _, g := range helpKeys {
 		b.WriteString(g.group + "\n")
 		for _, k := range g.keys {
-			fmt.Fprintf(&b, "  %-29s %s\n", k[0], k[1])
+			fmt.Fprintf(&b, "  %-32s %s\n", k[0], k[1])
 		}
 	}
 	return strings.TrimSuffix(b.String(), "\n")

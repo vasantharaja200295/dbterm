@@ -163,8 +163,9 @@ The app finds statement ends with a small scanner. It ignores semicolons in:
 - line comments and block comments, with nested block comments in PostgreSQL
 - PostgreSQL dollar quotes such as `$body$`
 - SQLite trigger bodies
+- PostgreSQL `BEGIN ATOMIC` bodies of functions and procedures
 
-It supports the MySQL `DELIMITER` command. It does not support PostgreSQL `BEGIN ATOMIC` function bodies in version 1.
+It supports the MySQL `DELIMITER` command.
 
 ### Session
 

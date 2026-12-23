@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -391,10 +392,11 @@ func (r *run) log(store *workspace.Store, root string) {
 	}
 }
 
-// cancelRun stops the run or the write of the current connection.
-func (a *App) cancelRun() tea.Cmd {
-	s := a.view()
-	// One key stops one thing. A session export is the run.
+// cancelRun stops the work of the current connection. If it has none and others
+// is set, it stops the run, the write or the export of a different one. One key
+// stops one thing.
+func (a *App) cancelRun(others bool) tea.Cmd {
+	s, here := a.view(), a.current()
 	switch {
 	case s.write != nil:
 		s.write.cancel()
@@ -402,15 +404,46 @@ func (a *App) cancelRun() tea.Cmd {
 	case s.ask != nil:
 		s.ask.cancel()
 		return nil
-	case !s.running() && s.export != nil:
+	case s.running():
+		return a.stopRun(s)
+	case s.export != nil: // a session export is the run
 		s.export.cancel()
 		a.msg = stopExportText
 		return nil
-	}
-	if !s.running() {
-		a.msg = "No query is running"
+	case s.table.loading:
+		s.table.cancel() // the answer shows it
 		return nil
 	}
+	a.msg = "No query is running"
+	if !others {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.conns)) {
+		s := a.conns[name]
+		switch {
+		case name == here:
+		case s.write != nil:
+			s.write.cancel()
+			a.msg = stopText("write", name)
+			return nil
+		case s.running():
+			a.msg = stopText("query", name)
+			return a.stopRun(s)
+		case s.export != nil:
+			s.export.cancel()
+			a.msg = stopText("export", name)
+			return nil
+		}
+	}
+	return nil
+}
+
+// stopText is the message until the work of a different connection ends.
+func stopText(what, conn string) string {
+	return "Stopping the " + what + " on " + head(conn, 30) + "…"
+}
+
+func (a *App) stopRun(s *connState) tea.Cmd {
 	s.run.cancel()
 	if !s.run.started { // it waits for the connection
 		s.run.end(context.Canceled)
@@ -452,6 +485,7 @@ func (a *App) runNews(r *run) tea.Cmd {
 		}
 	}
 	a.drop(r.notice)
+	a.drop(stopText("query", r.plan.Conn))
 	if err := r.historyError(); err != nil {
 		a.note("Cannot write the history: " + reason(err))
 	}

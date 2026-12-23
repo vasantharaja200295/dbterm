@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // config writes a workspace.toml and returns the root.
@@ -121,6 +123,34 @@ func TestSQLFiles(t *testing.T) {
 	if _, err := (&Workspace{Root: filepath.Join(root, "no")}).SQLFiles(); err == nil {
 		t.Error("no error for a missing root")
 	}
+}
+
+// A folder that the app cannot read does not hide the other files.
+func TestSQLFilesSkipsBadFolder(t *testing.T) {
+	for _, cause := range []error{fs.ErrNotExist, errors.New("The device is not ready"), fs.ErrPermission} {
+		files := fstest.MapFS{"a.sql": {}, "bad/b.sql": {}, "c/d.sql": {}, "z.sql": {}}
+		got, err := sqlFiles("root", badFolder{files, "bad", cause})
+		if want := []string{"a.sql", "c/d.sql", "z.sql"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("%v: got %q %v, want %q", cause, got, err, want)
+		}
+		if _, err := sqlFiles("root", badFolder{files, ".", cause}); !errors.Is(err, cause) {
+			t.Errorf("root: %v", err)
+		}
+	}
+}
+
+// badFolder gives an error for one folder.
+type badFolder struct {
+	fstest.MapFS
+	name  string
+	cause error
+}
+
+func (b badFolder) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == b.name {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: b.cause}
+	}
+	return b.MapFS.ReadDir(name)
 }
 
 func TestResolveArg(t *testing.T) {

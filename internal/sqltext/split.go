@@ -31,10 +31,11 @@ func Split(d Dialect, src string) []Statement {
 		delim        = ";"
 		start        int       // start of the current part
 		token        = -1      // first token of the current part, -1 if none
-		head         [3]string // first tokens of the current part
+		head         [4]string // first tokens of the current part
 		count        int       // number of tokens in the current part
 		prev, last   string    // last two tokens of the current part
 		depth        int       // open parentheses, PostgreSQL only
+		blocks       int       // open BEGIN and CASE of a PostgreSQL function
 		line, lineAt = 1, 0    // line number at offset lineAt
 	)
 	// emit adds src[start:stop] and starts the next part at next.
@@ -51,14 +52,15 @@ func Split(d Dialect, src string) []Statement {
 			lineAt = token
 			out = append(out, Statement{Text: s, Start: from, End: end, Line: line})
 		}
-		start, token, head, count, prev, last = next, -1, [3]string{}, 0, "", ""
-		depth = 0
+		start, token, head, count, prev, last = next, -1, [4]string{}, 0, "", ""
+		depth, blocks = 0, 0
 	}
 	for i := 0; i < len(src); {
 		// A SQLite trigger body has semicolons. The trigger ends only at
 		// "; END ;". SQLite uses the same rule in sqlite3_complete.
-		// PostgreSQL rules have semicolons in parentheses, as psql reads them.
-		if depth == 0 && strings.HasPrefix(src[i:], delim) &&
+		// PostgreSQL rules have semicolons in parentheses, and functions have
+		// them in BEGIN ATOMIC, as psql reads them.
+		if depth == 0 && blocks == 0 && strings.HasPrefix(src[i:], delim) &&
 			(d != SQLite || !isTrigger(head) || prev == ";" && strings.EqualFold(last, "END")) {
 			emit(i, i+len(delim))
 			i = start
@@ -89,6 +91,14 @@ func Split(d Dialect, src string) []Statement {
 			}
 			count++
 			prev, last = last, src[i:end]
+			if d == Postgres && depth == 0 && isFunction(head) {
+				switch {
+				case strings.EqualFold(last, "BEGIN"), blocks > 0 && strings.EqualFold(last, "CASE"):
+					blocks++
+				case blocks > 0 && strings.EqualFold(last, "END"):
+					blocks--
+				}
+			}
 		}
 		i = end
 	}
@@ -150,7 +160,16 @@ func At(d Dialect, src string, offset int) (Statement, bool) {
 	return next, true
 }
 
-func isTrigger(head [3]string) bool {
+// isFunction tells if the statement makes a function or a procedure.
+func isFunction(head [4]string) bool {
+	w := head[1]
+	if strings.EqualFold(w, "OR") && strings.EqualFold(head[2], "REPLACE") {
+		w = head[3]
+	}
+	return strings.EqualFold(head[0], "CREATE") && (strings.EqualFold(w, "FUNCTION") || strings.EqualFold(w, "PROCEDURE"))
+}
+
+func isTrigger(head [4]string) bool {
 	if !strings.EqualFold(head[0], "CREATE") {
 		return false
 	}

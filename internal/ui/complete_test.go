@@ -1,19 +1,27 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
+	"dbterm/internal/workspace"
 )
 
 func columns(names ...string) []db.Column {
@@ -121,6 +129,107 @@ func TestComplete(t *testing.T) {
 		if got := quoteName(c.d, c.name); got != c.want {
 			t.Errorf("%v %q: %q, want %q", c.d, c.name, got, c.want)
 		}
+	}
+}
+
+// sqliteKeywordList has all keywords of SQLite. The test compares it with the
+// engine.
+const sqliteKeywordList = `ABORT ACTION ADD AFTER ALL ALTER ALWAYS ANALYZE AND AS ASC ATTACH AUTOINCREMENT BEFORE BEGIN BETWEEN BY
+	CASCADE CASE CAST CHECK COLLATE COLUMN COMMIT CONFLICT CONSTRAINT CREATE CROSS CURRENT CURRENT_DATE CURRENT_TIME
+	CURRENT_TIMESTAMP DATABASE DEFAULT DEFERRABLE DEFERRED DELETE DESC DETACH DISTINCT DO DROP EACH ELSE END ESCAPE EXCEPT EXCLUDE
+	EXCLUSIVE EXISTS EXPLAIN FAIL FILTER FIRST FOLLOWING FOR FOREIGN FROM FULL GENERATED GLOB GROUP GROUPS HAVING IF IGNORE
+	IMMEDIATE IN INDEX INDEXED INITIALLY INNER INSERT INSTEAD INTERSECT INTO IS ISNULL JOIN KEY LAST LEFT LIKE LIMIT MATCH
+	MATERIALIZED NATURAL NO NOT NOTHING NOTNULL NULL NULLS OF OFFSET ON OR ORDER OTHERS OUTER OVER PARTITION PLAN PRAGMA PRECEDING
+	PRIMARY QUERY RAISE RANGE RECURSIVE REFERENCES REGEXP REINDEX RELEASE RENAME REPLACE RESTRICT RETURNING RIGHT ROLLBACK ROW
+	ROWS SAVEPOINT SELECT SET TABLE TEMP TEMPORARY THEN TIES TO TRANSACTION TRIGGER UNBOUNDED UNION UNIQUE UPDATE USING VACUUM
+	VALUES VIEW VIRTUAL WHEN WHERE WINDOW WITH WITHOUT`
+
+// namesWork uses each word as the name of a column and of a table.
+func namesWork(t *testing.T, d *db.DB, words []string) {
+	t.Helper()
+	if len(words) < 100 {
+		t.Fatal(len(words), "words")
+	}
+	run := func(sql string) string {
+		r := d.Run(context.Background(), sqltext.Statement{Text: sql}, 0)
+		switch {
+		case r.Err != nil:
+			return r.Err.Error()
+		case len(r.Rows) != 1:
+			return count(len(r.Rows), "row")
+		}
+		return r.Rows[0][0].Text
+	}
+	var columns, values []string
+	for i, w := range words {
+		columns = append(columns, quoted(nameQuote(d.Dialect()), strings.ToLower(w))+" INTEGER")
+		values = append(values, strconv.Itoa(i))
+	}
+	run("CREATE TEMPORARY TABLE all_words (" + strings.Join(columns, ", ") + ")")
+	run("INSERT INTO all_words VALUES (" + strings.Join(values, ", ") + ")")
+	for i, w := range words {
+		q := quoteName(d.Dialect(), strings.ToLower(w))
+		for _, sql := range []string{
+			"SELECT " + q + ", 1 FROM all_words WHERE " + q + " = " + values[i] + " ORDER BY " + q,
+			"SELECT " + q + "." + q + ", 1 FROM all_words " + q,
+			"WITH " + q + " AS (SELECT " + values[i] + " AS v) SELECT v, 1 FROM " + q,
+		} {
+			if got := run(sql); got != values[i] {
+				t.Errorf("%s: %s", sql, got)
+				break
+			}
+		}
+	}
+}
+
+func TestReservedSQLite(t *testing.T) {
+	words := strings.Fields(sqliteKeywordList)
+	tls := libc.NewTLS()
+	defer tls.Close()
+	if n := int(sqlite3.Xsqlite3_keyword_count(tls)); n != len(words) {
+		t.Errorf("SQLite has %d keywords, the list has %d", n, len(words))
+	}
+	for _, w := range words {
+		s, err := libc.CString(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sqlite3.Xsqlite3_keyword_check(tls, s, int32(len(w))) == 0 {
+			t.Errorf("%s is not a keyword", w)
+		}
+		libc.Xfree(tls, s)
+	}
+	path := filepath.Join(t.TempDir(), "a.db")
+	makeDB(t, path)
+	d, err := db.Open(context.Background(), db.Config{Driver: "sqlite", Path: path}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	namesWork(t, d, append(words, "true", "false", "rowid"))
+}
+
+func TestReservedServers(t *testing.T) {
+	if os.Getenv("DBTERM_TEST_DOCKER") != "1" {
+		t.Skip("DBTERM_TEST_DOCKER is not 1")
+	}
+	for driver, port := range map[string]int{"postgres": 55432, "mysql": 53306} {
+		c := db.Config{Driver: driver, Host: "127.0.0.1", Port: port, User: "dbterm", Database: "dbterm"}
+		d, err := db.Open(context.Background(), c, "te st:/?#@%&=;")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		r := d.Run(context.Background(), sqltext.Statement{Text: map[string]string{
+			"postgres": "SELECT word FROM pg_get_keywords()", "mysql": "SELECT word FROM information_schema.keywords"}[driver]}, 0)
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+		var words []string
+		for _, row := range r.Rows {
+			words = append(words, row[0].Text)
+		}
+		namesWork(t, d, words)
 	}
 }
 
@@ -289,27 +398,7 @@ func TestPopupLoadsColumns(t *testing.T) {
 		t.Fatal(screen(a))
 	}
 
-	// A late answer does not open or move the list of a different text.
-	for name, change := range map[string]func(){
-		"closed":     func() { send(a, "esc") },
-		"other text": func() { send(a, "esc"); setSQL(a, "SELECT 1") },
-		"new tab":    func() { send(a, "ctrl+n"); a.dialog = nil },
-		"connection": func() { a.choices = map[string]string{a.tab().connKey: "other"}; a.picked = "other" },
-	} {
-		a.conns["local"].schema.details = nil
-		a.choices, a.picked = nil, ""
-		a.dialog = nil
-		setSQL(a, "SELECT stat| FROM orders")
-		_, cmd = a.Update(keyMsg("ctrl+space"))
-		change()
-		settle(a, cmd)
-		if a.comp != nil {
-			t.Error(name, "the list is open")
-		}
-	}
-
 	// The load finds nothing.
-	a.choices, a.picked = nil, ""
 	a.conns["local"].schema.details = nil
 	setSQL(a, "SELECT zzzz| FROM orders")
 	send(a, "ctrl+space")
@@ -318,12 +407,76 @@ func TestPopupLoadsColumns(t *testing.T) {
 	}
 }
 
+// The columns come after a change that no key made. The list belongs to the
+// old screen then, so it closes. Each case is one check of compValid. The typed
+// text also matches keywords, so without the check the list stays open.
+func TestPopupLateAnswer(t *testing.T) {
+	cases := map[string]func(t *testing.T, a *App){
+		"no change": nil,
+		"closed":    func(t *testing.T, a *App) { send(a, "esc") },
+		"dialog": func(t *testing.T, a *App) {
+			a.Update(historyMsg{entries: []workspace.HistoryEntry{{SQL: "SELECT 1"}}, input: a.inputs})
+			if a.dialog == nil {
+				t.Fatal("no dialog")
+			}
+		},
+		"tab": func(t *testing.T, a *App) {
+			before := a.tab()
+			a.Update(openedMsg{path: "other.sql", file: workspace.NewFile("other.sql"), input: a.inputs})
+			if a.tab() == before {
+				t.Fatal("the same tab")
+			}
+		},
+		"cursor": func(t *testing.T, a *App) { // a run fails and moves the cursor
+			r := newRun(runPlan{Conn: "local"})
+			r.cancel, r.tab, r.text = func() {}, a.tab(), a.tab().Text()
+			a.conns["local"].run = r
+			r.put(0, db.Result{Line: 1, Err: errors.New("bad")})
+			r.end(errors.New("bad"))
+			a.Update(runMsg{r})
+			if a.tab().Offset() != 0 {
+				t.Fatal("the cursor did not move")
+			}
+		},
+		"text": func(t *testing.T, a *App) {
+			a.tab().set(snapshot{"SELECT s FROM customers", a.tab().Offset()})
+		},
+		"panel":      func(t *testing.T, a *App) { a.focus = resultsID },
+		"quit":       func(t *testing.T, a *App) { a.quitting = true },
+		"connection": func(t *testing.T, a *App) { a.choices = map[string]string{a.tab().connKey: "other"} },
+		"state":      func(t *testing.T, a *App) { a.conns["local"] = &connState{} },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := completeApp(t, "SELECT s| FROM orders")
+			_, load := a.Update(keyMsg("ctrl+space"))
+			if a.comp == nil || !a.comp.loading {
+				t.Fatal("no list that loads", a.msg)
+			}
+			old := a.conns["local"]
+			if change != nil {
+				change(t, a)
+			}
+			settle(a, load)
+			if (a.comp != nil) != (change == nil) {
+				t.Error("list open:", a.comp != nil)
+			}
+			a.quitting, a.conns["local"] = false, old // for the end of the test
+		})
+	}
+}
+
+// Autocomplete does not open a connection, also if the file has one.
 func TestPopupNeedsNoConnection(t *testing.T) {
-	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": "SEL"})
-	send(a, "end", "ctrl+space")
+	a := runApp(t, map[string]string{"q.sql": "SEL"}, "q.sql")
+	if a.current() != "local" {
+		t.Fatal(a.current())
+	}
+	send(a, "end", "ctrl+space", "backspace", "esc", "ctrl+space")
 	if a.comp == nil || a.comp.items[0].text != "SELECT" || len(a.conns) != 0 {
 		t.Fatal(a.msg, a.conns)
 	}
+	shows(t, a, "Press enter to connect")
 }
 
 func TestPopupView(t *testing.T) {
@@ -392,18 +545,56 @@ func TestHelp(t *testing.T) {
 		t.Error("no f1 help in the status bar")
 	}
 
-	// The keys of section 10 of the spec, and the keys that came later.
-	want := strings.Fields(`alt+1 alt+2 alt+3 alt+4 f6 ctrl+s ctrl+n ctrl+pgup ctrl+pgdown alt+w ctrl+z ctrl+y
-		shift+arrows ctrl+g ctrl+t ctrl+o ctrl+space alt+h alt+x f1 ? ctrl+q
-		ctrl+r ctrl+l f5 ctrl+enter y i x [ ] r enter e n a d u p w ctrl+c ctrl+v esc tab shift+tab left right space`)
+	has := func(k string, groups ...string) {
+		t.Helper()
+		for _, g := range helpKeys {
+			for _, entry := range g.keys {
+				if slices.Contains(groups, g.group) && slices.Contains(strings.Fields(entry[0]), k) {
+					return
+				}
+			}
+		}
+		t.Errorf("the help does not have %q in %q", k, groups)
+	}
 
-	// Each key that a handler reads.
+	// Each key that the text area reads.
+	bindings := reflect.ValueOf(a.tab().ta.KeyMap)
+	for i := range bindings.NumField() {
+		if b := bindings.Field(i).Interface().(key.Binding); b.Enabled() {
+			for _, k := range b.Keys() {
+				has(k, "Editor", "All panels") // the app reads ctrl+n first
+			}
+		}
+	}
+
+	// Each key that a handler reads, and the groups of the help that show it.
+	groups := map[string][]string{
+		"app.go":      {"All panels", "Editor"},
+		"complete.go": {"Autocomplete list"},
+		"connect.go":  {"Connection list"},
+		"dialog.go":   {"Dialogs", "Connection list"},
+		"edit.go":     {"Results", "Cell editor"},
+		"editor.go":   {"Editor"},
+		"files.go":    {"Files"},
+		"form.go":     {"Connection form"},
+		"grid.go":     {"Results"},
+		"runner.go":   {"Editor"},
+		"schema.go":   {"Schema"},
+	}
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	set := token.NewFileSet()
-	for _, name := range []string{"app.go", "editor.go", "grid.go", "schema.go", "files.go"} {
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
 		file, err := parser.ParseFile(set, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
+		found := 0
 		isKey := func(e ast.Expr) bool {
 			if id, ok := e.(*ast.Ident); ok {
 				return id.Name == "k"
@@ -417,8 +608,16 @@ func TestHelp(t *testing.T) {
 		}
 		add := func(e ast.Expr) {
 			if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				key, _ := strconv.Unquote(lit.Value)
-				want = append(want, key)
+				k, _ := strconv.Unquote(lit.Value)
+				has(k, groups[name]...)
+				found++
+			}
+		}
+		addKeys := func(e ast.Expr) {
+			if lit, ok := e.(*ast.CompositeLit); ok {
+				for _, e := range lit.Elts {
+					add(e.(*ast.KeyValueExpr).Key)
+				}
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -435,20 +634,19 @@ func TestHelp(t *testing.T) {
 				if (n.Op == token.EQL || n.Op == token.NEQ) && isKey(n.X) {
 					add(n.Y)
 				}
+			case *ast.IndexExpr: // map[string]int{"right": 1}[k]
+				if isKey(n.Index) {
+					addKeys(n.X)
+				}
+			case *ast.AssignStmt: // d.keys = map[string]func{...}
+				if sel, ok := n.Lhs[0].(*ast.SelectorExpr); ok && sel.Sel.Name == "keys" {
+					addKeys(n.Rhs[0])
+				}
 			}
 			return true
 		})
-	}
-	var have []string
-	for _, group := range helpKeys {
-		for _, k := range group.keys {
-			have = append(have, strings.Fields(k[0])...)
-		}
-	}
-	shown := helpText()
-	for _, k := range want {
-		if !slices.Contains(have, k) || !strings.Contains(shown, k) {
-			t.Errorf("the help does not have %q", k)
+		if (found > 0) != (groups[name] != nil) {
+			t.Errorf("%s: %d keys, but its groups are %q", name, found, groups[name])
 		}
 	}
 }

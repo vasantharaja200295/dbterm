@@ -376,6 +376,7 @@ type appliedMsg struct {
 func (a *App) applied(m appliedMsg) tea.Cmd {
 	s, g := m.state, &m.state.grid
 	s.write = nil
+	a.drop(stopText("write", m.conn))
 	here, where := a.conns[m.conn] == s, ""
 	if !here || m.conn != a.current() {
 		where = m.conn + ": "

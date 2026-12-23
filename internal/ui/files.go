@@ -139,6 +139,9 @@ func (a *App) filesKey(k string) tea.Cmd {
 	rows := p.rows()
 	_, filesH, _, _, _, _ := a.layout()
 	p.key(k, len(rows), filesH-2)
+	if k == "f5" && !p.loading {
+		return a.loadFiles()
+	}
 	if k == "r" && !p.loading && p.err == "" && len(rows) > 0 && !rows[p.cursor].dir {
 		path := rows[p.cursor].path
 		return a.readRun(filepath.Join(a.w.Root, filepath.FromSlash(path)), path)
