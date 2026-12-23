@@ -339,7 +339,7 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 	case c.err != nil:
 		return wrap(c.err.Error(), w, h)
 	case c.Name == "":
-		return wrap("No connection", w, h)
+		return wrap("No connection\nPress ctrl+t to pick or add one", w, h)
 	case s.err != "":
 		return wrap(s.err+"\nPress enter to try again", w, h)
 	case c.state.opening:

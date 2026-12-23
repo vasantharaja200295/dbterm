@@ -41,26 +41,33 @@ func (e lostError) Error() string        { return e.text }
 func (e lostError) Is(target error) bool { return target == ErrSessionLost }
 func (e lostError) Unwrap() error        { return e.cause }
 
-// serverConfig checks the settings of a server and fills in the defaults.
-func serverConfig(c Config, port int) (Config, error) {
+// withDefaults fills in the empty settings of a server.
+func withDefaults(c Config) Config {
+	if c.Host == "" {
+		c.Host = "localhost"
+	}
+	if c.Port == 0 {
+		c.Port = map[string]int{"postgres": 5432, "mysql": 3306}[c.Driver]
+	}
+	if c.TLS == "" {
+		c.TLS = "prefer"
+	}
+	return c
+}
+
+// ServerConfig checks the settings of a server and fills in the defaults.
+func ServerConfig(c Config) (Config, error) {
+	c = withDefaults(c)
 	if c.Database == "" {
 		return c, errors.New("Set a database name for this connection")
 	}
 	if c.User == "" {
 		return c, errors.New("Set a user name for this connection")
 	}
-	if c.Host == "" {
-		c.Host = "localhost"
-	}
-	if c.Port == 0 {
-		c.Port = port
-	}
 	if c.Port < 1 || c.Port > math.MaxUint16 {
 		return c, fmt.Errorf("The port %d is not valid", c.Port)
 	}
 	switch c.TLS {
-	case "":
-		c.TLS = "prefer"
 	case "disable", "prefer", "require":
 	default:
 		return c, fmt.Errorf("Unknown tls value %q. Use disable, prefer or require", c.TLS)

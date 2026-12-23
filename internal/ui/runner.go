@@ -196,7 +196,7 @@ func (a *App) request(p runPlan, err error, file string, t *tab, text string) te
 	r := newRun(p)
 	r.file, r.tab, r.text = file, t, text
 	if p.Question == "" || a.conns[p.Conn].running() {
-		return a.startRun(r)
+		return a.startRun(r, a.inputs)
 	}
 	a.ask(p.Question, func() tea.Msg { return startMsg{r} })
 	return nil
@@ -301,8 +301,9 @@ func (r *run) state() (ended bool, err error) {
 // running tells if the last run is active. It includes the connect before it.
 func (s *connState) running() bool { return s != nil && s.run != nil && !s.run.done }
 
-// startRun starts the run, or opens its connection first.
-func (a *App) startRun(r *run) tea.Cmd {
+// startRun starts the run, or opens its connection first. input is App.inputs
+// at the key that starts the run.
+func (a *App) startRun(r *run, input int) tea.Cmd {
 	if a.quitting {
 		return nil
 	}
@@ -316,6 +317,7 @@ func (a *App) startRun(r *run) tea.Cmd {
 		a.note(fmt.Sprintf("Unknown connection %q", r.plan.Conn))
 		return nil
 	}
+	s.input = input
 	// The run takes the place of the table and of the old results.
 	if s.table.cancel != nil {
 		s.table.cancel()

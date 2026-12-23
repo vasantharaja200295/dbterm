@@ -222,3 +222,47 @@ func TestLoadKeyCase(t *testing.T) {
 		t.Fatal(w, err)
 	}
 }
+
+// Save keeps the changes of another program.
+func TestSaveAfterChangeOnDisk(t *testing.T) {
+	const text = "max_rows = 7\n"
+	conn := Connection{Name: "a", Driver: "sqlite"}
+	for name, change := range map[string]func(path string) error{
+		"changed": func(path string) error { return os.WriteFile(path, []byte("max_rows = 8\n"), 0o644) },
+		"deleted": os.Remove,
+	} {
+		root := config(t, text)
+		path := configPath(root)
+		w, err := Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change(path); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(path)
+		w.Connections = append(w.Connections, conn)
+		if err := w.Save(); !errors.Is(err, ErrChanged) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("%s: the file is now %q", name, after)
+		}
+		if _, err := os.Stat(path); name == "deleted" && err == nil {
+			t.Error("the file is back")
+		}
+	}
+
+	w, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := configPath(w.Root)
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Save(); !errors.Is(err, ErrChanged) || read(t, path) != text {
+		t.Error("created:", err, read(t, path))
+	}
+}

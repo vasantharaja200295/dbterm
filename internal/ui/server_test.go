@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zalando/go-keyring"
+
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
 )
@@ -144,4 +146,57 @@ database = "ui_test"
 		t.Error(got)
 	}
 	hides(t, a, "TX open", "Statement")
+}
+
+// The form, the question and the store with the PostgreSQL server of
+// compose.yaml.
+func TestPostgresPassword(t *testing.T) {
+	if os.Getenv("DBTERM_TEST_DOCKER") != "1" {
+		t.Skip("DBTERM_TEST_DOCKER is not 1")
+	}
+	const password = "te st:/?#@%&=;"
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	root, dir := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(root, "q.sql"), "SELECT 40 + 2 AS answer")
+	a := startStore(t, root, "", "", dir)
+	press := func(a *App, keys ...string) {
+		t.Helper()
+		for _, k := range keys {
+			send(a, k)
+			hides(t, a, password)
+		}
+	}
+	openTabs(a, "q.sql")
+	press(a, "ctrl+t", "a")
+	fill(a, "shop", "", "127.0.0.1", "55432", "dbterm", "dbterm")
+	press(a, "ctrl+t")
+	shows(t, a, "The server refused the password")
+	press(a, "enter")
+	shows(t, a, "Saved shop")
+	press(a, "f5")
+	shows(t, a, "Password for this server", "User: dbterm", "Database: dbterm", "Port: 55432", "Host: 127.0.0.1")
+	press(a, "x", "enter")
+	shows(t, a, "The server refused the password")
+	press(a, "f5", "x", "backspace")
+	press(a, strings.Split(password, "")...)
+	shows(t, a, strings.Repeat("•", len(password)))
+	press(a, "enter")
+	shows(t, a, "answer", "42", "1/1  1 row")
+	noSecret(t, a, password, dir)
+	press(a, "alt+h")
+	press(a, "esc", "ctrl+t", "e")
+	shows(t, a, "••••")
+	press(a, "ctrl+t")
+	shows(t, a, "Connected")
+	press(a, "esc", "ctrl+q")
+
+	b := startStore(t, root, "", "", dir)
+	press(b, "alt+3", "f5")
+	if b.dialog != nil {
+		t.Fatal(screen(b))
+	}
+	shows(t, b, "42", "1/1  1 row")
+	press(b, "ctrl+q")
+	noSecret(t, b, password, dir)
 }

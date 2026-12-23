@@ -766,7 +766,8 @@ func (a *App) askQuit() tea.Cmd {
 
 // askName asks for the name of a new file. note tells why the last name failed.
 func (a *App) askName(value, note string) {
-	a.dialog = &dialog{question: "New file name\n" + note, value: value, done: a.newFile}
+	a.dialog = &dialog{title: "New file", question: "New file name\n" + note, value: value,
+		done: func(value string) tea.Cmd { a.newFile(value); return nil }}
 }
 
 const hiddenFolder = "The Files panel does not show that folder."

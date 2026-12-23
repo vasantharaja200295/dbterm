@@ -32,7 +32,8 @@ func (*mysqlDialect) binary(columnType string) bool {
 }
 
 func mysqlConfig(c Config, password string) (*mysql.Config, error) {
-	c, err := serverConfig(c, 3306)
+	c.Driver = "mysql"
+	c, err := ServerConfig(c)
 	if err != nil {
 		return nil, err
 	}

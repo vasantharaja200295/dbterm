@@ -33,7 +33,8 @@ func (postgresDialect) txUnsure(string, bool) bool                    { return t
 // postgresConfig uses only c and the password. pgx.ParseConfig also reads the
 // PG* variables, a service file, a password file and certificate files.
 func postgresConfig(c Config, password string) (*pgx.ConnConfig, error) {
-	c, err := serverConfig(c, 5432)
+	c.Driver = "postgres"
+	c, err := ServerConfig(c)
 	if err != nil {
 		return nil, err
 	}

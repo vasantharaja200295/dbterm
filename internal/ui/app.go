@@ -47,6 +47,7 @@ type connState struct {
 	db      *db.DB // nil if the connection is not open
 	opening bool
 	req     int
+	input   int // App.inputs at the last action that needs the connection
 
 	schema    schemaPanel
 	schemaOld bool // the open transaction changes the schema
@@ -58,10 +59,13 @@ type connState struct {
 }
 
 type connMsg struct {
-	name string
-	req  int
-	db   *db.DB
-	err  error
+	name     string
+	req      int
+	cfg      db.Config
+	password string
+	typed    bool // the user gave the password for this connect
+	db       *db.DB
+	err      error
 }
 
 // App is the root model.
@@ -88,16 +92,24 @@ type App struct {
 	open   string // the file argument
 	msg    string // a short message; the next key clears it
 	inputs int    // counts keys, pastes and opens, to find a late file read
+	yes    int    // App.inputs at the last yes of a question
+
+	// The passwords of this session of the app, by secretKey.
+	passwords map[string]string
+	refused   map[string]bool // the server refused the last password
+	stored    chan struct{}   // closed after the last write to the credential store
 
 	store  *workspace.Store // nil: no saved state and no history
-	writes sync.WaitGroup   // the history writes of the runs
+	writes sync.WaitGroup   // the writes of the history and of the credential store
 	gen    int              // counts workspace switches
 }
 
 // New makes the app. openFile and sqlitePath can be "". store can be nil.
 func New(w *workspace.Workspace, openFile, sqlitePath string, store *workspace.Store) *App {
 	widths = ansi.WcWidth // the start method of the renderer
-	a := &App{w: w, conns: map[string]*connState{}, open: openFile, store: store}
+	a := &App{w: w, conns: map[string]*connState{}, open: openFile, store: store,
+		passwords: map[string]string{}, refused: map[string]bool{}, stored: make(chan struct{})}
+	close(a.stored)
 	a.ctx, a.stop = context.WithCancel(context.Background())
 	if openFile != "" {
 		if rel, err := filepath.Rel(w.Root, openFile); err == nil {
@@ -405,6 +417,15 @@ func (a *App) lookup(name string) (workspace.Connection, bool) {
 	return a.w.Find(name)
 }
 
+func (a *App) config(c workspace.Connection) db.Config {
+	cfg := db.Config{Driver: c.Driver, Host: c.Host, Port: c.Port, User: c.User,
+		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly}
+	if c.Driver == "sqlite" && c.Path != "" && !filepath.IsAbs(c.Path) {
+		cfg.Path = filepath.Join(a.w.Root, filepath.FromSlash(c.Path))
+	}
+	return cfg
+}
+
 // conn returns the open database. On first use it returns nil and the command
 // that opens it. It returns nil, nil while the connection opens.
 func (a *App) conn(name string) (*db.DB, tea.Cmd) {
@@ -420,21 +441,43 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 		s = &connState{}
 		a.conns[name] = s
 	}
-	cfg := db.Config{Driver: c.Driver, Host: c.Host, Port: c.Port, User: c.User,
-		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly}
-	if c.Driver == "sqlite" && c.Path != "" && !filepath.IsAbs(c.Path) {
-		cfg.Path = filepath.Join(a.w.Root, filepath.FromSlash(c.Path))
-	}
-	req, ctx := a.next(), a.ctx
-	s.req, s.opening = req, true
+	m, ctx := connMsg{name: name, req: a.next(), cfg: a.config(c)}, a.ctx
+	s.req, s.opening, s.input = m.req, true, a.inputs
 	s.schema.loading, s.schema.err = true, ""
+	key := secretKey(m.cfg)
+	if key == "" {
+		return nil, m.open(ctx)
+	}
+	if _, m.err = db.ServerConfig(m.cfg); m.err != nil { // do not ask for a password
+		return nil, func() tea.Msg { return m }
+	}
+	known := false
+	if m.password, known = a.passwords[key]; known {
+		return nil, m.open(ctx)
+	}
+	refused, stored := a.refused[key], a.stored
 	return nil, func() tea.Msg {
-		d, err := db.Open(ctx, cfg, "")
-		if err == nil && ctx.Err() != nil { // the app quits
-			d.Close()
-			d, err = nil, ctx.Err()
+		if !refused {
+			<-stored
+			// After an error the app asks, as without a password.
+			if pw, found, err := db.GetPassword(m.cfg); err == nil && found {
+				m.password = pw
+				return m.open(ctx)()
+			}
 		}
-		return connMsg{name, req, d, err}
+		return passwordMsg{name, m.req}
+	}
+}
+
+// open connects with the settings and the password of m.
+func (m connMsg) open(ctx context.Context) tea.Cmd {
+	return func() tea.Msg {
+		m.db, m.err = db.Open(ctx, m.cfg, m.password)
+		if m.err == nil && ctx.Err() != nil { // the app quits
+			m.db.Close()
+			m.db, m.err = nil, ctx.Err()
+		}
+		return m
 	}
 }
 
@@ -448,7 +491,13 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	}
 	s.opening = false
 	waits := s.running() && !s.run.started
+	key := secretKey(m.cfg)
 	if m.err != nil { // the next use tries again
+		if key != "" && db.PasswordRefused(m.err) {
+			delete(a.passwords, key)
+			a.refused[key] = true
+			m.err = refusedError(m.err)
+		}
 		s.schema.loading, s.schema.err = false, m.err.Error()
 		if waits {
 			s.run.end(m.err)
@@ -457,10 +506,23 @@ func (a *App) connected(m connMsg) tea.Cmd {
 		return nil
 	}
 	s.db = m.db
+	cmds := []tea.Cmd{a.loadTables(m.name)}
 	if waits {
-		return tea.Batch(a.start(s.run, s.db), a.loadTables(m.name))
+		cmds = []tea.Cmd{a.start(s.run, s.db), cmds[0]}
 	}
-	return a.loadTables(m.name)
+	if key != "" {
+		a.passwords[key] = m.password
+		delete(a.refused, key)
+		if m.typed {
+			cmds = append(cmds, a.storeWrite(func() tea.Msg {
+				if db.SetPassword(m.cfg, m.password) != nil {
+					return storeMsg{note: keepText}
+				}
+				return nil
+			}))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // quit closes the databases and then ends the program. A second ctrl+q ends it
@@ -548,10 +610,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.quit()
 	case connMsg:
 		cmd = a.connected(m)
+	case passwordMsg:
+		cmd = a.askPassword(m)
+	case storeMsg:
+		a.storeNews(m)
+	case formSecretMsg:
+		m.form.stored = !m.form.changed
+	case testMsg:
+		m.form.tested(m)
+	case deleteMsg:
+		cmd = a.deleteConn(m.name)
 	case diskMsg:
 		a.runFile(m)
 	case startMsg:
-		cmd = a.startRun(m.r)
+		cmd = a.startRun(m.r, a.yes)
 	case runMsg:
 		cmd = a.runNews(m.r)
 	case filesMsg:
@@ -637,6 +709,15 @@ func (a *App) paste(s string) {
 	a.inputs++
 	switch {
 	case a.quitting || a.width > 0 && a.small():
+	case a.dialog != nil && a.dialog.form != nil:
+		f := a.dialog.form
+		if f.at == fPassword {
+			f.insert(withoutLineEnd(s))
+		} else {
+			f.insert(cleanCell(strings.TrimSpace(s)))
+		}
+	case a.dialog != nil && a.dialog.secret:
+		a.dialog.value += withoutLineEnd(s)
 	case a.dialog != nil:
 		if a.dialog.done != nil || a.dialog.search != nil {
 			a.dialog.value += cleanCell(strings.TrimSpace(s))

@@ -3,6 +3,7 @@ package workspace
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,8 @@ type Workspace struct {
 	Default     string       `toml:"default,omitempty"`
 	MaxRows     int          `toml:"max_rows"`
 	Connections []Connection `toml:"connection"`
+
+	hash [sha256.Size]byte // of the file at the load or the save; zero without a file
 }
 
 func configPath(root string) string {
@@ -57,6 +60,7 @@ func Load(root string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	w.hash = sha256.Sum256(data)
 	meta, err := toml.Decode(string(data), w)
 	if err != nil {
 		// The message of the library can quote a password. Report only the line.
@@ -103,6 +107,8 @@ func (w *Workspace) check() error {
 }
 
 // Save writes the workspace file. It does not keep the comments of the old file.
+// If the file on disk is not the file of the load, Save changes nothing and
+// returns ErrChanged.
 func (w *Workspace) Save() error {
 	path := configPath(w.Root)
 	if err := w.check(); err != nil {
@@ -112,7 +118,15 @@ func (w *Workspace) Save() error {
 	if err := toml.NewEncoder(&buf).Encode(w); err != nil {
 		return err
 	}
-	return writeFile(path, buf.Bytes(), modeOf(path))
+	old := File{Path: path, hash: w.hash, isNew: w.hash == [sha256.Size]byte{}}
+	if err := old.checkDisk(); err != nil {
+		return err
+	}
+	if err := writeFile(path, buf.Bytes(), modeOf(path)); err != nil {
+		return err
+	}
+	w.hash = sha256.Sum256(buf.Bytes())
+	return nil
 }
 
 // Find returns the connection with the name.
