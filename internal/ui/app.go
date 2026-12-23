@@ -20,24 +20,17 @@ import (
 	"dbterm/internal/workspace"
 )
 
-const (
-	minWidth, minHeight = 80, 20
-
-	bold    = "\x1b[1m"
-	dim     = "\x1b[2m"
-	reverse = "\x1b[7m"
-	accent  = "\x1b[36m"
-	reset   = "\x1b[m"
-)
+const minWidth, minHeight = 80, 20
 
 // closeLimit is the time of a quit. The tests change it.
 var closeLimit = 3 * time.Second
 
 type panelID int
 
+// The order of the panels from the top left. alt+1 is the first one.
 const (
-	filesID panelID = iota
-	schemaID
+	schemaID panelID = iota
+	filesID
 	editorID
 	resultsID
 	panelCount
@@ -50,7 +43,9 @@ type connState struct {
 	db      *db.DB // nil if the connection is not open
 	opening bool
 	req     int
-	input   int // App.inputs at the last action that needs the connection
+	input   int  // App.inputs at the last action that needs the connection
+	quiet   bool // the app connects by itself, so it does not ask for a password
+	locked  bool // the connect needs a password
 
 	schema    schemaPanel
 	schemaOld bool // the open transaction changes the schema
@@ -95,6 +90,17 @@ type App struct {
 	choices map[string]string // the ctrl+t choice for each file, by choiceKey
 	picked  string            // the last ctrl+t choice
 
+	// The sizes of the panels, which the user can change. 0 is the default.
+	layout workspace.Layout
+	hidden bool   // the side bar
+	zones  []zone // what the mouse can click, from the last draw
+	drag   func(x, y int, end bool)
+	click  lastClick
+
+	// AutoConnect opens the current connection without a key.
+	AutoConnect bool
+	auto        autoState
+
 	tabs   []*tab
 	active int
 	open   string // the file argument
@@ -114,7 +120,7 @@ type App struct {
 // New makes the app. openFile and sqlitePath can be "". store can be nil.
 func New(w *workspace.Workspace, openFile, sqlitePath string, store *workspace.Store) *App {
 	widths = ansi.WcWidth // the start method of the renderer
-	a := &App{w: w, conns: map[string]*connState{}, open: openFile, store: store,
+	a := &App{w: w, conns: map[string]*connState{}, open: openFile, store: store, focus: filesID,
 		passwords: map[string]string{}, refused: map[string]bool{}, stored: make(chan struct{})}
 	close(a.stored)
 	a.ctx, a.stop = context.WithCancel(context.Background())
@@ -140,16 +146,20 @@ func New(w *workspace.Workspace, openFile, sqlitePath string, store *workspace.S
 	if a.temp != nil {
 		saved = nil
 	}
+	if store != nil {
+		a.layout = store.Layout()
+	}
 	a.restore(readSession(saved, w))
 	return a
 }
 
-// Init reads the file list and the file argument.
+// Init reads the file list and the file argument, and connects.
 func (a *App) Init() tea.Cmd {
-	if a.open == "" {
-		return a.tag(a.loadFiles())
+	cmds := []tea.Cmd{a.loadFiles()}
+	if a.open != "" {
+		cmds = append(cmds, a.readFile(a.open, true))
 	}
-	return a.tag(tea.Batch(a.loadFiles(), a.readFile(a.open, true)))
+	return tea.Batch(tea.RequestBackgroundColor, a.tag(tea.Batch(append(cmds, a.connectAuto())...)))
 }
 
 // wsMsg is a message of a command, with the workspace that started it.
@@ -253,7 +263,13 @@ func (a *App) restore(s session) {
 
 // saveState writes the tabs and the choices. Unsaved text is not part of it.
 func (a *App) saveState() error {
-	if a.store == nil || a.temp != nil {
+	if a.store == nil {
+		return nil
+	}
+	if a.layout != (workspace.Layout{}) {
+		_ = a.store.SaveLayout(a.layout) // the sizes are not important
+	}
+	if a.temp != nil {
 		return nil
 	}
 	s := workspace.State{Cursors: map[string]int{}, Conns: map[string]string{}}
@@ -289,15 +305,32 @@ func (a *App) askSwitch() {
 			}
 		}
 	}
+	question := "Switch to:"
 	if len(roots) == 0 {
-		a.msg = "No other workspace. Start dbterm with a folder to add one."
-		return
+		question = "No other workspace yet. Press o to open a folder."
 	}
-	a.dialog = &dialog{title: "Workspaces", question: "Switch to:"}
+	a.dialog = &dialog{title: "Workspaces", question: question,
+		hints: []hint{{"enter", "Switch"}, {"o", "Open a folder"}, {"esc", "Close"}},
+		keys:  map[string]func(int) tea.Cmd{"o": func(int) tea.Cmd { a.askFolder(""); return nil }}}
 	for _, root := range roots { // the end of a long path tells the most
-		a.dialog.items = append(a.dialog.items, cutLeft(cleanCell(root), min(a.width-4, 70)))
+		a.dialog.items = append(a.dialog.items, cutLeft(cleanCell(root), modalWidth(a.width)-4))
 	}
 	a.dialog.pick = func(i int) tea.Cmd { return a.loadWorkspace(roots[i]) }
+}
+
+// askFolder asks for the folder of a different workspace.
+func (a *App) askFolder(value string) {
+	a.dialog = &dialog{title: "Open a folder", question: "Folder with your .sql files:", value: value,
+		done: func(value string) tea.Cmd {
+			path := strings.Trim(strings.TrimSpace(value), `"`)
+			if home, err := os.UserHomeDir(); err == nil && (path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`)) {
+				path = filepath.Join(home, path[1:])
+			}
+			if path == "" {
+				return nil
+			}
+			return a.loadWorkspace(path)
+		}}
 }
 
 // loadedMsg is the new workspace of a switch.
@@ -361,6 +394,35 @@ func (a *App) switchTo(s session) tea.Cmd {
 		a.note("Cannot save the state: " + reason(saveErr))
 	}
 	return tea.Batch(func() tea.Msg { closeOld(); return nil }, a.loadFiles())
+}
+
+// autoState is what the automatic connect depends on. It does not depend on the
+// text, so that the app never connects because of a key in the editor.
+type autoState struct {
+	tab    *tab
+	w      *workspace.Workspace
+	picked string
+}
+
+// connectAuto opens the current connection if the user opened a tab, a
+// workspace or a connection. It never asks for a password by itself.
+func (a *App) connectAuto() tea.Cmd {
+	now := autoState{a.tab(), a.w, a.picked}
+	if !a.AutoConnect || a.quitting || a.auto == now {
+		return nil
+	}
+	a.auto = now
+	name := a.current()
+	c, ok := a.lookup(name)
+	// Windows sends the login of the user to the server of such a path, and the
+	// workspace can come from a different person.
+	remote := strings.HasPrefix(filepath.ToSlash(a.config(c).Path), "//")
+	if !ok || a.conns[name] != nil || remote {
+		return nil
+	}
+	_, cmd := a.conn(name)
+	a.conns[name].quiet = true
+	return cmd
 }
 
 func (a *App) next() int {
@@ -447,7 +509,7 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 		a.conns[name] = s
 	}
 	m, ctx := connMsg{name: name, req: a.next(), cfg: a.config(c)}, a.ctx
-	s.req, s.opening, s.input = m.req, true, a.inputs
+	s.req, s.opening, s.input, s.quiet, s.locked = m.req, true, a.inputs, false, false
 	s.schema.loading, s.schema.err = true, ""
 	key := secretKey(m.cfg)
 	if key == "" {
@@ -602,8 +664,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.resize()
 	case tea.ModeReportMsg:
 		a.followRenderer(m.Mode, m.Value)
+	case tea.BackgroundColorMsg:
+		setTheme(m.IsDark())
 	case tea.KeyPressMsg:
 		cmd = a.key(m)
+	case tea.MouseMsg:
+		cmd = a.mouse(m)
 	case tea.PasteMsg:
 		a.paste(m.Content)
 	case openedMsg:
@@ -657,6 +723,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if late := a.checkComplete(msg); late != nil {
 		cmd = tea.Batch(cmd, late)
 	}
+	if auto := a.connectAuto(); auto != nil {
+		cmd = tea.Batch(cmd, auto)
+	}
 	return a, a.tag(cmd)
 }
 
@@ -687,9 +756,19 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+q":
 		return a.askQuit()
 	case "f6":
-		a.focus = (a.focus + 1) % panelCount
+		a.focusOn((a.focus + 1) % panelCount)
+	case "shift+f6":
+		a.focusOn((a.focus + panelCount - 1) % panelCount)
 	case "alt+1", "alt+2", "alt+3", "alt+4":
-		a.focus = panelID(k[len(k)-1] - '1')
+		a.focusOn(panelID(k[len(k)-1] - '1'))
+	case "ctrl+b":
+		a.hidden = !a.hidden
+		if a.hidden && a.focus < editorID {
+			a.focus = editorID
+		}
+		a.resize()
+	case "f7", "f8":
+		a.grow(map[string]int{"f7": -1, "f8": 1}[k])
 	case "ctrl+n":
 		a.askName("", "")
 	case "ctrl+s":
@@ -715,6 +794,11 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			a.active = (a.active + step) % n
 		}
 	default:
+		if a.focus != editorID && (k == "tab" || k == "shift+tab") {
+			step := map[string]panelID{"tab": 1, "shift+tab": panelCount - 1}[k]
+			a.focusOn((a.focus + step) % panelCount)
+			return nil
+		}
 		if a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
 			a.msg = "Go to the editor first (alt+3)"
 			return nil
@@ -758,127 +842,4 @@ func (a *App) paste(s string) {
 	case a.focus == editorID && a.tab() != nil:
 		a.msg = a.tab().paste(s)
 	}
-}
-
-// layout returns the outer sizes of the panels.
-func (a *App) layout() (leftW, filesH, schemaH, rightW, editorH, resultsH int) {
-	body := a.height - 1 // the status bar
-	leftW = min(max(a.width/4, 24), 40)
-	filesH = body / 2
-	editorH = body * 2 / 5
-	return leftW, filesH, body - filesH, a.width - leftW, editorH, body - editorH
-}
-
-// View draws the screen.
-func (a *App) View() tea.View {
-	v := tea.NewView(a.render())
-	v.AltScreen = true
-	return v
-}
-
-func (a *App) render() string {
-	switch {
-	case a.width == 0:
-		return ""
-	case a.small():
-		if reasons := a.quitReasons(); len(reasons) > 0 {
-			return fit("Make the window larger (80 x 20 or more). "+reasons[0], a.width)
-		}
-		return fit("Make the window larger (80 x 20 or more). ctrl+q quits.", a.width)
-	case a.dialog != nil:
-		return a.dialog.view(a.width, a.height)
-	}
-	leftW, filesH, schemaH, rightW, editorH, resultsH := a.layout()
-	c := a.shown()
-	box := func(id panelID, title string, w, h int, lines []string) []string {
-		return frame(title, w, h, a.focus == id, lines)
-	}
-	left := append(
-		box(filesID, "Files", leftW, filesH, a.filesView(leftW-2, filesH-2)),
-		box(schemaID, c.schemaTitle(), leftW, schemaH, c.schemaView(leftW-2, schemaH-2, a.focus == schemaID))...)
-	right := append(
-		box(editorID, a.editorTitle(rightW-4), rightW, editorH, a.editorView(rightW-2, editorH-2)),
-		box(resultsID, c.resultsTitle(), rightW, resultsH, c.resultsView(rightW-2, resultsH-2))...)
-	lines := make([]string, len(left), len(left)+1)
-	for i := range left {
-		lines[i] = left[i] + right[i]
-	}
-	lines = append(lines, a.status(c))
-	if a.comp != nil {
-		a.popup(lines)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// frame draws a border around the lines. Each line must have the width w-2.
-// It adds empty lines, or removes lines, to get the height h.
-func frame(title string, w, h int, focused bool, lines []string) []string {
-	color, titleStyle := "", ""
-	if focused {
-		color, titleStyle = accent, accent+bold+reverse
-	}
-	title = cut(cleanCell(head(title, w)), w-4)
-	out := make([]string, 0, h)
-	out = append(out, color+"┌ "+reset+titleStyle+title+reset+color+" "+
-		strings.Repeat("─", max(w-4-widths.StringWidth(title), 0))+"┐"+reset)
-	side := color + "│" + reset
-	for i := range h - 2 {
-		line := strings.Repeat(" ", w-2)
-		if i < len(lines) {
-			line = lines[i]
-		}
-		out = append(out, side+line+side)
-	}
-	return append(out, color+"└"+strings.Repeat("─", w-2)+"┘"+reset)
-}
-
-func (a *App) status(c shownConn) string {
-	const hint, short = "  alt+1-4 panel  f6 next  f1 help  ctrl+q quit ", "  f1 help "
-	text, state := "no connection", ""
-	if c.err != nil {
-		text = c.err.Error()
-	} else if c.Name != "" {
-		text = head(c.Name, 30) + " (" + c.Driver + ")"
-		if c.state.db != nil {
-			if place := c.state.db.Moved(); place != "" { // the SQL goes there
-				state = " → " + cut(cleanCell(head(place, 30)), 30)
-			}
-		}
-		if c.ReadOnly {
-			state += " │ READ-ONLY"
-		}
-		if c.state.db != nil && c.state.db.TxOpen() {
-			state += " │ TX open"
-		}
-		if c.state.running() || c.state.export != nil {
-			state += " │ running"
-		}
-		if c.state.write != nil {
-			state += " │ writing"
-		}
-		if n := c.state.grid.pending.Count(); n > 0 {
-			state += " │ " + count(n, "change")
-		}
-	}
-	// The state is always visible. The names and the message can be cut.
-	root := cut(cleanCell(head(filepath.Base(a.w.Root), 20)), 20)
-	text = cut(cleanCell(" "+root+" │ "+text), a.width-widths.StringWidth(state)) + state
-	free := a.width - widths.StringWidth(text)
-	switch {
-	case a.msg != "": // the message takes the place of the key hints
-		msg := " │ " + a.msg
-		if widths.StringWidth(cleanCell(msg)) > free { // and of the names
-			text = strings.TrimPrefix(state, " │")
-			msg = strings.TrimPrefix(msg, " │")
-			if state != "" {
-				msg = " │" + msg
-			}
-		}
-		text += msg
-	case free >= len(hint):
-		text += strings.Repeat(" ", free-len(hint)) + hint
-	case free >= len(short):
-		text += strings.Repeat(" ", free-len(short)) + short
-	}
-	return reverse + fit(text, a.width) + reset
 }

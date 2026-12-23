@@ -40,7 +40,7 @@ func exportApp(t *testing.T) *App {
 			t.Fatal(err)
 		}
 	}
-	send(a, "alt+2", "enter", "alt+4")
+	send(a, "alt+1", "enter", "alt+4")
 	return a
 }
 
@@ -305,7 +305,7 @@ func TestStructure(t *testing.T) {
 	}
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	settle(a, a.loadTables("local"))
-	send(a, "alt+2")
+	send(a, "alt+1")
 	to := func(name string) {
 		t.Helper()
 		s := &a.view().schema
@@ -324,7 +324,7 @@ func TestStructure(t *testing.T) {
 			got := screen(a)
 			text.WriteString(got)
 			for _, line := range strings.Split(got, "\n") {
-				if w := widths.StringWidth(strings.TrimLeft(line, " ")); line != "" && w != 78 {
+				if w := widths.StringWidth(line); w != 80 {
 					t.Errorf("width %d: %q", w, line)
 				}
 			}

@@ -110,13 +110,14 @@ func (a *App) listConns(key, fixed string) {
 	if len(all) == 0 {
 		question = "The workspace has no connections."
 	}
-	d := &dialog{title: "Connections", question: question + "\nenter use   a add   e edit   d delete   esc close"}
+	d := &dialog{title: "Connections", question: question,
+		hints: []hint{{"enter", "Use"}, {"a", "Add"}, {"e", "Edit"}, {"d", "Delete"}, {"esc", "Close"}}}
 	for i, c := range all {
 		text := c.Name + " (" + c.Driver + ")"
 		if c.ReadOnly {
 			text += " READ-ONLY"
 		}
-		d.items = append(d.items, text)
+		d.items = append(d.items, cleanCell(text))
 		if c.Name == a.current() {
 			d.cursor = i
 		}
@@ -132,6 +133,10 @@ func (a *App) listConns(key, fixed string) {
 				a.choices = map[string]string{}
 			}
 			a.choices[key] = a.picked
+		}
+		if a.AutoConnect && a.current() == a.picked { // the user asked for it, so it can ask for a password
+			_, cmd := a.conn(a.picked)
+			return cmd
 		}
 		return nil
 	}
@@ -239,6 +244,10 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 	s := a.conns[m.name]
 	if a.quitting || s == nil || s.req != m.req {
 		return nil
+	}
+	if s.quiet && !(s.running() && !s.run.started) {
+		s.locked = true
+		return a.stopConnect(s)
 	}
 	// The question must not take keys that the user types for something else.
 	// Two runs can have the same number, so a different question can be open.

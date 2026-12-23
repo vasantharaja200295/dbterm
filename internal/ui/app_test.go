@@ -151,7 +151,7 @@ func ordersDB(t *testing.T) string {
 func TestSizeAndFocus(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", "")
 	got := screen(a)
-	for _, want := range []string{"Files", "Schema", "Results", "No connection", "Open a file with enter", "ctrl+q quit"} {
+	for _, want := range []string{"FILES", "SCHEMA", "Results", "No connection", "Click a file", "ctrl+q  Quit"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
@@ -173,7 +173,7 @@ func TestSizeAndFocus(t *testing.T) {
 		t.Error(screen(a))
 	}
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	for _, want := range []panelID{schemaID, editorID, resultsID, filesID} {
+	for _, want := range []panelID{editorID, resultsID, schemaID, filesID} {
 		send(a, "f6")
 		if a.focus != want {
 			t.Errorf("focus %d, want %d", a.focus, want)
@@ -192,10 +192,10 @@ func TestSizeAndFocus(t *testing.T) {
 
 func TestBrowse(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", ordersDB(t))
-	if got := screen(a); !strings.Contains(got, "Press enter to connect") || len(a.conns) != 0 {
+	if got := screen(a); !strings.Contains(got, "press enter") || len(a.conns) != 0 {
 		t.Fatal(got)
 	}
-	send(a, "alt+2", "enter") // connect
+	send(a, "alt+1", "enter") // connect
 	for _, want := range []string{"▾ tables", "orders", "▾ views", "big", "app.db (sqlite)"} {
 		if !strings.Contains(screen(a), want) {
 			t.Fatalf("no %q in\n%s", want, screen(a))
@@ -250,7 +250,7 @@ func TestBrowse(t *testing.T) {
 func TestPageError(t *testing.T) {
 	path := ordersDB(t)
 	a := start(t, load(t, t.TempDir()), "", path)
-	send(a, "alt+2", "enter", "down", "enter", "alt+4")
+	send(a, "alt+1", "enter", "down", "enter", "alt+4")
 	makeDB2 := func(s string) {
 		pool, err := sql.Open("sqlite", path)
 		if err != nil {
@@ -288,12 +288,12 @@ read_only = true
 `)
 	a := start(t, load(t, root), "", "")
 	panel := func() string {
-		return a.shown().schemaTitle() + "\n" + ansi.Strip(strings.Join(a.shown().schemaView(30, 10, false), "\n"))
+		return a.shown().Name + "\n" + ansi.Strip(strings.Join(a.shown().schemaView(30, 10, false), "\n"))
 	}
-	if got := panel(); !strings.Contains(got, "local") || !strings.Contains(got, "Press enter to connect") {
+	if got := panel(); !strings.Contains(got, "local") || !strings.Contains(got, "press enter") {
 		t.Error(got)
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	if got := panel(); !strings.Contains(got, "local") || !strings.Contains(got, "invoices") || strings.Contains(got, "shop") {
 		t.Error(got)
 	}
@@ -311,8 +311,8 @@ driver = "sqlite"
 path = "late.db"
 `)
 	a := start(t, load(t, root), "", "")
-	send(a, "alt+2", "enter")
-	if !strings.Contains(a.view().schema.err, "open database") || !strings.Contains(screen(a), "Press enter to try") {
+	send(a, "alt+1", "enter")
+	if !strings.Contains(a.view().schema.err, "open database") || !strings.Contains(screen(a), "press enter to") {
 		t.Fatal(screen(a))
 	}
 	makeDB(t, filepath.Join(root, "late.db"), `CREATE TABLE later (id INTEGER)`)
@@ -347,7 +347,7 @@ func TestTempNameIsUnique(t *testing.T) {
 
 func TestFiles(t *testing.T) {
 	root := t.TempDir()
-	for i := range 40 {
+	for i := range 30 {
 		write(t, filepath.Join(root, "z"+strconv.Itoa(i)+".sql"), "")
 	}
 	write(t, filepath.Join(root, "reports", "monthly.sql"), "")
@@ -356,7 +356,7 @@ func TestFiles(t *testing.T) {
 	if r := a.files.rows()[a.files.cursor]; r.path != "z9.sql" || !strings.Contains(screen(a), "z9.sql") {
 		t.Error(r.path, screen(a))
 	}
-	send(a, "alt+1", "home")
+	send(a, "alt+2", "home")
 	if !strings.Contains(screen(a), "▾ reports") || !strings.Contains(screen(a), "monthly.sql") {
 		t.Error(screen(a))
 	}
@@ -418,7 +418,7 @@ func TestWidthModes(t *testing.T) {
 	makeDB(t, path, statements...)
 	a := start(t, load(t, root), "", path)
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
-	send(a, "alt+2", "enter", "down", "right", "enter", "alt+4")
+	send(a, "alt+1", "enter", "down", "right", "enter", "alt+4")
 
 	check := func(name string, m ansi.Method) {
 		for _, k := range []string{"home", "right", "right", "right", "end"} {
@@ -453,7 +453,7 @@ func twoTables(t *testing.T) *App {
 		`CREATE TABLE alpha (a INTEGER, b INTEGER, c INTEGER)`, `INSERT INTO alpha VALUES (1, 2, 3)`,
 		`CREATE TABLE beta (z TEXT)`, `INSERT INTO beta VALUES ('beta row')`)
 	a := start(t, load(t, t.TempDir()), "", path)
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	return a
 }
 
@@ -553,7 +553,7 @@ func TestCursorStaysOnNode(t *testing.T) {
 func TestReload(t *testing.T) {
 	a := runApp(t, map[string]string{"b/x.sql": "", "c/y.sql": "", "m.sql": "", "z.sql": ""})
 	item := func() string { return a.files.rows()[a.files.cursor].path }
-	send(a, "alt+1", "home", "enter", "end", "up") // close b
+	send(a, "alt+2", "home", "enter", "end", "up") // close b
 	if item() != "m.sql" {
 		t.Fatal(item())
 	}
@@ -570,7 +570,7 @@ func TestReload(t *testing.T) {
 	}
 
 	// No connection opens.
-	send(a, "alt+2", "f5")
+	send(a, "alt+1", "f5")
 	shows(t, a, "The connection is not open")
 	if len(a.conns) != 0 {
 		t.Error("f5 opens the connection")
@@ -613,7 +613,7 @@ func TestReload(t *testing.T) {
 func TestRunKeysOutsideEditor(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('x')"}, "q.sql")
 	for panel, keys := range map[string][]string{
-		"alt+1": {"ctrl+r", "ctrl+l", "ctrl+enter"}, "alt+2": {"ctrl+r", "ctrl+l", "ctrl+enter"},
+		"alt+2": {"ctrl+r", "ctrl+l", "ctrl+enter"}, "alt+1": {"ctrl+r", "ctrl+l", "ctrl+enter"},
 		"alt+4": {"ctrl+r", "ctrl+l", "ctrl+enter", "f5"},
 	} {
 		for _, k := range keys {

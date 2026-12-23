@@ -5,10 +5,14 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // list is the cursor and scroll position of a list of rows.
-type list struct{ cursor, top int }
+type list struct {
+	cursor, top int
+	free        bool // the wheel moved the rows, so the cursor can be out of view
+}
 
 // key moves the cursor in a list of n rows.
 func (l *list) key(k string, n, page int) {
@@ -26,22 +30,28 @@ func (l *list) key(k string, n, page int) {
 	case "end":
 		l.cursor = n - 1
 	}
+	l.free = false
 	l.cursor = max(min(l.cursor, n-1), 0)
 }
 
-// view draws the rows that are visible. text gives the text of row i.
+// view draws the rows that are visible. text gives the text of row i. It can
+// have style codes, so the text from outside must be clean.
 func (l *list) view(n, w, h int, focused bool, text func(i int) string) []string {
 	l.cursor = max(min(l.cursor, n-1), 0)
-	l.top = max(min(l.top, l.cursor, n-h), l.cursor-h+1, 0)
+	if l.free {
+		l.top = max(min(l.top, n-h), 0)
+	} else {
+		l.top = max(min(l.top, l.cursor, n-h), l.cursor-h+1, 0)
+	}
 	var out []string
 	for i := l.top; i < min(n, l.top+h); i++ {
-		line := fit(text(i), w)
+		line := fitMark(text(i), w)
 		if i == l.cursor {
-			style := bold
+			style := th.selectedOff
 			if focused {
-				style = reverse
+				style = th.selected
 			}
-			line = style + line + reset
+			line = paint(style, ansi.Strip(line))
 		}
 		out = append(out, line)
 	}
@@ -54,6 +64,9 @@ func marker(open bool) string {
 	}
 	return "▸ "
 }
+
+// maxOpenFiles is the number of files that the app shows in open folders.
+const maxOpenFiles = 40
 
 type filesPanel struct {
 	list
@@ -96,6 +109,17 @@ func (a *App) filesLoaded(m filesMsg) {
 		p.want = rows[p.cursor].path
 	}
 	p.files = m.files
+	if p.closed == nil && len(p.files) > maxOpenFiles {
+		// A long tree hides its top folders, so start with closed folders.
+		p.closed = map[string]bool{}
+		for _, file := range p.files {
+			for i, c := range file {
+				if c == '/' && !strings.HasPrefix(p.want, file[:i+1]) {
+					p.closed[file[:i]] = true
+				}
+			}
+		}
+	}
 	if p.want == "" {
 		return
 	}
@@ -137,8 +161,7 @@ next:
 func (a *App) filesKey(k string) tea.Cmd {
 	p := &a.files
 	rows := p.rows()
-	_, filesH, _, _, _, _ := a.layout()
-	p.key(k, len(rows), filesH-2)
+	p.key(k, len(rows), a.areas().files.h)
 	if k == "f5" && !p.loading {
 		return a.loadFiles()
 	}
@@ -167,19 +190,22 @@ func (a *App) filesView(w, h int) []string {
 	p := &a.files
 	switch {
 	case p.err != "":
-		return wrap(p.err+"\nPress enter to try again", w, h)
+		return wrap(p.err+"\nClick or press enter to try again", w, h)
 	case p.loading:
 		return wrap("Loading…", w, h)
 	case len(p.files) == 0:
-		return wrap("No .sql files", w, h)
+		return wrap("No .sql files here.\nctrl+n makes a new file.\nctrl+o opens a folder.", w, h)
 	}
 	rows := p.rows()
 	return p.view(len(rows), w, h, a.focus == filesID, func(i int) string {
 		r := rows[i]
-		mark := "  "
+		mark, icon := "  ", paint(th.file, icons.file)
 		if r.dir {
-			mark = marker(r.open)
+			mark, icon = marker(r.open), paint(th.folder, icons.folder)
+			if r.open {
+				icon = paint(th.folder, icons.folderOpen)
+			}
 		}
-		return strings.Repeat("  ", r.depth) + mark + head(r.name, w)
+		return strings.Repeat("  ", r.depth) + mark + icon + safe(r.name, w)
 	})
 }

@@ -52,6 +52,14 @@ type savedWorkspace struct {
 // stateFile is the content of state.json. The newest workspace is first.
 type stateFile struct {
 	Workspaces []savedWorkspace `json:"workspaces"`
+	Layout     Layout           `json:"layout,omitzero"`
+}
+
+// Layout has the sizes of the panels. 0 is the default size.
+type Layout struct {
+	Side   int `json:"side,omitempty"`   // the columns of the side bar
+	Schema int `json:"schema,omitempty"` // the percent of the side bar
+	Editor int `json:"editor,omitempty"` // the percent of the height
 }
 
 // SameRoot tells if two paths name one workspace. Windows ignores the letter
@@ -121,6 +129,26 @@ func (s *Store) put(root string, state *State) error {
 	}
 	f.Workspaces = slices.Insert(f.Workspaces, 0, w)
 	f.Workspaces = f.Workspaces[:min(len(f.Workspaces), maxRecent)]
+	return s.write(f)
+}
+
+// Layout returns the saved sizes of the panels.
+func (s *Store) Layout() Layout {
+	f, _ := s.read()
+	return f.Layout
+}
+
+// SaveLayout writes the sizes of the panels for all workspaces.
+func (s *Store) SaveLayout(l Layout) error {
+	f, err := s.read()
+	if err != nil {
+		return err
+	}
+	f.Layout = l
+	return s.write(f)
+}
+
+func (s *Store) write(f stateFile) error {
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err

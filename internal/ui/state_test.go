@@ -33,7 +33,7 @@ func TestCursorOnTableWithoutDetails(t *testing.T) {
 func TestStartNoteAfterAnotherNote(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2"}, "q.sql")
 	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "third", Driver: "sqlite", Path: "other.db"})
-	send(a, "alt+1", "home", "down", "r")
+	send(a, "alt+2", "home", "down", "r")
 	_, run := a.Update(keyMsg("y"))
 	a.note("Hello")
 	settle(a, run)
@@ -119,7 +119,7 @@ func TestRestore(t *testing.T) {
 	if got, _ := b.connFor(b.tabs[0]); got != "other" {
 		t.Error(got)
 	}
-	shows(t, b, "▸b.sql", "SELECT 'é'")
+	shows(t, b, " b.sql ✕", "SELECT 'é'")
 
 	// A deleted file does not come back. A cursor moves to a valid position.
 	if err := os.Remove(filepath.Join(root, "sub", "b.sql")); err != nil {
@@ -231,7 +231,8 @@ func TestSwitch(t *testing.T) {
 	store := workspace.OpenStore(dir)
 	a := startStore(t, first, "", "", dir)
 	send(a, "ctrl+o")
-	shows(t, a, "No other workspace. Start dbterm with a folder to add one.")
+	shows(t, a, "No other workspace yet. Press o to open a folder.")
+	send(a, "esc")
 	for _, root := range []string{filepath.Join(first, "gone"), second} {
 		if err := store.Visit(root); err != nil {
 			t.Fatal(err)
@@ -328,12 +329,12 @@ func TestLateMessages(t *testing.T) {
 		_, cmd := a.Update(keyMsg(keys[len(keys)-1]))
 		hold(cmd)
 	}
-	press("alt+1", "end", "enter")          // a file read: z.sql
-	press("alt+2", "home", "down", "enter") // a table page
+	press("alt+2", "end", "enter")          // a file read: z.sql
+	press("alt+1", "home", "down", "enter") // a table page
 	press("alt+3", "f5")                    // a run result
 	press("alt+h")                          // the history
 	send(a, "ctrl+t", "end", "enter")       // q.sql uses "other"
-	press("alt+2", "enter")                 // a connect
+	press("alt+1", "enter")                 // a connect
 	hold(a.Init())                          // the file list; the panel waits for it
 	send(a, "ctrl+o", "enter", "y")
 	if a.w.Root != second {
@@ -376,7 +377,7 @@ func TestSwitchForgetsConnections(t *testing.T) {
 	if got := a.current(); got != "local" || len(a.choices) != 0 {
 		t.Fatal(got, a.choices)
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "second_only")
 }
 
@@ -481,10 +482,11 @@ func TestDialogPage(t *testing.T) {
 	for _, c := range []struct {
 		open string
 		rows int
-	}{{"ctrl+t", 12}, {"alt+h", 11}} {
+	}{{"ctrl+t", 12}, {"alt+h", 10}} {
 		send(a, c.open, "home")
 		shown := 0
-		for _, line := range strings.Split(screen(a), "\n") {
+		lines := strings.Split(screen(a), "\n")
+		for _, line := range lines[:len(lines)-1] { // not the status line
 			if strings.Contains(line, "(sqlite)") || strings.Contains(line, "local  SELECT") {
 				shown++
 			}
@@ -512,7 +514,7 @@ func TestHistoryList(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	// A table view has no entry.
-	send(a, "alt+2", "home", "down", "enter")
+	send(a, "alt+1", "home", "down", "enter")
 	if got, _ := store.History(root, 10); len(got) != 2 {
 		t.Error(got)
 	}
@@ -522,7 +524,7 @@ func TestHistoryList(t *testing.T) {
 
 	openTabs(a, "e.sql")
 	typeText(a, "[]")
-	send(a, "left", "alt+1", "alt+h")
+	send(a, "left", "alt+2", "alt+h")
 	shows(t, a, "other  SELECT 'Zebra' FROM log", "local  SELECT * FROM nope", "local  INSERT INTO log")
 	typeText(a, "zEbRa")
 	shows(t, a, "Zebra")

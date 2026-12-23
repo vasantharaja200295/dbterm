@@ -27,6 +27,7 @@ import (
 func TestMain(m *testing.M) {
 	keyring.MockInit()
 	fakeClipboard()
+	icons = iconSet{} // TestIcons has the pictures
 	os.Exit(m.Run())
 }
 
@@ -230,14 +231,14 @@ func TestAddFirstConnection(t *testing.T) {
 	s := newServer(t, secret)
 	a := connApp(t, "")
 	send(a, "ctrl+t")
-	shows(t, a, "Connections", "no connections", "a add")
+	shows(t, a, "Connections", "no connections", "a  Add")
 	send(a, "enter", "e", "d")
 	if a.dialog == nil {
 		t.Fatal("the empty list closes")
 	}
 	send(a, "a")
 	shows(t, a, "Name", "Driver", "Host", "Port", "User", "Database", "Password", "TLS", "Read-only",
-		"enter: save", "ctrl+t: test", "esc: close", "tab")
+		"enter  Save", "ctrl+t  Test", "esc  Close", "tab")
 	fill(a, " shop ", "", "127.0.0.1", s.port, "app", "shop")
 	typeText(a, secret)
 	shows(t, a, strings.Repeat("•", len([]rune(secret))))
@@ -373,7 +374,7 @@ func TestFormSize(t *testing.T) {
 					t.Errorf("%v %s: width %d, want %d: %q", size, what, got, width, line)
 				}
 			}
-			shows(t, a, "┌", "└", "enter: save", "esc: close")
+			shows(t, a, "╭ ", "╰", "enter  Save", "esc  Close")
 		}
 		check("empty")
 		if size[1] == 24 {
@@ -442,7 +443,7 @@ func TestPasswordQuestion(t *testing.T) {
 
 	// A new app with the same store does not ask.
 	b := startStore(t, a.w.Root, "", "", t.TempDir())
-	send(b, "alt+2", "enter")
+	send(b, "alt+1", "enter")
 	shows(t, b, "No tables")
 
 	// A different server with the same connection name does not get it.
@@ -450,7 +451,7 @@ func TestPasswordQuestion(t *testing.T) {
 	c := b
 	write(t, filepath.Join(a.w.Root, ".dbterm", "workspace.toml"), "default = \"shop\"\n"+evil.toml("shop", "app"))
 	c = startStore(t, a.w.Root, "", "", t.TempDir())
-	send(c, "alt+2", "enter")
+	send(c, "alt+1", "enter")
 	shows(t, c, "Password", evil.port)
 	if evil.got() != "" {
 		t.Error("the password went to a different server")
@@ -475,8 +476,8 @@ database = "`+strings.Repeat("d", 3000)+`"
 `)
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	send(a, "f5")
-	shows(t, a, "Host:", "│evil.example,aaa", "Port: 3306", "User: root", "Database: ddd", "…")
-	if strings.Contains(screen(a), "│Host: good") || strings.Count(screen(a), "\n") >= 20 {
+	shows(t, a, "Host:", "│ evil.example,aaa", "Port: 3306", "User: root", "Database: ddd", "…")
+	if strings.Contains(screen(a), "│ Host: good") || strings.Count(screen(a), "\n") >= 20 {
 		t.Error(screen(a))
 	}
 	send(a, "esc")
@@ -493,11 +494,11 @@ func TestQuestionEsc(t *testing.T) {
 	if s.got() != "" || a.dialog != nil {
 		t.Error(s.got())
 	}
-	send(a, "alt+2", "enter", "ctrl+q")
+	send(a, "alt+1", "enter", "ctrl+q")
 	if a.dialog != nil || a.quitting {
 		t.Fatal("ctrl+q")
 	}
-	shows(t, a, "Press enter to connect")
+	shows(t, a, "press enter")
 	send(a, "enter")
 	shows(t, a, "Password") // the next use asks again
 	typeText(a, secret)
@@ -535,14 +536,14 @@ func TestLateQuestion(t *testing.T) {
 	}
 
 	// A run from the Files panel: a key between the answer and the question.
-	send(a, "alt+1", "r")
+	send(a, "alt+2", "r")
 	_, answer := a.Update(keyMsg("y"))
 	send(a, "down")
 	settle(a, answer)
 	if a.dialog != nil || a.conns["shop"].running() {
 		t.Error("the question opens after a key", screen(a))
 	}
-	send(a, "alt+1", "r", "y")
+	send(a, "alt+2", "r", "y")
 	if a.dialog == nil || !a.conns["shop"].running() {
 		t.Fatal("no question", screen(a))
 	}
@@ -589,14 +590,14 @@ func TestStoreFails(t *testing.T) {
 	// It stays in memory, also for a new connect.
 	before := len(s.passwords)
 	send(a, "ctrl+t", "e", "enter")
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "No tables")
 	if n := len(s.passwords); n <= before || s.got() != secret || a.dialog != nil {
 		t.Error(n, s.got())
 	}
 	// Not for a new app.
 	b := startStore(t, a.w.Root, "", "", t.TempDir())
-	send(b, "alt+2", "enter")
+	send(b, "alt+1", "enter")
 	shows(t, b, "Password")
 }
 
@@ -799,7 +800,7 @@ func TestEditWithBrokenStore(t *testing.T) {
 	if a.dialog != nil || !strings.Contains(a.msg, keepText) {
 		t.Error(a.msg, screen(a))
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "No tables")
 }
 
@@ -980,11 +981,11 @@ func TestEditClosesDatabase(t *testing.T) {
 	}
 	edit("new.db")
 	hides(t, a, "old result", "log")
-	shows(t, a, "Press enter to connect")
+	shows(t, a, "press enter")
 	if _, err := old.Tables(t.Context()); err == nil {
 		t.Error("the old database is open")
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	for _, m := range late {
 		_, cmd := a.Update(m)
 		settle(a, cmd)
@@ -1055,7 +1056,7 @@ func TestMoveKeepsStoredPassword(t *testing.T) {
 	if pw, has := a.passwords[db.SecretKey(bob)]; has {
 		t.Errorf("memory has %q", pw)
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "No tables")
 	if s.got() != secret {
 		t.Error("the server got", s.got())
@@ -1075,7 +1076,7 @@ func TestMoveKeepsStoredPassword(t *testing.T) {
 	if !strings.Contains(a.msg, loseText) {
 		t.Error(a.msg)
 	}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "Password for this server")
 }
 
@@ -1098,7 +1099,7 @@ func TestMoveInMemory(t *testing.T) {
 	check() // before the store answers
 	settle(a, write)
 	check()
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "No tables")
 }
 
@@ -1120,7 +1121,9 @@ func TestUnknownSettingsStay(t *testing.T) {
 		shows(t, a, "verify-full", "Pick a TLS value")
 	}
 	send(a, "right")
-	shows(t, a, "< prefer >")
+	if a.dialog.form.values[fTLS] != "prefer" {
+		t.Error(a.dialog.form.values)
+	}
 	send(a, "enter")
 	if c, _ := load(t, a.w.Root).Find("new"); c.TLS != "prefer" || c.Path != "keep" {
 		t.Errorf("%+v", c)
@@ -1138,7 +1141,7 @@ func TestUnknownSettingsStay(t *testing.T) {
 	send(a, "ctrl+t", "e")
 	for range 2 {
 		for _, line := range strings.Split(screen(a), "\n") {
-			if line != "" && widths.StringWidth(line) != 76 {
+			if line != "" && widths.StringWidth(line) != 80 {
 				t.Errorf("width %d: %q", widths.StringWidth(line), line)
 			}
 		}
@@ -1196,7 +1199,7 @@ func TestLateAnswerKeepsNewPassword(t *testing.T) {
 		s := newServer(t, accepted)
 		a := connApp(t, "default = \"one\"\n"+s.toml("one", "app")+s.toml("two", "app"))
 		db.SetPassword(s.config("app"), "old")
-		send(a, "alt+2")
+		send(a, "alt+1")
 		_, connect := a.Update(keyMsg("enter"))
 		late := connect()
 		send(a, "ctrl+t", "end", "e")
@@ -1266,7 +1269,7 @@ func TestStoreFailsAfterSwitch(t *testing.T) {
 	keyring.MockInitWithError(errors.New("broken"))
 	t.Cleanup(keyring.MockInit)
 	a := startStore(t, first, "", "", dir)
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	typeText(a, secret)
 	_, open := a.Update(keyMsg("enter"))
 	_, late := a.Update(open()) // connected; the store has no answer yet
@@ -1307,7 +1310,7 @@ func TestStoreFailsAfterSwitch(t *testing.T) {
 func TestLateConnectOfOldSettings(t *testing.T) {
 	a := connApp(t, "default = \"local\"\n"+localTOML)
 	makeDB(t, filepath.Join(a.w.Root, "new.db"), `CREATE TABLE fresh (v TEXT)`)
-	send(a, "alt+2")
+	send(a, "alt+1")
 	_, cmd := a.Update(keyMsg("enter"))
 	old := cmd()
 	send(a, "ctrl+t", "e")
@@ -1327,7 +1330,7 @@ func TestLateConnectOfOldSettings(t *testing.T) {
 
 	s := newServer(t, secret)
 	a = connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
-	send(a, "alt+2")
+	send(a, "alt+1")
 	_, cmd = a.Update(keyMsg("enter"))
 	old = cmd()
 	editUser(a, "home", "bob")
@@ -1361,7 +1364,7 @@ func TestWaitForStore(t *testing.T) {
 		}
 	}
 	a, write := begin()
-	send(a, "alt+2")
+	send(a, "alt+1")
 	_, cmd := a.Update(keyMsg("enter"))
 	connect := background(cmd)
 	waits(connect)
@@ -1477,7 +1480,7 @@ func TestMoveKeepsPasswordInMemory(t *testing.T) {
 	}
 	stored(t, app, "")
 	stored(t, bob, "")
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	shows(t, a, "No tables")
 }
 
@@ -1492,7 +1495,7 @@ func TestHostWithPassword(t *testing.T) {
 		}
 		shows(t, a, "The host is not valid")
 		hides(t, a, "hidden-pw", "db.example")
-		send(a, "alt+2", "enter")
+		send(a, "alt+1", "enter")
 		hides(t, a, "hidden-pw", "db.example")
 		// The user can correct it.
 		send(a, "ctrl+t", "e")

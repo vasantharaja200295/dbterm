@@ -287,11 +287,14 @@ func (a *App) cellKey(e *cellEdit, m tea.KeyPressMsg) (cmd tea.Cmd) {
 	return cmd
 }
 
-func (e *cellEdit) resize(width, height int) { e.tab.resize(width-4, min(height-9, 12)) }
+func (e *cellEdit) resize(width, height int) {
+	e.tab.resize(wideWidth(width)-4, min(max(height/2, 8), height-10))
+}
 
-// view shows which value the cell gets, so that NULL and the empty string are
+// draw shows which value the cell gets, so that NULL and the empty string are
 // always different.
-func (e *cellEdit) view(w int) []string {
+func (e *cellEdit) draw(c *canvas) {
+	w := c.w
 	state := ""
 	switch changed := e.changed(); {
 	case changed && e.tab.Text() == "":
@@ -305,12 +308,22 @@ func (e *cellEdit) view(w int) []string {
 	case e.old.Text == "":
 		state = "The value is an empty string"
 	}
-	help := "enter: accept   esc: cancel"
+	c.add(fit(state, w))
+	c.blank()
+	h := e.tab.ta.Height()
+	c.zone(0, w, h, func(x, y int) tea.Cmd {
+		at := c.a.click
+		c.a.clickText(e.tab, x, y, rect{at.x - x, at.y - y, w, h})
+		return nil
+	}, func(by int) tea.Cmd { e.tab.scroll(by); return nil })
+	c.add(e.tab.view(w, true)...)
+	c.blank()
+	c.add(fit(e.note, w))
+	hs := []hint{{"enter", "Accept"}, {"esc", "Cancel"}}
 	if !e.oneLine() {
-		help = "ctrl+s: accept   enter: new line   esc: cancel"
+		hs = []hint{{"ctrl+s", "Accept"}, {"enter", "New line"}, {"esc", "Cancel"}}
 	}
-	lines := append([]string{fit(state, w)}, e.tab.view(w, true)...)
-	return append(lines, fit("", w), fit(e.note, w), dim+fit(help, w)+reset)
+	c.keys(hs)
 }
 
 // showChanges shows the SQL of the changes. If ask is set, it asks for the
@@ -348,7 +361,9 @@ func (a *App) showChanges(c shownConn, ask bool) {
 		question = db.ErrCommitUnknown.Error() + ".\n" + question
 	}
 	// Each name has its own line, so it cannot hide the other one.
-	line := func(name, value string) string { return "\n" + cut(name+cleanCell(head(value, a.width)), a.width-4) }
+	line := func(name, value string) string {
+		return "\n" + cut(name+cleanCell(head(value, a.width)), wideWidth(a.width)-4)
+	}
 	question += line("Connection: ", c.Name+" ("+c.Driver+")") + line("Table: ", table)
 	a.dialog = &dialog{title: "Write", question: question, body: body, act: func() tea.Cmd {
 		ctx, cancel := context.WithCancel(a.ctx)

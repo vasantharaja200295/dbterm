@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,7 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 
+	"dbterm/internal/sqltext"
 	"dbterm/internal/workspace"
 )
 
@@ -48,8 +51,16 @@ type tab struct {
 
 	// The text area draws all lines, which is slow for a large file. Keep the
 	// lines until the text area or the size changes.
-	shown []string
-	draw  drawState
+	shown   []string
+	draw    drawState
+	size    [2]int // of the last resize
+	code    bool   // SQL with line numbers and colors, not the value of a cell
+	dialect sqltext.Dialect
+
+	// The classes of the text for the colors.
+	classText    string
+	classDialect sqltext.Dialect
+	classes      []class
 	// updates counts the updates of the text area. Each of them draws all
 	// lines, so a test limits their number.
 	updates int
@@ -59,7 +70,12 @@ type drawState struct {
 	w       int
 	focused bool
 	widths  ansi.Method
+	dialect sqltext.Dialect
+	th      *theme
 }
+
+// gutterW is the width of the line numbers.
+const gutterW = 6
 
 // newTab makes a tab with the text of the file and the cursor at the start. The
 // caller must compare Text() with the text of the file before an edit.
@@ -79,6 +95,7 @@ func newTab(f *workspace.File) *tab {
 		b.SetEnabled(false)
 	}
 	ta.KeyMap.DeleteCharacterForward.SetKeys("delete") // not ctrl+d
+	ta.KeyMap.CharacterBackward.SetKeys("left")        // ctrl+b is an app key
 	ta.Focus()
 	t := &tab{ta: ta, file: f}
 	t.set(snapshot{f.Text, 0})
@@ -94,6 +111,7 @@ func editTab(f *workspace.File) (*tab, string) {
 	if t.Text() != f.Text {
 		return nil, "the editor cannot keep the text exact"
 	}
+	t.code = true
 	return t, ""
 }
 
@@ -431,7 +449,10 @@ func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
 }
 
 func (t *tab) resize(w, h int) {
-	t.shown = nil
+	t.shown, t.size = nil, [2]int{w, h}
+	if t.code {
+		w -= gutterW
+	}
 	t.ta.SetWidth(w)
 	t.ta.SetHeight(h)
 	t.ta, _ = t.ta.Update(nil) // scroll to the cursor
@@ -493,29 +514,184 @@ func skipStyled(s string, n int) string {
 	return b.String()
 }
 
+// view draws the visible lines in w columns.
 func (t *tab) view(w int, focused bool) []string {
-	d := drawState{w, focused, widths}
+	d := drawState{w, focused, widths, t.dialect, th}
 	if t.shown != nil && t.draw == d {
 		return t.shown
 	}
-	ta := t.ta
-	if !focused {
-		ta.Blur() // no cursor
+	t.shown, t.draw = t.lines(w, focused), d
+	return t.shown
+}
+
+// wrapLine returns the end of each screen row of a line in w columns, as rune
+// positions. The rows must be the rows of the text area, because that moves the
+// cursor. So this is its function wrap, without the text.
+func wrapLine(line []rune, w int) []int {
+	if len(line) < w && !slices.ContainsFunc(line, func(r rune) bool { return r >= 0x80 }) {
+		return []int{len(line)}
 	}
-	lines := strings.Split(ta.View(), "\n")
-	for i, s := range lines {
-		line, lost := fitStyled(s, w)
-		// ponytail: the text area wraps with its own widths, so a rare line with
-		// joined emoji can be too long. It gets a mark. Draw the text in the app
-		// if that occurs often.
-		if lost {
-			line, _ = fitStyled(s, w-1)
-			line += "…"
+	var ends []int
+	at, word, start, rowW, wordW := 0, 0, 0, 0, 0 // positions and widths
+	for g := uniseg.NewGraphemes(string(line)); g.Next(); {
+		r := g.Runes()
+		if len(r) == 1 && unicode.IsSpace(r[0]) {
+			if rowW+wordW+1 > w {
+				ends = append(ends, word)
+				start, rowW = word, 0
+			}
+			at++
+			rowW += wordW + 1
+			word, wordW = at, 0
+			continue
 		}
-		lines[i] = line
+		at += len(r)
+		wordW = uniseg.StringWidth(string(line[word:at]))
+		if wordW+g.Width() > w {
+			if word > start {
+				ends = append(ends, word)
+				start, rowW = word, 0
+			}
+			rowW += wordW
+			word, wordW = at, 0
+		}
 	}
-	t.shown, t.draw = lines, d
-	return lines
+	switch {
+	case rowW+wordW > w:
+		ends = append(ends, word)
+	case rowW+wordW == w:
+		ends = append(ends, at)
+	}
+	return append(ends, at)
+}
+
+// lines draws the rows on the screen: the line number, and the text with its
+// colors, the selection and the cursor.
+func (t *tab) lines(w int, focused bool) []string {
+	top, h, textW := t.ta.ScrollYOffset(), t.ta.Height(), t.ta.Width()
+	text := t.Text()
+	var classes []class
+	if t.code {
+		if t.classText != text || t.classes == nil || t.classDialect != t.dialect {
+			t.classText, t.classDialect, t.classes = text, t.dialect, classify(t.dialect, text)
+		}
+		classes = t.classes
+	}
+	start, end, selected := t.ta.Selection()
+	info := t.ta.LineInfo()
+	var out []string
+	row, offset := 0, 0
+	for n, raw := range strings.Split(t.ta.Value(), "\n") {
+		if len(out) == h {
+			break
+		}
+		line := []rune(raw)
+		from := 0
+		for i, to := range wrapLine(line, textW) {
+			if row >= top && len(out) < h {
+				number := ""
+				if i == 0 {
+					number = strconv.Itoa(n + 1)
+				}
+				out = append(out, t.row(rowPart{line: line, from: from, to: to, number: number, w: w,
+					offset: offset, classes: classes, current: n == t.ta.Line(),
+					cursor: cursorIn(focused && !selected && n == t.ta.Line() && i == info.RowOffset, from+info.ColumnOffset),
+					marked: func(col int) bool {
+						p := textarea.Position{Row: n, Col: col}
+						return selected && !before(p, start) && before(p, end)
+					}}))
+			}
+			from = to
+			row++
+		}
+		offset += len(toText(raw)) + 1
+	}
+	for len(out) < h {
+		out = append(out, strings.Repeat(" ", w))
+	}
+	return out
+}
+
+func cursorIn(here bool, col int) int {
+	if here {
+		return col
+	}
+	return -1
+}
+
+func before(p, q textarea.Position) bool { return p.Row < q.Row || p.Row == q.Row && p.Col < q.Col }
+
+// rowPart is one screen row of the editor.
+type rowPart struct {
+	line     []rune
+	from, to int
+	number   string
+	w        int
+	offset   int // the byte position of the line in the text
+	classes  []class
+	current  bool
+	cursor   int // the column of the cursor, or -1
+	marked   func(col int) bool
+}
+
+func (t *tab) row(p rowPart) string {
+	var b strings.Builder
+	w := p.w
+	if t.code {
+		style := th.lineNo
+		if p.current {
+			style = th.lineNoOn
+		}
+		fmt.Fprintf(&b, "%s%*s%s ", style, gutterW-1, p.number, reset)
+		w -= gutterW
+	}
+	at := p.offset
+	at += len(toText(string(p.line[:p.from])))
+	last := ""
+	put := func(style, s string) {
+		if style != last {
+			b.WriteString(reset + style)
+			last = style
+		}
+		b.WriteString(s)
+	}
+	rest := string(p.line[p.from:p.to])
+	for col := p.from; rest != ""; {
+		cluster, _ := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+		rest = rest[len(cluster):]
+		style := ""
+		if p.classes != nil {
+			style = th.syntax[p.classes[at]]
+		}
+		next := col + utf8.RuneCountInString(cluster)
+		switch {
+		case p.cursor >= col && p.cursor < next:
+			style = reverse
+		case p.marked(col):
+			style = th.marked
+		}
+		at += len(toText(cluster))
+		col = next
+		if cluster == tabMark && style == "" {
+			style = th.muted
+		}
+		put(style, cluster)
+	}
+	if p.cursor == p.to {
+		put(reverse, " ")
+	}
+	put("", "")
+	return fitMark(b.String(), p.w)
+}
+
+// fitMark is fitStyled with a mark at the end if a visible character is lost.
+func fitMark(s string, w int) string {
+	line, lost := fitStyled(s, w)
+	if lost && w > 0 {
+		line, _ = fitStyled(s, w-1)
+		line += reset + "…"
+	}
+	return line
 }
 
 // openedMsg is the result of a file read.
@@ -629,14 +805,14 @@ func (a *App) readAgain(i int, f *workspace.File) {
 	a.resize()
 }
 
-// resize gives all tabs the size of the editor panel.
+// resize gives the active tab the size of the editor panel. The other tabs get
+// it when they show.
 func (a *App) resize() {
 	if a.width == 0 || a.small() {
 		return
 	}
-	_, _, _, rightW, editorH, _ := a.layout()
-	for _, t := range a.tabs {
-		t.resize(rightW-2, editorH-2)
+	if r, t := a.areas().text, a.tab(); t != nil && t.size != [2]int{r.w, r.h} {
+		t.resize(r.w, r.h)
 	}
 	if a.dialog != nil && a.dialog.edit != nil {
 		a.dialog.edit.resize(a.width, a.height)
@@ -669,61 +845,6 @@ func cutLeft(s string, w int) string {
 		s = s[len(cluster):]
 	}
 	return "…" + s
-}
-
-// editorTitle shows the tabs in w columns. The active tab is always visible.
-func (a *App) editorTitle(w int) string {
-	if len(a.tabs) == 0 {
-		return "Editor"
-	}
-	mark := func(i int) string {
-		if a.tabs[i].Dirty() {
-			return "*"
-		}
-		return ""
-	}
-	name := func(i int) string {
-		if i == a.active {
-			return "▸" + a.label(i) + mark(i)
-		}
-		return a.label(i) + mark(i)
-	}
-	lo, hi := a.active, a.active+1
-	join := func(lo, hi int) string {
-		var names []string
-		if lo > 0 {
-			names = append(names, "…")
-		}
-		for i := lo; i < hi; i++ {
-			names = append(names, name(i))
-		}
-		if hi < len(a.tabs) {
-			names = append(names, "…")
-		}
-		return strings.Join(names, " │ ")
-	}
-	if widths.StringWidth(join(lo, hi)) > w {
-		return "▸" + cutLeft(a.label(a.active), w-1-len(mark(a.active))) + mark(a.active)
-	}
-	for {
-		switch {
-		case hi < len(a.tabs) && widths.StringWidth(join(lo, hi+1)) <= w:
-			hi++
-		case lo > 0 && widths.StringWidth(join(lo-1, hi)) <= w:
-			lo--
-		default:
-			return join(lo, hi)
-		}
-	}
-}
-
-// editorView draws the lines of the editor panel.
-func (a *App) editorView(w, h int) []string {
-	t := a.tab()
-	if t == nil {
-		return []string{fit("Open a file with enter", w)}
-	}
-	return t.view(w, a.focus == editorID)
 }
 
 func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
@@ -858,8 +979,8 @@ const hiddenFolder = "The Files panel does not show that folder."
 func (a *App) checkFolders(name string) string {
 	parts := strings.Split(filepath.ToSlash(name), "/")
 	dir := a.w.Root // the root can be a link
-	for _, part := range parts[:len(parts)-1] {
-		if strings.HasPrefix(part, ".") || part == "node_modules" {
+	for i, part := range parts[:len(parts)-1] {
+		if workspace.SkipFolder(strings.Join(parts[:i+1], "/")) {
 			return hiddenFolder
 		}
 		dir = filepath.Join(dir, part)
@@ -909,6 +1030,7 @@ func (a *App) newFile(value string) {
 		return
 	}
 	t := newTab(workspace.NewFile(path))
+	t.code = true
 	t.connKey = a.choiceKey(path)
 	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, editorID

@@ -137,7 +137,7 @@ func editApp(t *testing.T) *App {
 	write(t, filepath.Join(root, "q.sql"), "SELECT 1")
 	a := startStore(t, root, "", "", t.TempDir())
 	openTabs(a, "q.sql")
-	send(a, "alt+2", "enter", "alt+4")
+	send(a, "alt+1", "enter", "alt+4")
 	return a
 }
 
@@ -302,7 +302,7 @@ func TestNullAndEmpty(t *testing.T) {
 	}
 	send(a, "e", "x", "backspace")
 	shows(t, a, "The new value is an empty string")
-	hides(t, a, "NULL")
+	hides(t, a, "is NULL")
 	send(a, "ctrl+z", "ctrl+z") // back at the start
 	shows(t, a, "The value is NULL")
 	send(a, "x", "backspace", "enter")
@@ -342,7 +342,7 @@ func TestExactText(t *testing.T) {
 	rows(a, "orders")
 	at(a, 1, 3)
 	send(a, "e")
-	shows(t, a, "two", "lines", "ctrl+s: accept")
+	shows(t, a, "two", "lines", "ctrl+s  Accept")
 	send(a, "enter") // a new line, not the end
 	if a.dialog == nil {
 		t.Fatal("enter accepts a value with two lines")
@@ -475,7 +475,7 @@ func TestNotEditable(t *testing.T) {
 
 	a.picked = "fixed"
 	a.choices = map[string]string{a.tab().connKey: "fixed"}
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	rows(a, "orders")
 	refused("the connection is read-only")
 	execute(a, "SELECT * FROM orders")
@@ -521,7 +521,7 @@ func TestLateSessionTable(t *testing.T) {
 		}
 		return cmd
 	}
-	for _, key := range []string{"down", "alt+1", "["} {
+	for _, key := range []string{"down", "alt+2", "["} {
 		cmd := begin()
 		send(a, key)
 		settle(a, cmd)
@@ -693,7 +693,7 @@ func TestAnswerIsDirect(t *testing.T) {
 
 	// A second key press does not run the statement again.
 	write(t, a.tab().file.Path, "INSERT INTO nokey VALUES ('once')")
-	send(a, "alt+1", "r")
+	send(a, "alt+2", "r")
 	first := yes()
 	if !a.view().running() {
 		t.Error("the run waits for a message")
@@ -784,7 +784,7 @@ func TestSavedRunsSameSelect(t *testing.T) {
 func TestValueWithPageError(t *testing.T) {
 	path := ordersDB(t)
 	a := start(t, load(t, t.TempDir()), "", path)
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	rows(a, "orders")
 	rename := func(from, to string) {
 		t.Helper()
@@ -799,10 +799,10 @@ func TestValueWithPageError(t *testing.T) {
 	}
 	rename("orders", "gone")
 	send(a, "ctrl+end")
-	shows(t, a, "no such table", "Press enter to try again")
+	shows(t, a, "no such table", "ress enter to try again")
 	edit(a, 0, 1, "mine")
 	shows(t, a, "no such table", moreText)
-	hides(t, a, "Press enter to try again")
+	hides(t, a, "ress enter to try again")
 	send(a, "enter")
 	if a.dialog == nil || a.dialog.body == nil {
 		t.Fatal("no value", a.msg)
@@ -902,7 +902,7 @@ func TestDuringWrite(t *testing.T) {
 		t.Error("a run asks during a write", a.msg)
 		a.dialog = nil
 	}
-	send(a, "alt+2", "home", "down", "enter")
+	send(a, "alt+1", "home", "down", "enter")
 	if a.dialog != nil || a.view().table.name != "orders" || changes(a) != 1 || a.view().run != nil {
 		t.Error("a new run or table", screen(a))
 	}
@@ -968,7 +968,7 @@ func TestAnswerWithoutConnection(t *testing.T) {
 	a := editApp(t)
 	rows(a, "orders")
 	edit(a, 0, 2, "mine")
-	send(a, "alt+2", "home", "down", "enter")
+	send(a, "alt+1", "home", "down", "enter")
 	if a.dialog == nil {
 		t.Fatal(screen(a))
 	}
@@ -994,7 +994,7 @@ func TestWriteAfterSwitch(t *testing.T) {
 	}
 	// The new workspace has a connection with the same name.
 	a.msg = ""
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	rows(a, "log")
 	_, cmd = a.Update(wsMsg{a.gen - 1, appliedMsg{conn: "local", state: old, rows: []int{0}}})
 	if a.msg != "local: 1 change saved" || cmd != nil {
@@ -1029,7 +1029,7 @@ func TestLoseChangesAsks(t *testing.T) {
 		done func() bool
 	}{
 		"table": {func() {
-			send(a, "alt+2", "home", "down", "enter")
+			send(a, "alt+1", "home", "down", "enter")
 		}, func() bool { return a.view().table.name == "customers" && len(a.view().grid.res.Rows) == 1 }},
 		"run": {func() {
 			a.tab().SetText("SELECT 'fresh'")
@@ -1037,7 +1037,7 @@ func TestLoseChangesAsks(t *testing.T) {
 		}, func() bool { return a.view().grid.res.Rows[0][0].Text == "fresh" }},
 		"run from Files": {func() {
 			write(t, a.tab().file.Path, "SELECT 'fresh'")
-			send(a, "alt+1", "r")
+			send(a, "alt+2", "r")
 		}, func() bool { return a.view().grid.res.Rows[0][0].Text == "fresh" }},
 		"result": {func() { send(a, "[") }, func() bool { return a.view().run.at == 0 && a.view().grid.res.Columns[1] == "name" }},
 		"edit": {func() { pickLocal(); send(a, "e") }, func() bool {
@@ -1148,7 +1148,7 @@ func TestChangesStay(t *testing.T) {
 
 func TestNoPageWithChanges(t *testing.T) {
 	a := start(t, load(t, t.TempDir()), "", ordersDB(t))
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	rows(a, "orders")
 	edit(a, 0, 1, "x")
 	send(a, "ctrl+end")
@@ -1274,7 +1274,7 @@ func TestValueView(t *testing.T) {
 		return screen(a)
 	}
 	got := open(0)
-	if !strings.Contains(got, "│two ") || !strings.Contains(got, "│li␛[2Jnes ") {
+	if !strings.Contains(got, "│ two ") || !strings.Contains(got, "│ li␛[2Jnes ") {
 		t.Error(got)
 	}
 	send(a, "esc")
@@ -1327,7 +1327,7 @@ func TestEditDialogSize(t *testing.T) {
 				t.Errorf("%v %s: %d lines", size, k, len(lines))
 			}
 			for _, line := range lines {
-				if got := widths.StringWidth(line); line != "" && got != size[0]-1 {
+				if got := widths.StringWidth(line); got != size[0] {
 					t.Errorf("%v %s: width %d: %q", size, k, got, line)
 				}
 			}
@@ -1411,7 +1411,7 @@ func TestServerEdits(t *testing.T) {
 			exec("DROP TABLE IF EXISTS ui_edit")
 			exec("CREATE TABLE ui_edit (id INT PRIMARY KEY, name VARCHAR(50), total DECIMAL(8,2) DEFAULT 5)")
 			t.Cleanup(func() { exec("DROP TABLE ui_edit"); second.Close() })
-			send(a, "alt+2", "enter")
+			send(a, "alt+1", "enter")
 			const all = "SELECT * FROM ui_edit ORDER BY id"
 			schema := map[string]string{"postgres": "public"}[driver]
 			for what, show := range map[string]func(){

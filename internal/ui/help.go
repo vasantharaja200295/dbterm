@@ -5,21 +5,33 @@ import (
 	"strings"
 )
 
-// helpKeys is the one list of the keys for the help. Each entry has the keys and
-// what they do.
-var helpKeys = []struct {
+type helpGroup struct {
 	group string
 	keys  [][2]string
-}{
+}
+
+// helpKeys is the one list of the keys for the help. Each entry has the keys and
+// what they do.
+var helpKeys = []helpGroup{
+	{"Mouse", [][2]string{
+		{"click", "Open a file, a table or a tab, press a button, or move the cursor"},
+		{"double click", "Show the full value of a cell, or select a word"},
+		{"drag", "Select text, or move the line between two panels"},
+		{"wheel", "Scroll"},
+		{"shift+drag", "Select text of the terminal, if the terminal has this function"},
+	}},
 	{"All panels", [][2]string{
-		{"alt+1 alt+2 alt+3 alt+4", "Go to Files, Schema, Editor or Results"},
-		{"f6", "Go to the next panel"},
+		{"alt+1 alt+2 alt+3 alt+4", "Go to Schema, Files, Editor or Results"},
+		{"f6 shift+f6", "Go to the next panel, or the one before"},
+		{"tab shift+tab", "The same as f6 and shift+f6, outside the editor"},
+		{"f7 f8", "Make the panel smaller or larger"},
+		{"ctrl+b", "Hide or show the side bar"},
 		{"ctrl+s", "Save the file"},
 		{"ctrl+n", "New file"},
 		{"ctrl+pgup ctrl+pgdown", "Previous or next tab"},
 		{"alt+w", "Close the tab"},
 		{"ctrl+t", "Connection list"},
-		{"ctrl+o", "Switch workspace"},
+		{"ctrl+o", "Switch the workspace, or open a folder"},
 		{"alt+h", "History"},
 		{"alt+x", "Cancel the active query, write, export or table load, here or else on a different connection"},
 		{"f1", "Help"},
@@ -48,7 +60,7 @@ var helpKeys = []struct {
 		{"ctrl+z ctrl+y", "Undo, redo"},
 		{"ctrl+c ctrl+v", "Copy the selection, paste"},
 		{"up down left right", "Move"},
-		{"ctrl+p ctrl+b ctrl+f", "The same as up, left and right"},
+		{"ctrl+p ctrl+f", "The same as up and right"},
 		{"home end", "Go to the start or the end of the line"},
 		{"ctrl+a ctrl+e", "The same as home and end"},
 		{"pgup pgdown", "Move one page"},
@@ -111,6 +123,11 @@ var helpKeys = []struct {
 		{"a e d", "Add, edit or delete a connection"},
 		{"esc ctrl+t ctrl+q", "Close"},
 	}},
+	{"Workspace list", [][2]string{
+		{"enter", "Switch to the workspace"},
+		{"o", "Open a different folder"},
+		{"esc ctrl+t ctrl+q", "Close"},
+	}},
 	{"Connection form", [][2]string{
 		{"tab shift+tab up down", "Move to a field"},
 		{"left right space", "Change a choice"},
@@ -133,5 +150,5 @@ func helpText() string {
 }
 
 func (a *App) showHelp() {
-	a.dialog = &dialog{title: "Help", question: "Keys, by panel", body: &textView{text: helpText()}}
+	a.dialog = &dialog{title: "Help", question: "Keys and mouse, by panel", body: &textView{text: helpText()}}
 }

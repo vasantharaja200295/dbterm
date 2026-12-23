@@ -342,35 +342,56 @@ func (f *form) title() string {
 
 const formNoteRows = 5
 
-// view draws 18 lines of w columns at most.
-func (f *form) view(w int) []string {
+// draw puts the fields, the message and the keys in the dialog: 17 lines at
+// most.
+func (f *form) draw(c *canvas) {
 	const nameW = 13
-	var lines []string
 	for _, at := range f.fields() {
-		lines = append(lines, f.fieldView(at, nameW, w-nameW))
+		c.zone(0, c.w, 1, func(x, _ int) tea.Cmd {
+			f.at = at
+			// The choices are next to each other. A click picks one.
+			x -= nameW
+			for _, choice := range fieldChoices[at] {
+				if w := len(choice) + 3; x < 0 || x >= w {
+					x -= w
+				} else if choice != f.values[at] {
+					f.touched()
+					f.values[at] = choice
+					break
+				}
+			}
+			return nil
+		}, nil)
+		c.add(f.fieldView(at, nameW, c.w-nameW))
 	}
-	lines = append(lines, fit("", w))
-	note := wrap(f.note, w, formNoteRows)
-	for len(note) < formNoteRows {
-		note = append(note, fit("", w))
-	}
-	return append(append(lines, note...),
-		fit("tab, shift+tab, up, down: move   left, right: change a choice", w),
-		fit("enter: save   ctrl+t: test connection   esc: close", w))
+	c.blank()
+	c.add(pad(wrap(f.note, c.w, formNoteRows), c.w, formNoteRows)...)
+	c.keys([]hint{{"enter", "Save"}, {"ctrl+t", "Test"}, {"tab", "Next"}, {"right", "Change"}, {"esc", "Close"}})
 }
 
 func (f *form) fieldView(at field, nameW, w int) string {
 	focused, v := f.at == at, f.values[at]
 	name, cursor := fit("  "+fieldNames[at], nameW), ""
 	if focused {
-		name, cursor = accent+bold+fit("▸ "+fieldNames[at], nameW)+reset, reverse+" "+reset
+		name, cursor = th.accent+bold+fit("▸ "+fieldNames[at], nameW)+reset, reverse+" "+reset
 	}
-	if fieldChoices[at] != nil {
-		v = cut(cleanCell(v), w-4)
-		if focused {
-			return name + reverse + "< " + v + " >" + reset + fit("", w-4-widths.StringWidth(v))
+	if choices := fieldChoices[at]; choices != nil {
+		if !slices.Contains(choices, v) { // an unknown value from the file
+			choices = append(slices.Clip(choices), safe(v, w/2))
+			v = choices[len(choices)-1]
 		}
-		return name + fit("  "+v, w)
+		line := name
+		for _, choice := range choices {
+			style := th.muted
+			if choice == v {
+				style = th.selectedOff
+				if focused {
+					style = th.selected
+				}
+			}
+			line += paint(style, " "+choice+" ") + " "
+		}
+		return fitMark(line, nameW+w)
 	}
 	name, w = name+"  ", w-2 // below the choices
 	switch {

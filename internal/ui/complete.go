@@ -582,8 +582,8 @@ func (a *App) popup(lines []string) {
 	if cursor == nil {
 		return
 	}
-	leftW, _, _, _, _, _ := a.layout()
-	x, y := leftW+1+cursor.X, 1+cursor.Y
+	text := a.areas().text
+	x, y := text.x+gutterW+cursor.X, text.y+cursor.Y
 
 	w := 20
 	for _, item := range c.items {
@@ -591,7 +591,7 @@ func (a *App) popup(lines []string) {
 	}
 	w = min(w, 44)
 	h := max(min(len(c.items), completeRows), 1)
-	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + c.items[i].text })
+	rows := c.view(len(c.items), w-2, h, true, func(i int) string { return " " + safe(c.items[i].text, 44) })
 	title := "Complete"
 	if c.loading {
 		if len(rows) == 0 {
@@ -602,14 +602,16 @@ func (a *App) popup(lines []string) {
 	}
 	box := frame(title, w, h+2, true, rows)
 	top := y + 1
-	if top+len(box) > len(lines)-1 { // the last line is the status bar
+	if top+len(box) > len(lines)-2 { // the legend and the status line
 		top = max(y-len(box), 0)
 	}
 	x = max(min(x, a.width-w), 0)
-	for i, line := range box {
-		if at := top + i; at < len(lines) {
-			left, _ := fitStyled(lines[at], x)
-			lines[at] = left + reset + line + skipStyled(lines[at], x+w)
+	overlay(lines, box, x, top, w)
+	a.zone(rect{x + 1, top + 1, w - 2, len(rows)}, func(_, y int) tea.Cmd {
+		if c.top+y < len(c.items) {
+			c.cursor = c.top + y
+			return a.key(keyPress("enter"))
 		}
-	}
+		return nil
+	}, nil)
 }

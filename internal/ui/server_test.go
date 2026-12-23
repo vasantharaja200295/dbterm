@@ -109,7 +109,7 @@ database = "ui_test"
 	run("INSERT INTO made_here VALUES (1, 'Asha')")
 	shows(t, a, "1 row changed")
 	run("CREATE TABLE nothing (); INSERT INTO nothing DEFAULT VALUES")
-	send(a, "alt+2", "home", "down", "down", "enter")
+	send(a, "alt+1", "home", "down", "down", "enter")
 	shows(t, a, "Asha")
 	send(a, "down", "enter")
 	if s := a.view(); s.table.name != "nothing" || s.table.err != "" || len(s.grid.res.Rows) != 1 {

@@ -140,9 +140,16 @@ func (w *Workspace) Find(name string) (Connection, bool) {
 
 func isSQL(path string) bool { return strings.EqualFold(filepath.Ext(path), ".sql") }
 
+// SkipFolder tells if the app does not show the folder. path is relative to the
+// root, with "/". These folders have the files of programs, not of the user.
+func SkipFolder(path string) bool {
+	name := path[strings.LastIndexByte(path, '/')+1:]
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "$") || strings.EqualFold(name, "node_modules") ||
+		strings.EqualFold(name, "AppData") || strings.EqualFold(path, "go/pkg") || strings.HasSuffix(strings.ToLower(path), "/go/pkg")
+}
+
 // SQLFiles returns the .sql files of the workspace, relative to the root, with
-// "/". It skips node_modules, folders that start with a dot, and folders that
-// it cannot read.
+// "/". It skips the folders of SkipFolder, and folders that it cannot read.
 func (w *Workspace) SQLFiles() ([]string, error) {
 	// WalkDir on a DirFS follows a root that is a link or a junction.
 	return sqlFiles(w.Root, os.DirFS(w.Root))
@@ -161,7 +168,7 @@ func sqlFiles(root string, fsys fs.FS) ([]string, error) {
 			return fmt.Errorf("%s is not a folder", root)
 		}
 		if d.IsDir() {
-			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			if path != "." && SkipFolder(path) {
 				return fs.SkipDir
 			}
 			return nil

@@ -72,7 +72,9 @@ type grid struct {
 	res       db.Result
 	widths    []int
 	row, col  int
-	top, left int // the first visible row and column
+	top, left int  // the first visible row and column
+	free      bool // the wheel moved the rows, so the cursor can be out of view
+	markW     int  // the columns before the first cell, from the last draw
 
 	pending pending // the changes that are not in the database
 	problem string  // why the last write failed, or ""
@@ -150,7 +152,31 @@ func width(s string) int {
 	return max(min(widths.StringWidth(cleanCell(head(s, maxColW))), maxColW), 1)
 }
 
+// scroll moves the visible rows. It tells if the last row is visible.
+func (g *grid) scroll(by, rows int) (end bool) {
+	n := g.pending.count()
+	g.top = max(min(g.top+by, n-rows), 0)
+	g.free = true
+	return by > 0 && g.top+rows >= n
+}
+
+// cellAt returns the cell at a position of the last draw.
+func (g *grid) cellAt(x, y int) (row, col int, ok bool) {
+	row = g.top + y - 1 // the header
+	if y < 1 || row >= g.pending.count() || len(g.widths) == 0 {
+		return 0, 0, false
+	}
+	x -= g.markW
+	for col = g.left; col < len(g.widths)-1; col++ {
+		if x -= g.widths[col] + len(colGap); x < 0 {
+			break
+		}
+	}
+	return row, col, true
+}
+
 func (g *grid) key(k string, page int) {
+	g.free = false
 	switch k {
 	case "up":
 		g.row--
@@ -183,7 +209,6 @@ const (
 	newMark     = "+ "
 	deletedMark = "- "
 	noMark      = "  "
-	strike      = "\x1b[9m"
 )
 
 // View draws the header and the rows in h lines of exactly w columns.
@@ -194,12 +219,18 @@ func (g *grid) View(w, h int) string {
 	lines := make([]string, 0, h)
 	p := &g.pending
 	marks := p.Count() > 0 && w > len(noMark) // the first columns show new and deleted rows
+	g.markW = 0
 	if marks {
-		w -= len(noMark)
+		g.markW = len(noMark)
+		w -= g.markW
 	}
 	// Keep the cursor visible.
 	rows := max(h-1, 1)
-	g.top = max(min(g.top, g.row, p.count()-rows), g.row-rows+1, 0)
+	if g.free {
+		g.top = max(min(g.top, p.count()-rows), 0)
+	} else {
+		g.top = max(min(g.top, g.row, p.count()-rows), g.row-rows+1, 0)
+	}
 	g.left = min(g.left, g.col)
 	for g.left < g.col {
 		need := -len(colGap)
@@ -213,9 +244,10 @@ func (g *grid) View(w, h int) string {
 	}
 
 	// line draws one row. value gives the text and the style of column i, and
-	// tells if the cell is changed.
-	line := func(mark string, value func(i int) (string, string, bool)) string {
+	// tells if the cell is changed. base is the style of the full row.
+	line := func(base, mark string, value func(i int) (string, string, bool)) string {
 		var b strings.Builder
+		b.WriteString(base)
 		if marks {
 			b.WriteString(mark)
 		}
@@ -240,17 +272,20 @@ func (g *grid) View(w, h int) string {
 				text = fit(text, cw-1) + "*"
 			}
 			if style != "" {
-				text = style + text + reset
+				text = style + text + reset + base
 			}
 			b.WriteString(text)
 			used += cw
 		}
 		b.WriteString(strings.Repeat(" ", max(w-used, 0)))
+		if base != "" {
+			b.WriteString(reset)
+		}
 		return b.String()
 	}
 
 	if len(g.res.Columns) > 0 {
-		lines = append(lines, line(noMark, func(i int) (string, string, bool) { return g.res.Columns[i], bold, false }))
+		lines = append(lines, line(th.header, noMark, func(i int) (string, string, bool) { return g.res.Columns[i], "", false }))
 	}
 	for r := g.top; r < p.count() && len(lines) < h; r++ {
 		mark := noMark
@@ -260,7 +295,11 @@ func (g *grid) View(w, h int) string {
 		case p.deleted[r]:
 			mark = deletedMark
 		}
-		lines = append(lines, line(mark, func(i int) (string, string, bool) {
+		base := ""
+		if r == g.row {
+			base = th.row
+		}
+		lines = append(lines, line(base, mark, func(i int) (string, string, bool) {
 			c, known := p.cell(r, i)
 			text, style := cellText(c), ""
 			switch {
@@ -417,8 +456,7 @@ func (a *App) resultsKey(k string) tea.Cmd {
 		a.viewCell(&s.grid)
 		return nil
 	}
-	_, _, _, _, _, resultsH := a.layout()
-	page := resultsH - 3
+	page := a.areas().grid.h - 1
 	if v.name == "" {
 		page-- // the line with the SQL
 	}
@@ -466,11 +504,11 @@ func (c shownConn) resultsView(w, h int) []string {
 		if s.run != nil {
 			return s.runView(dialectOf(c.Connection), w, h)
 		}
-		return wrap("Press enter on a table to see its rows", w, h)
+		return wrap("Click a table to see its rows, or run SQL with ctrl+r", w, h)
 	}
 	var message []string
 	if v.err != "" {
-		next := "Press enter to try again"
+		next := "Click or press enter to try again"
 		if s.grid.pending.Count() > 0 {
 			next = moreText
 		}

@@ -500,7 +500,7 @@ func TestPopupNeedsNoConnection(t *testing.T) {
 	if a.comp == nil || a.comp.items[0].text != "SELECT" || len(a.conns) != 0 {
 		t.Fatal(a.msg, a.conns)
 	}
-	shows(t, a, "Press enter to connect")
+	shows(t, a, "press enter")
 }
 
 // Columns that come late do not change what enter accepts.
@@ -637,14 +637,14 @@ func TestHelp(t *testing.T) {
 	}
 	t.Log("\n" + screen(a))
 	send(a, "pgdown", "esc")
-	for _, panel := range []string{"alt+1", "alt+2", "alt+4"} {
+	for _, panel := range []string{"alt+2", "alt+1", "alt+4"} {
 		send(a, panel, "?")
 		if a.dialog == nil || a.dialog.title != "Help" {
 			t.Fatal(panel, "no help")
 		}
 		send(a, "esc")
 	}
-	if !strings.Contains(screen(a), "f1 help") {
+	if !strings.Contains(screen(a), "f1  Help") {
 		t.Error("no f1 help in the status bar")
 	}
 
@@ -672,7 +672,7 @@ func TestHelp(t *testing.T) {
 
 	// Each key that a handler reads, and the groups of the help that show it.
 	groups := map[string][]string{
-		"app.go":      {"All panels", "Editor"},
+		"app.go":      {"All panels", "Editor", "Workspace list"},
 		"complete.go": {"Autocomplete list"},
 		"connect.go":  {"Connection list"},
 		"dialog.go":   {"Dialogs", "Connection list"},

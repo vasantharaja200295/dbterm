@@ -39,7 +39,9 @@ func run(args []string) int {
 	if dir, err := os.UserConfigDir(); err == nil {
 		store = workspace.OpenStore(filepath.Join(dir, "dbterm"))
 	}
-	if _, err := tea.NewProgram(ui.New(w, openFile, sqlitePath, store)).Run(); err != nil {
+	app := ui.New(w, openFile, sqlitePath, store)
+	app.AutoConnect = true
+	if _, err := tea.NewProgram(app).Run(); err != nil {
 		return fail(1, err.Error())
 	}
 	return 0

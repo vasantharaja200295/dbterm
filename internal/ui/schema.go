@@ -34,6 +34,44 @@ type node struct {
 	text, key string
 	open      bool
 	table     *db.Table // set for a table or a view
+	kind      nodeKind
+}
+
+type nodeKind int
+
+const (
+	nodeGroup nodeKind = iota
+	nodeSchema
+	nodeTable
+	nodeView
+	nodeColumn
+	nodeKey
+	nodeIndex
+	nodeLink
+	nodeText
+)
+
+// icon returns the picture of the node with its color.
+func (n node) icon() string {
+	switch n.kind {
+	case nodeGroup:
+		return paint(th.folder, icons.group)
+	case nodeSchema:
+		return paint(th.accent, icons.schema)
+	case nodeTable:
+		return paint(th.table, icons.table)
+	case nodeView:
+		return paint(th.view, icons.view)
+	case nodeColumn:
+		return paint(th.column, icons.column)
+	case nodeKey:
+		return paint(th.key, icons.key)
+	case nodeIndex:
+		return paint(th.warn, icons.index)
+	case nodeLink:
+		return paint(th.accent, icons.link)
+	}
+	return ""
 }
 
 type tablesMsg struct {
@@ -59,15 +97,15 @@ func (s *schemaPanel) rows() []node {
 		}
 	}
 	// header adds a node that is open until the user closes it.
-	header := func(depth int, text, key string) bool {
+	header := func(depth int, text, key string, kind nodeKind) bool {
 		open := !s.toggled[key]
-		rows = append(rows, node{depth: depth, text: text, key: key, open: open})
+		rows = append(rows, node{depth: depth, text: text, key: key, open: open, kind: kind})
 		return open
 	}
 	for _, schema := range schemas {
 		depth := 0
 		if schema != "" { // only PostgreSQL has a schema level
-			if !header(0, schema, "s\x00"+schema) {
+			if !header(0, schema, "s\x00"+schema, nodeSchema) {
 				continue
 			}
 			depth = 1
@@ -79,18 +117,18 @@ func (s *schemaPanel) rows() []node {
 					group = append(group, i)
 				}
 			}
-			label := "tables"
+			label, kind := "tables", nodeTable
 			if view {
-				label = "views"
+				label, kind = "views", nodeView
 			}
-			if len(group) == 0 || !header(depth, label, "g\x00"+schema+"\x00"+label) {
+			if len(group) == 0 || !header(depth, label, "g\x00"+schema+"\x00"+label, nodeGroup) {
 				continue
 			}
 			for _, i := range group {
 				t := &s.tables[i]
 				key := tableKey(*t)
 				open := s.toggled[key]
-				rows = append(rows, node{depth + 1, t.Name, key, open, t})
+				rows = append(rows, node{depth + 1, t.Name, key, open, t, kind})
 				if open {
 					rows = append(rows, s.detailRows(depth+2, key)...)
 				}
@@ -102,41 +140,43 @@ func (s *schemaPanel) rows() []node {
 
 func (s *schemaPanel) detailRows(depth int, key string) []node {
 	var rows []node
-	add := func(depth int, text string) { rows = append(rows, node{depth: depth, text: text}) }
+	add := func(depth int, text string, kind nodeKind) {
+		rows = append(rows, node{depth: depth, text: text, kind: kind})
+	}
 	d := s.details[key]
 	switch {
 	case d == nil || d.loading:
-		add(depth, "Loading…")
+		add(depth, "Loading…", nodeText)
 		return rows
 	case d.err != "":
-		add(depth, d.err)
+		add(depth, d.err, nodeText)
 		return rows
 	}
 	names := func(columns []string) string { return "(" + strings.Join(columns, ", ") + ")" }
 	for _, c := range d.table.Columns {
-		text := c.Name + " " + c.Type
+		text, kind := c.Name+" "+c.Type, nodeColumn
 		if c.PK > 0 {
-			text += " pk"
+			text, kind = text+" pk", nodeKey
 		}
 		if !c.Nullable {
 			text += " not null"
 		}
-		add(depth, text)
+		add(depth, text, kind)
 	}
 	if len(d.table.Indexes) > 0 {
-		add(depth, "indexes")
+		add(depth, "indexes", nodeText)
 		for _, i := range d.table.Indexes {
 			text := i.Name + " " + names(i.Columns)
 			if i.Unique {
 				text += " unique"
 			}
-			add(depth+1, text)
+			add(depth+1, text, nodeIndex)
 		}
 	}
 	if len(d.table.ForeignKeys) > 0 {
-		add(depth, "foreign keys")
+		add(depth, "foreign keys", nodeText)
 		for _, f := range d.table.ForeignKeys {
-			add(depth+1, names(f.Columns)+" → "+f.RefTable+" "+names(f.RefColumns))
+			add(depth+1, names(f.Columns)+" → "+f.RefTable+" "+names(f.RefColumns), nodeLink)
 		}
 	}
 	return rows
@@ -287,11 +327,19 @@ func (a *App) schemaKey(k string) tea.Cmd {
 		return a.loadTables(name)
 	}
 	if name == "" {
+		if k == "enter" {
+			a.askConn()
+		}
 		return nil
 	}
 	s := &a.view().schema
 	if !s.loaded {
-		if k != "enter" || s.loading {
+		if k != "enter" {
+			return nil
+		}
+		if s.loading {
+			// The user wants the connection now, so the app can ask.
+			a.view().quiet, a.view().input = false, a.inputs
 			return nil
 		}
 		d, cmd := a.conn(name)
@@ -301,8 +349,7 @@ func (a *App) schemaKey(k string) tea.Cmd {
 		return cmd
 	}
 	rows := s.rows()
-	_, _, schemaH, _, _, _ := a.layout()
-	s.key(k, len(rows), schemaH-2)
+	s.key(k, len(rows), a.areas().schema.h)
 	if len(rows) == 0 {
 		return nil
 	}
@@ -342,28 +389,23 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	return nil
 }
 
-func (c shownConn) schemaTitle() string {
-	if c.Name == "" {
-		return "Schema"
-	}
-	return "Schema " + c.Name + " (" + c.Driver + ")"
-}
-
 func (c shownConn) schemaView(w, h int, focused bool) []string {
 	s := &c.state.schema
 	switch {
 	case c.err != nil:
 		return wrap(c.err.Error(), w, h)
 	case c.Name == "":
-		return wrap("No connection\nPress ctrl+t to pick or add one", w, h)
+		return wrap("No connection.\nClick, or press ctrl+t.", w, h)
 	case s.err != "":
-		return wrap(s.err+"\nPress enter to try again", w, h)
+		return wrap(s.err+"\nClick or press enter to try again", w, h)
 	case c.state.opening:
 		return wrap("Connecting…", w, h)
 	case s.loading && !s.loaded:
 		return wrap("Loading…", w, h)
+	case c.state.locked:
+		return wrap("Password needed.\nClick or press enter.", w, h)
 	case !s.loaded:
-		return wrap("Press enter to connect", w, h)
+		return wrap("Not connected.\nClick or press enter.", w, h)
 	case len(s.tables) == 0:
 		return wrap("No tables", w, h)
 	}
@@ -374,7 +416,7 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 		if n.key != "" {
 			mark = marker(n.open)
 		}
-		return strings.Repeat("  ", n.depth) + mark + head(n.text, w)
+		return strings.Repeat("  ", n.depth) + mark + n.icon() + safe(n.text, w)
 	})
 }
 
@@ -415,7 +457,7 @@ func (a *App) showStructure(m structureMsg) {
 	if m.table.View {
 		kind = "View: "
 	}
-	line := func(s string) string { return cut(cleanCell(head(s, a.width)), a.width-4) }
+	line := func(s string) string { return cut(cleanCell(head(s, a.width)), wideWidth(a.width)-4) }
 	a.dialog = &dialog{title: "Structure of " + qualified(m.table),
 		question: line("Connection: "+m.conn+" ("+c.Driver+")") + "\n" + line(kind+qualified(m.table)),
 		body:     &textView{text: structureText(m.table)}}

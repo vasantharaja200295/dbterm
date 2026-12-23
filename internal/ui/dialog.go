@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -26,6 +27,9 @@ type dialog struct {
 	form *form
 	edit *cellEdit
 
+	hints []hint // the keys of the dialog; nil means the usual ones
+	page  int    // the visible rows of the list, from the last draw
+
 	list
 	title  string // of a list or a line of text
 	items  []string
@@ -44,14 +48,6 @@ func (d *dialog) filter() {
 			d.shown = append(d.shown, i)
 		}
 	}
-}
-
-// rows returns the number of list rows on a screen with this height.
-func (d *dialog) rows(height int) int {
-	if d.search != nil {
-		return height - 9 // one row shows the typed text
-	}
-	return height - 8
 }
 
 // textView is a text that scrolls. cursor is the first visible line.
@@ -73,6 +69,12 @@ func (v *textView) resize(w, h int) {
 	for part := range strings.SplitSeq(v.text, "\n") {
 		v.lines = append(v.lines, strings.Split(widths.Hardwrap(cleanCell(part), w, true), "\n")...)
 	}
+}
+
+// move scrolls by some lines.
+func (v *textView) move(by int) {
+	v.cursor += by
+	v.key("")
 }
 
 func (v *textView) key(k string) { v.list.key(k, max(len(v.lines)-v.h, 0)+1, v.h) }
@@ -155,7 +157,7 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 				d.filter()
 				return nil
 			}
-			d.key(k, len(d.shown), d.rows(a.height))
+			d.key(k, len(d.shown), d.page)
 		}
 		return nil
 	}
@@ -181,68 +183,145 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (d *dialog) view(width, height int) string {
-	w := min(width-4, 70)
+// modalWidth is the width of a dialog in the window, with its border.
+func modalWidth(width int) int { return min(width-2, max(76, width*3/5)) }
+
+// wideWidth is modalWidth for a dialog that shows a text.
+func wideWidth(width int) int { return min(width-2, max(78, width*4/5)) }
+
+// canvas collects the lines of a dialog and what the mouse can click in them.
+type canvas struct {
+	a     *App
+	w     int
+	lines []string
+	zones []zone // the positions are in the dialog
+}
+
+func (c *canvas) add(lines ...string) { c.lines = append(c.lines, lines...) }
+
+func (c *canvas) blank() { c.add(strings.Repeat(" ", c.w)) }
+
+// zone makes h lines from the next line clickable.
+func (c *canvas) zone(x, w, h int, click func(x, y int) tea.Cmd, wheel func(by int) tea.Cmd) {
+	c.zones = append(c.zones, zone{rect{x, len(c.lines), w, h}, click, wheel})
+}
+
+// keys adds a line with the keys of the dialog.
+func (c *canvas) keys(hs []hint) {
+	x := 0
+	var b strings.Builder
+	for _, h := range hs {
+		w := hintsWidth([]hint{h})
+		if x+w > c.w {
+			break
+		}
+		c.zone(x, w-2, 1, func(int, int) tea.Cmd { return c.a.key(keyPress(h.key)) }, nil)
+		b.WriteString(paint(th.chip, " "+h.key+" ") + " " + h.label + "  ")
+		x += w
+	}
+	c.add(b.String() + strings.Repeat(" ", c.w-x))
+}
+
+// drawDialog draws the dialog over the lines of the screen.
+func (a *App) drawDialog(lines []string) {
+	d := a.dialog
+	width := modalWidth(a.width)
+	if d.body != nil || d.edit != nil {
+		width = wideWidth(a.width)
+	}
+	c := &canvas{a: a, w: width - 4}
+	title := d.draw(c, a.height-4)
+	rows := make([]string, 0, len(c.lines))
+	for _, line := range c.lines {
+		rows = append(rows, " "+line+" ")
+	}
+	box := frame(title, width, len(rows)+2, true, rows)
+	x, y := (a.width-width)/2, max((a.height-len(box))/2, 0)
+	overlay(lines, box, x, y, width)
+	for _, z := range c.zones {
+		z.x, z.y = z.x+x+2, z.y+y+1
+		a.zones = append(a.zones, z)
+	}
+	a.zone(rect{x + width - 5, y, 4, 1}, func(int, int) tea.Cmd { return a.key(keyPress("esc")) }, nil)
+}
+
+// draw puts the dialog in the canvas, with h lines at most, and returns the
+// title.
+func (d *dialog) draw(c *canvas, h int) string {
+	a, w := c.a, c.w
 	if d.form != nil {
-		return box(d.form.title(), d.form.view(w), w, width, height)
+		d.form.draw(c)
+		return d.form.title()
 	}
 	if d.edit != nil {
-		return box(d.title, d.edit.view(width-4), width-4, width, height)
+		d.edit.draw(c)
+		return d.title
 	}
-	if d.body != nil {
-		w = width - 4
-	}
-	lines := append(wrap(d.question, w, height-6), strings.Repeat(" ", w))
-	yes, no := " Yes ", reverse+" No "+reset
-	if d.onYes {
-		yes, no = reverse+" Yes "+reset, " No "
-	}
-	answers := len(" Yes ") + 2 + len(" No ")
-	answer := yes + "  " + no + strings.Repeat(" ", w-answers)
-	if d.done != nil || d.search != nil {
+	c.add(wrap(d.question, w, h-4)...)
+	c.blank()
+	input := func() {
 		value := cleanCell(d.value)
 		if d.secret {
 			value = dots(d.value, w)
 		}
-		value = cutLeft(value, w-1)
-		answer = value + reverse + " " + reset + strings.Repeat(" ", max(w-1-widths.StringWidth(value), 0))
+		value = cutLeft(value, w-2)
+		c.add(th.bar + " " + value + reverse + " " + reset + th.bar + strings.Repeat(" ", max(w-2-widths.StringWidth(value), 0)) + reset)
 	}
-	title := "Confirm"
+	title := cmp.Or(d.title, "Confirm")
 	switch {
-	case d.body != nil:
-		v := d.body
-		lines = append(lines, v.view(w, max(height-len(lines)-4, 1))...)
-		if d.act == nil {
-			answer = dim + fit("up, down, pgup, pgdown: scroll   esc: close", w) + reset
-		}
-		lines = append(lines, fit("", w), answer)
-		title = d.title
-		if len(v.lines) > v.h {
-			title = fmt.Sprintf("%s  lines %d-%d of %d", d.title, v.cursor+1, v.cursor+v.h, len(v.lines))
-		}
 	case d.pick != nil:
-		title = d.title
 		if d.shown == nil {
 			d.filter()
 		}
 		if d.search != nil {
-			lines = append(lines, answer)
+			input()
+			c.blank()
 		}
-		lines = append(lines, d.list.view(len(d.shown), w, d.rows(height), true, func(i int) string { return d.items[d.shown[i]] })...)
+		d.page = max(h-len(c.lines)-2, 1)
+		n := len(d.shown)
+		page := min(d.page, max(n, 8))
+		c.zone(0, w, min(n, page), func(_, y int) tea.Cmd {
+			d.cursor = min(d.top+y, n-1)
+			return a.key(keyPress("enter"))
+		}, func(by int) tea.Cmd { d.scroll(by, n, page); return nil })
+		c.add(pad(d.list.view(n, w, page, true, func(i int) string { return " " + d.items[d.shown[i]] }), w, page)...)
+		c.blank()
+		hs := d.hints
+		if hs == nil {
+			hs = []hint{{"enter", "Select"}, {"esc", "Close"}}
+		}
+		c.keys(hs)
 	case d.done != nil:
-		title = d.title
-		fallthrough
+		input()
+		c.blank()
+		c.keys([]hint{{"enter", "OK"}, {"esc", "Cancel"}})
 	default:
-		lines = append(lines, answer)
+		if v := d.body; v != nil {
+			rows := max(h-len(c.lines)-2, 1)
+			scroll := func(by int) tea.Cmd { v.move(by); return nil }
+			c.zone(0, w, rows, nil, scroll)
+			c.add(v.view(w, rows)...)
+			c.blank()
+			if len(v.lines) > v.h {
+				title = fmt.Sprintf("%s  lines %d-%d of %d", d.title, v.cursor+1, v.cursor+v.h, len(v.lines))
+			}
+			if d.act == nil {
+				c.keys([]hint{{"up", "Up"}, {"down", "Down"}, {"pgup", "Page up"}, {"pgdown", "Page down"}, {"esc", "Close"}})
+				return title
+			}
+		}
+		button := func(x int, text, k string, on bool) string {
+			c.zone(x, len(text), 1, func(int, int) tea.Cmd { return a.key(keyPress(k)) }, nil)
+			if on {
+				return paint(th.selected, text)
+			}
+			return paint(th.barButton, text)
+		}
+		const yes, no = "  Yes  ", "  No  "
+		line := button(0, yes, "y", d.onYes) + "  " + button(len(yes)+2, no, "n", !d.onYes)
+		c.add(line + strings.Repeat(" ", w-len(yes)-2-len(no)))
 	}
-	return box(title, lines, w, width, height)
-}
-
-// box draws a frame around lines of w columns in the middle of the screen.
-func box(title string, lines []string, w, width, height int) string {
-	indent := strings.Repeat(" ", (width-w-2)/2)
-	rows := frame(title, w+2, len(lines)+2, true, lines)
-	return strings.Repeat("\n", max((height-len(rows))/2, 0)) + indent + strings.Join(rows, "\n"+indent)
+	return title
 }
 
 // dots hides a password in w columns at most.

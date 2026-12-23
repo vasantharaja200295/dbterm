@@ -290,7 +290,7 @@ func TestRunKeys(t *testing.T) {
 	if !tb.Dirty() {
 		t.Error("f5 saves the file")
 	}
-	for _, panel := range []string{"alt+1", "alt+2", "alt+4"} {
+	for _, panel := range []string{"alt+2", "alt+1", "alt+4"} {
 		send(a, panel, "ctrl+r", "ctrl+l", "f5", "ctrl+enter")
 		if a.dialog != nil {
 			t.Fatal(dialogText(a))
@@ -358,7 +358,7 @@ func TestRunError(t *testing.T) {
 	// A late error does not change the active tab or the focus.
 	tb.GoTo(1)
 	_, cmd := a.Update(keyMsg("f5"))
-	send(a, "ctrl+pgup", "alt+1")
+	send(a, "ctrl+pgup", "alt+2")
 	settle(a, cmd)
 	if a.active != 0 || a.focus != filesID || line() != 5 {
 		t.Error(a.active, a.focus, line())
@@ -400,7 +400,7 @@ func TestOneRun(t *testing.T) {
 
 func TestCancelRun(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "BEGIN;\nINSERT INTO log VALUES ('a');\n" + slow + ";\nINSERT INTO log VALUES ('b')"}, "q.sql")
-	send(a, "alt+2", "enter", "alt+3") // connect
+	send(a, "alt+1", "enter", "alt+3") // connect
 	for _, keys := range [][]string{{"alt+x"}, {"alt+4", "esc"}} {
 		a.focus = editorID
 		a.tab().GoTo(1)
@@ -511,7 +511,7 @@ func TestConnOrder(t *testing.T) {
 	conn("local")
 	send(a, "ctrl+t", "down", "enter")
 	conn("other")
-	shows(t, a, "Schema other (sqlite)")
+	shows(t, a, "SCHEMA  other (sq")
 	send(a, "f5")
 	if logged(t, a, "local") != "" || logged(t, a, "other") != "a" {
 		t.Error("the run is not on the picked connection")
@@ -540,7 +540,7 @@ func TestConnOrder(t *testing.T) {
 		a.tab().SetText(comment + "\n" + text)
 		before := fmt.Sprint(a.choices, a.picked)
 		send(a, "ctrl+t")
-		shows(t, a, "local (sqlite)", "a add")
+		shows(t, a, "local (sqlite)", "a  Add")
 		send(a, "down", "enter")
 		if a.msg != want || a.dialog != nil || a.current() != "" || fmt.Sprint(a.choices, a.picked) != before {
 			t.Errorf("%s: %q %q %v", comment, a.msg, a.current(), a.choices)
@@ -624,7 +624,7 @@ func TestRowGoesTo(t *testing.T) {
 				t.Errorf("status %q", got)
 			}
 			if c.want == "" {
-				hides(t, a, "Schema local", "Schema other")
+				hides(t, a, "SCHEMA  local", "SCHEMA  other")
 			}
 			runs := 0
 			for name, run := range map[string]func(){
@@ -638,7 +638,7 @@ func TestRowGoesTo(t *testing.T) {
 					send(a, "ctrl+r")
 				},
 				"disk": func() {
-					if send(a, "alt+1", "r"); a.dialog != nil {
+					if send(a, "alt+2", "r"); a.dialog != nil {
 						send(a, "y")
 					}
 				},
@@ -716,14 +716,14 @@ func TestTwoConnections(t *testing.T) {
 	a := runApp(t, map[string]string{
 		"l.sql": "SELECT 'L' || 77", "o.sql": "-- @conn other\nSELECT 'O' || 77"}, "l.sql", "o.sql")
 	send(a, "f5", "ctrl+pgup", "f5")
-	shows(t, a, "Schema local", "users", "L77")
-	hides(t, a, "invoices", "O77", "Schema other")
+	shows(t, a, "SCHEMA  local", "users", "L77")
+	hides(t, a, "invoices", "O77", "SCHEMA  other")
 	send(a, "ctrl+pgdown")
-	shows(t, a, "Schema other", "invoices", "O77")
+	shows(t, a, "SCHEMA  other", "invoices", "O77")
 	hides(t, a, "users", "L77")
 
 	// A table view stays with its connection.
-	send(a, "alt+2", "down", "enter")
+	send(a, "alt+1", "down", "enter")
 	shows(t, a, "Results  invoices")
 	send(a, "ctrl+pgup")
 	shows(t, a, "L77")
@@ -815,7 +815,7 @@ func TestCancelTable(t *testing.T) {
 		shows(t, a, "loading…")
 		send(a, k)
 		settle(a, load)
-		shows(t, a, "Cancelled", "Press enter to try again")
+		shows(t, a, "Cancelled", "press enter to try again")
 		hides(t, a, "loading…", "context canceled")
 		send(a, "enter")
 		if n := len(a.view().grid.res.Rows); n != 1 || a.view().table.err != "" {
@@ -825,7 +825,7 @@ func TestCancelTable(t *testing.T) {
 
 	// The next page stops too, and the rows stay.
 	a := start(t, load(t, t.TempDir()), "", ordersDB(t))
-	send(a, "alt+2", "enter", "down", "enter", "alt+4")
+	send(a, "alt+1", "enter", "down", "enter", "alt+4")
 	_, page := a.Update(keyMsg("ctrl+end"))
 	send(a, "alt+x")
 	settle(a, page)
@@ -840,7 +840,7 @@ func TestCancelTable(t *testing.T) {
 
 	// An active run is first. The next key stops the table.
 	a = runApp(t, map[string]string{"q.sql": slow}, "q.sql")
-	send(a, "alt+2", "enter", "alt+3")
+	send(a, "alt+1", "enter", "alt+3")
 	_, cmd := a.Update(keyMsg("f5"))
 	run := background(cmd)
 	page = a.openTable("local", "", "users")
@@ -858,12 +858,12 @@ func TestCancelTable(t *testing.T) {
 
 func TestLateSchema(t *testing.T) {
 	a := runApp(t, map[string]string{"l.sql": "", "o.sql": "-- @conn other"}, "l.sql", "o.sql")
-	_, late := a.Update(keyMsg("alt+2"))
+	_, late := a.Update(keyMsg("alt+1"))
 	settle(a, late)
 	_, late = a.Update(keyMsg("enter"))
 	send(a, "ctrl+pgup", "enter")
 	settle(a, late)
-	shows(t, a, "Schema local", "users")
+	shows(t, a, "SCHEMA  local", "users")
 	hides(t, a, "invoices")
 }
 
@@ -871,7 +871,7 @@ func TestRunFromFiles(t *testing.T) {
 	seed := "INSERT INTO log VALUES ('1');\nINSERT INTO log VALUES ('2');\nINSERT INTO log VALUES ('3');"
 	a := runApp(t, map[string]string{"seed.sql": seed}, "seed.sql")
 	path := filepath.Join(a.w.Root, "seed.sql")
-	send(a, "alt+1", "r")
+	send(a, "alt+2", "r")
 	if got := dialogText(a); got != "Run seed.sql on local? It has 3 statements." {
 		t.Fatal(got)
 	}
@@ -928,7 +928,7 @@ func TestRunFromFiles(t *testing.T) {
 		t.Fatal(got)
 	}
 	// "other" is current, so the panels do not show the run.
-	shows(t, a, "Schema other", "local: Statement 2, line 3:")
+	shows(t, a, "SCHEMA  other", "local: Statement 2, line 3:")
 
 	write(t, path, "-- @conn nope\nSELECT 1")
 	send(a, "r")
@@ -1012,7 +1012,7 @@ func TestQuitAsks(t *testing.T) {
 
 func TestSchemaLoadsAgain(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "CREATE TABLE aaa (i)"}, "q.sql")
-	send(a, "alt+2", "enter", "down", "down", "right", "down", "down") // open users, go to its last column
+	send(a, "alt+1", "enter", "down", "down", "right", "down", "down") // open users, go to its last column
 	node := func() string { s := a.view(); return s.schema.rows()[s.schema.cursor].text }
 	if node() != "name TEXT" {
 		t.Fatal(node())
@@ -1041,7 +1041,7 @@ func TestSchemaLoadsAgain(t *testing.T) {
 
 	run("CREATE INDEX by_name ON users (name)")
 	for node() != "by_name (name)" {
-		send(a, "alt+2", "down", "alt+3")
+		send(a, "alt+1", "down", "alt+3")
 	}
 	run("ALTER TABLE users ADD COLUMN zip TEXT")
 	if tree("zip TEXT", ""); node() != "by_name (name)" {
@@ -1049,9 +1049,9 @@ func TestSchemaLoadsAgain(t *testing.T) {
 	}
 
 	// An open table in a closed group also loads again.
-	send(a, "alt+2", "home", "enter", "alt+3")
+	send(a, "alt+1", "home", "enter", "alt+3")
 	run("ALTER TABLE users ADD COLUMN town TEXT")
-	send(a, "alt+2", "home", "enter", "alt+3")
+	send(a, "alt+1", "home", "enter", "alt+3")
 	tree("town TEXT", "Loading")
 
 	// Another connection sees the table only after the commit.
@@ -1066,14 +1066,14 @@ func TestSchemaLoadsAgain(t *testing.T) {
 
 func TestTableAndRun(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "SELECT 1234 + 1"}, "q.sql")
-	send(a, "alt+2", "enter", "down", "down")
+	send(a, "alt+1", "enter", "down", "down")
 	_, page := a.Update(keyMsg("enter")) // the table users
 	late := page()
 	send(a, "alt+3", "f5")
 	a.Update(late)
 	shows(t, a, "1235", "1/1")
 	hides(t, a, "Asha")
-	send(a, "alt+2")
+	send(a, "alt+1")
 	_, page = a.Update(keyMsg("enter"))
 	send(a, "alt+3", "f5")
 	if err := payload(page()).(pageMsg).result.Err; !errors.Is(err, context.Canceled) {
@@ -1082,7 +1082,7 @@ func TestTableAndRun(t *testing.T) {
 
 	// The table is newer than the run.
 	_, run := a.Update(keyMsg("f5"))
-	send(a, "alt+2", "enter")
+	send(a, "alt+1", "enter")
 	settle(a, run)
 	shows(t, a, "Asha", "Results  users")
 	hides(t, a, "1235")
@@ -1151,7 +1151,7 @@ func TestChoiceOfTwoPaths(t *testing.T) {
 	}
 	question := func(name string) string {
 		t.Helper()
-		send(a, "alt+1", "home")
+		send(a, "alt+2", "home")
 		for a.files.rows()[a.files.cursor].path != name {
 			send(a, "down")
 		}
@@ -1188,7 +1188,7 @@ func TestCursorLeavesGoneNode(t *testing.T) {
 		{"zeta", "ALTER TABLE users ADD COLUMN age INTEGER; DROP TABLE log", "zeta"},
 	} {
 		a := runApp(t, map[string]string{"q.sql": "CREATE TABLE zeta (i); CREATE VIEW seen AS SELECT 1 AS i; CREATE INDEX by_id ON users (id)"}, "q.sql")
-		send(a, "f5", "alt+2")
+		send(a, "f5", "alt+1")
 		node := func() string { a.View(); s := &a.view().schema; return s.rows()[s.cursor].text }
 		find := func(want string) {
 			send(a, "home")
@@ -1217,7 +1217,7 @@ func TestStartMessage(t *testing.T) {
 		_, cmd := a.Update(keyMsg("y"))
 		return cmd
 	}
-	send(a, "alt+1", "home", "down", "r")
+	send(a, "alt+2", "home", "down", "r")
 	cmd := begin()
 	if a.msg != "Running seed.sql on other" {
 		t.Error(a.msg)
@@ -1251,7 +1251,7 @@ func TestStartMessage(t *testing.T) {
 	send(a, "ctrl+pgup", "alt+3")
 	_, cmd = a.Update(keyMsg("f5"))
 	end = background(cmd)
-	send(a, "ctrl+pgdown", "alt+1", "home", "down", "r")
+	send(a, "ctrl+pgdown", "alt+2", "home", "down", "r")
 	a.conns["other"].run.cancel()
 	finish(t, a, end)
 	cmd = begin()
@@ -1275,7 +1275,7 @@ func TestRenderReadsTextOnce(t *testing.T) {
 		return float64(after.TotalAlloc - before.TotalAlloc)
 	}
 	a.render()
-	draw, title := bytes(func() { a.render() }), bytes(func() { a.editorTitle(71) }) // the title compares the text
+	draw, title := bytes(func() { a.render() }), bytes(func() { a.tabBar(a.areas()) }) // the tabs compare the text
 	if times := (draw - title) / bytes(func() { a.tab().Text() }); times > 1.5 {
 		t.Errorf("a draw builds the text %.1f times for the connection", times)
 	}
@@ -1284,7 +1284,7 @@ func TestRenderReadsTextOnce(t *testing.T) {
 // The database can save a write that the user cancels.
 func TestCancelledWriteText(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "SELECT 1; INSERT INTO log " + sqliteSlowRows}, "q.sql")
-	send(a, "alt+2", "enter", "alt+3") // the run needs an open connection
+	send(a, "alt+1", "enter", "alt+3") // the run needs an open connection
 	_, cmd := a.Update(keyMsg("f5"))
 	run := background(cmd)
 	time.Sleep(200 * time.Millisecond)
@@ -1297,7 +1297,7 @@ const sqliteSlowRows = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FR
 
 func TestRolledBackText(t *testing.T) {
 	a := runApp(t, map[string]string{"q.sql": "BEGIN; INSERT INTO log " + sqliteSlowRows}, "q.sql")
-	send(a, "alt+2", "enter", "alt+3")
+	send(a, "alt+1", "enter", "alt+3")
 	_, cmd := a.Update(keyMsg("f5"))
 	run := background(cmd)
 	time.Sleep(200 * time.Millisecond)

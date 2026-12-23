@@ -69,14 +69,14 @@ func TestSaveKeepsBytes(t *testing.T) {
 		t.Fatal(a.focus, screen(a))
 	}
 	typeText(a, "x")
-	if !strings.Contains(screen(a), "q.sql*") || !strings.Contains(screen(a), "xa⇥b") {
+	if !strings.Contains(screen(a), "q.sql ●") || !strings.Contains(screen(a), "xa⇥b") {
 		t.Fatal(screen(a))
 	}
 	send(a, "ctrl+s")
 	if got := disk(t, filepath.Join(root, "q.sql")); got != "\ufeffxa\tb\r\nc\r\n" {
 		t.Fatalf("%q", got)
 	}
-	if a.tab().Dirty() || strings.Contains(screen(a), "q.sql*") {
+	if a.tab().Dirty() || strings.Contains(screen(a), "q.sql ●") {
 		t.Error("dirty after the save")
 	}
 }
@@ -563,11 +563,11 @@ func TestOneTabForOneFile(t *testing.T) {
 	if len(a.tabs) != 2 {
 		t.Fatal(len(a.tabs))
 	}
-	if !strings.Contains(screen(a), "▸q.sql │ d/q.sql") {
+	if a.active != 0 || !strings.Contains(screen(a), " q.sql ✕   d/q.sql ✕") {
 		t.Fatal(screen(a))
 	}
 	send(a, "ctrl+pgdown")
-	if !strings.Contains(screen(a), "q.sql │ ▸d/q.sql") {
+	if a.active != 1 || !strings.Contains(screen(a), " q.sql ✕   d/q.sql ✕") {
 		t.Fatal(screen(a))
 	}
 	send(a, "ctrl+pgdown")
@@ -584,7 +584,7 @@ func TestOneTabForOneFile(t *testing.T) {
 func TestOpenReadsChangedFile(t *testing.T) {
 	a, root := editorApp(t, "q.sql", map[string]string{"q.sql": "a\nb\nc\nd"})
 	path := filepath.Join(root, "q.sql")
-	open := func() { a.msg = ""; send(a, "alt+1", "enter") }
+	open := func() { a.msg = ""; send(a, "alt+2", "enter") }
 	send(a, "x", "ctrl+z") // there is a redo step
 	a.tab().GoTo(3)
 	open() // the same text
@@ -701,7 +701,7 @@ func TestEditorWidths(t *testing.T) {
 			for i := range 8 {
 				send(a, "ctrl+pgdown")
 				got := screen(a)
-				if !strings.Contains(got, "▸"+a.label(a.active)) {
+				if !strings.Contains(a.View().Content, th.tabOn+" "+a.label(a.active)) {
 					t.Fatal("the active tab is not visible", got)
 				}
 				for _, line := range strings.Split(got, "\n") {
