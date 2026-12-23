@@ -117,11 +117,11 @@ The app connects to the current connection when it opens a workspace, and when t
 ### The text must stay the same
 
 - The app keeps the line endings (LF or CRLF) and the byte order mark of the file.
-- The text area changes tabs to spaces. The app shows each tab as `⇥` and changes it back when it saves or runs.
+- The text area changes tabs to spaces. The app shows each tab as `→ ` (it holds the character `⿻`) and changes it back when it saves or runs.
 - A save writes a temporary file, and then renames it over the original.
 - If another program changed the file, the app asks before it replaces the file.
 - If the user opens a file again that has a tab, the app reads it again. A clean tab gets the new text and a new undo history. A tab with unsaved text stays, and a message tells that the file is different.
-- Some files cannot stay exact in the editor. The limit is 10,000 lines, valid UTF-8, one line-ending style, and no `⇥` in the text.
+- Some files cannot stay exact in the editor. The limit is 10,000 lines, valid UTF-8, one line-ending style, and no `⿻` in the text.
 - The app does not open those files for edits. The user can still run them as a file.
 
 ### Connection of a file
@@ -215,7 +215,7 @@ It supports the MySQL `DELIMITER` command.
 - `enter` on a table opens its data. `i` opens its structure: columns, types, null rule, default, keys and indexes.
 - NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
 - Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
-- The grid has lines between the columns. The user can drag a line, or press `-` and `+`, to change the width. The width stays for the next result with the same columns.
+- The grid is a closed box with lines between the columns. Nothing is drawn after its right line. A panel of less than 6 lines has no top and bottom line. The user can drag a line, or press `-` and `+`, to change the width. The width stays for the next result with the same columns.
 - `enter` on a cell opens the full value. `y` copies the cell.
 - `x` exports the result to CSV or JSON. If the last result of a run is a `SELECT` that is not complete, the app runs it again without the row limit. For other results, it exports the rows that it has.
 - The SQLite driver changes the text of date columns. The table view reads these columns with `CAST(... AS TEXT)` to show the stored text. Results of user SQL show the driver format.

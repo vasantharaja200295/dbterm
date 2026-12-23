@@ -17,7 +17,9 @@ const bom = "\ufeff"
 
 // The limits of the text area that shows a file.
 const (
-	TabMark  = '⇥'   // the editor shows a tab as this character
+	// TabMark is a tab in the editor. The text area measures it as two columns,
+	// and the editor draws an arrow and a space in its place.
+	TabMark  = '⿻'
 	MaxLines = 10000 // the row limit of the Bubbles text area
 )
 
@@ -75,7 +77,7 @@ func editBlock(s string) string {
 	for _, r := range s {
 		switch {
 		case r == TabMark:
-			return "the file contains the ⇥ character"
+			return "the file contains the ⿻ character"
 		case r == utf8.RuneError || unicode.IsControl(r) && !strings.ContainsRune("\t\r\n", r):
 			return fmt.Sprintf("the file contains the character %U", r)
 		}

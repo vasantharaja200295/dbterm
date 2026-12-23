@@ -80,6 +80,7 @@ type grid struct {
 	free      bool // the wheel moved the rows, so the cursor can be out of view
 	markW     int  // the columns before the first cell, from the last draw
 	page      int  // the visible rows, from the last draw
+	headH     int  // the lines above the first row, from the last draw
 
 	// The widths that the user set, by column. They stay for the next result
 	// with the same column names.
@@ -218,8 +219,8 @@ func (g *grid) scroll(by int) (end bool) {
 
 // cellAt returns the cell at a position of the last draw.
 func (g *grid) cellAt(x, y int) (row, col int, ok bool) {
-	row = g.top + y - headerH
-	if y < headerH || row >= g.pending.count() || len(g.widths) == 0 {
+	row = g.top + y - g.headH
+	if y < g.headH || row >= g.pending.count() || len(g.widths) == 0 {
 		return 0, 0, false
 	}
 	x -= g.markW
@@ -267,9 +268,6 @@ const (
 	noMark      = "  "
 )
 
-// headerH is the height of the header: the names, and the line below them.
-const headerH = 2
-
 // View draws the header and the rows in h lines of exactly w columns.
 func (g *grid) View(w, h int) string {
 	if h <= 0 {
@@ -277,14 +275,23 @@ func (g *grid) View(w, h int) string {
 	}
 	lines := make([]string, 0, h)
 	p := &g.pending
-	marks := p.Count() > 0 && w > len(noMark) // the first columns show new and deleted rows
-	g.markW = 0
-	if marks {
-		g.markW = len(noMark)
-		w -= g.markW
+	full, closed := w, h >= 6 // a low panel has no line at the top and at the bottom
+	marks, side := "", ""     // the columns before the first cell
+	if p.Count() > 0 && w > len(noMark) {
+		marks = noMark // for new and deleted rows
 	}
+	if w > 10 {
+		side = "│ "
+	}
+	g.markW = len(marks) + widths.StringWidth(side)
+	w -= g.markW
+	rows := h - 2 // the names, and the line below them
+	g.headH = 2
+	if closed {
+		rows, g.headH = h-4, 3
+	}
+	rows = max(rows, 1)
 	// Keep the cursor visible.
-	rows := max(h-headerH, 1)
 	g.page = rows
 	if g.free {
 		g.top = max(min(g.top, p.count()-rows), 0)
@@ -293,7 +300,7 @@ func (g *grid) View(w, h int) string {
 	}
 	g.left = min(g.left, g.col)
 	for g.left < g.col {
-		need := -gapW
+		need := -1 // no space after the last line
 		for i := g.left; i <= g.col; i++ {
 			need += g.colW(i) + gapW
 		}
@@ -307,16 +314,13 @@ func (g *grid) View(w, h int) string {
 	// tells if the cell is changed. base is the style of the full row.
 	line := func(base, mark string, value func(i int) (string, string, bool)) string {
 		var b strings.Builder
-		b.WriteString(base)
-		if marks {
+		if marks != "" {
 			b.WriteString(mark)
 		}
+		b.WriteString(base + th.border + side + reset)
 		used := 0
 		for i := g.left; i < len(g.widths) && used < w; i++ {
 			cw := min(g.colW(i), w-used)
-			if cw <= 0 {
-				break
-			}
 			text, style, changed := value(i)
 			switch {
 			case !changed:
@@ -329,28 +333,26 @@ func (g *grid) View(w, h int) string {
 			if style != "" {
 				text = style + text + reset + base
 			}
-			b.WriteString(text)
+			b.WriteString(base + text)
 			used += cw
 			// Each column has a line at its right side, also the last one, so
 			// that the user can move it.
-			gap := []rune(colGap)[:min(gapW, w-used)]
-			b.WriteString(th.border + string(gap) + reset + base)
+			gap := []rune(colGap)
+			if i == len(g.widths)-1 {
+				gap = gap[:gapW-1]
+			}
+			gap = gap[:min(len(gap), w-used)]
+			b.WriteString(th.border + string(gap) + reset)
 			used += len(gap)
 		}
-		b.WriteString(strings.Repeat(" ", max(w-used, 0)))
-		if base != "" {
-			b.WriteString(reset)
-		}
-		return b.String()
+		return b.String() + strings.Repeat(" ", max(w-used, 0))
 	}
-
-	if len(g.res.Columns) > 0 {
-		lines = append(lines, line(th.header, noMark, func(i int) (string, string, bool) { return g.res.Columns[i], "", false }))
-	}
-	// rule draws a line across the columns, below the names and below the rows.
-	rule := func(joint, end string) {
+	// rule draws a line across all columns.
+	rule := func(start, joint, end string) {
 		var b strings.Builder
-		b.WriteString(strings.Repeat("─", g.markW))
+		if side != "" {
+			b.WriteString(start + "─")
+		}
 		for i := g.left; i < len(g.widths); i++ {
 			b.WriteString(strings.Repeat("─", g.colW(i)+1))
 			if i == len(g.widths)-1 {
@@ -359,14 +361,21 @@ func (g *grid) View(w, h int) string {
 				b.WriteString(joint + "─")
 			}
 		}
-		line, full := []rune(b.String()), w+g.markW
-		line = line[:min(len(line), full)]
-		lines = append(lines, paint(th.border, string(line))+strings.Repeat(" ", full-len(line)))
+		line, free := []rune(b.String()), full-len(marks)
+		line = line[:min(len(line), free)]
+		lines = append(lines, marks+paint(th.border, string(line))+strings.Repeat(" ", free-len(line)))
 	}
-	if len(g.res.Columns) > 0 && len(lines) < h {
-		rule("┼", "┤")
+
+	if len(g.res.Columns) > 0 {
+		if closed {
+			rule("┌", "┬", "┐")
+		}
+		lines = append(lines, line(th.header, noMark, func(i int) (string, string, bool) { return g.res.Columns[i], "", false }))
+		if len(lines) < h && p.count() > 0 {
+			rule("├", "┼", "┤")
+		}
 	}
-	for r := g.top; r < p.count() && len(lines) < h; r++ {
+	for r := g.top; r < min(p.count(), g.top+rows) && len(lines) < h; r++ {
 		mark := noMark
 		switch {
 		case r >= len(p.rows):
@@ -396,17 +405,14 @@ func (g *grid) View(w, h int) string {
 			return text, style, p.changed(r, i)
 		}))
 	}
-	if len(g.res.Columns) > 0 && p.count() > 0 && len(lines) < h {
-		rule("┴", "┘")
-	}
-	if marks {
-		w += len(noMark)
+	if len(g.res.Columns) > 0 && len(lines) < h {
+		rule("└", "┴", "┘")
 	}
 	if len(g.res.Columns) > 0 && p.count() == 0 && len(lines) < h {
-		lines = append(lines, fit("No rows", w))
+		lines = append(lines, fit("No rows", full))
 	}
 	for len(lines) < h {
-		lines = append(lines, strings.Repeat(" ", max(w, 0)))
+		lines = append(lines, strings.Repeat(" ", max(full, 0)))
 	}
 	return strings.Join(lines, "\n")
 }

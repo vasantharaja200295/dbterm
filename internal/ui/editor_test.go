@@ -69,7 +69,7 @@ func TestSaveKeepsBytes(t *testing.T) {
 		t.Fatal(a.focus, screen(a))
 	}
 	typeText(a, "x")
-	if !strings.Contains(screen(a), "q.sql ●") || !strings.Contains(screen(a), "xa⇥b") {
+	if !strings.Contains(screen(a), "q.sql ●") || !strings.Contains(screen(a), "xa→ b") {
 		t.Fatal(screen(a))
 	}
 	send(a, "ctrl+s")
@@ -147,7 +147,7 @@ func TestPaste(t *testing.T) {
 	if tb.Text() != "a\nb\nc\tdz" {
 		t.Fatalf("%q", tb.Text())
 	}
-	for _, bad := range []string{"⇥", "\x1b[2J", "\ufffd", "\xff", "\u0085"} {
+	for _, bad := range []string{"⿻", "\x1b[2J", "\ufffd", "\xff", "\u0085"} {
 		a.msg = ""
 		send(a, "ctrl+g")
 		a.Update(tea.PasteMsg{Content: "ok" + bad})
@@ -156,7 +156,7 @@ func TestPaste(t *testing.T) {
 		}
 	}
 	a.msg = ""
-	send(a, "⇥")
+	send(a, "⿻")
 	if tb.Text() != "a\nb\nc\tdz" || a.msg == "" {
 		t.Fatalf("typed: %q %q", tb.Text(), a.msg)
 	}
@@ -764,5 +764,27 @@ func TestWordKeyAcrossEmptyLines(t *testing.T) {
 	}
 	if few, many := keys(2), keys(100); few == 0 || many != few {
 		t.Errorf("%d updates across 100 lines, %d across 2 lines", many, few)
+	}
+}
+
+// A tab has a space after its arrow. The click, the wrap and the cursor use the
+// same width.
+func TestTabSpace(t *testing.T) {
+	a := editApp(t)
+	tb := a.tab()
+	tb.SetText("\tid\tuuid,\n" + strings.Repeat("\tab", 80))
+	exactSize(t, a)
+	x, y := find(t, a, "→ id→ uuid,")
+	for col, want := range map[int]int{0: 0, 2: 1, 3: 2, 4: 3, 6: 4, 9: 7} {
+		clickAt(a, x+col, y)
+		if got := tb.ta.Column(); tb.ta.Line() != 0 || got != want {
+			t.Errorf("click at %d: column %d, want %d", col, got, want)
+		}
+	}
+	if n := strings.Count(screen(a), "→"); n != 82 { // two are in the first line
+		t.Error("the wrap loses text", n)
+	}
+	if tb.Text() != "\tid\tuuid,\n"+strings.Repeat("\tab", 80) {
+		t.Error("the text changed")
 	}
 }

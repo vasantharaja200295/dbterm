@@ -255,7 +255,7 @@ func TestAddAndDelete(t *testing.T) {
 	}
 	edit(a, 3, 1, "Zoe")
 	edit(a, 1, 2, "sent")
-	shows(t, a, "- 101", "+ default", "Zoe", "sent *", "3 changes")
+	shows(t, a, "- │ 101", "+ │ default", "Zoe", "sent *", "3 changes")
 	at(a, 0, 2)
 	send(a, "e")
 	if a.dialog != nil || changes(a) != 3 {
@@ -367,14 +367,14 @@ func TestExactText(t *testing.T) {
 	clip.text, clip.err = "c\td", nil
 	send(a, "e", "ctrl+v")
 	paste(a, "\x07")
-	shows(t, a, "c⇥d", "No change: the text has a character")
+	shows(t, a, "c→ d", "No change: the text has a character")
 	send(a, "enter")
 	if c := a.view().grid.pending.Changes()[0].New["note"]; c.Text != "c\td" {
 		t.Errorf("%q", c.Text)
 	}
 
 	// The editor cannot keep these values.
-	bad := []string{"a\r\nb", "a⇥b", "a\x01b", "a\xffb", strings.Repeat("\n", maxLines),
+	bad := []string{"a\r\nb", "a⿻b", "a\x01b", "a\xffb", strings.Repeat("\n", maxLines),
 		strings.Repeat("x\n", maxCellEdit/2+1), strings.Repeat("x", 16<<10+1), "a\n" + strings.Repeat("x", 16<<10+1) + "\nb"}
 	res := db.Result{SQL: "SELECT 1", Columns: a.view().grid.res.Columns}
 	for i, s := range bad {
@@ -1354,7 +1354,7 @@ func TestStatusMarks(t *testing.T) {
 	edit(a, 3, 1, "Zoe")
 	at(a, 2, 0)
 	send(a, "d")
-	shows(t, a, "3 changes", "sent *", "- 103", "+ default")
+	shows(t, a, "3 changes", "sent *", "- │ 103", "+ │ default")
 	t.Log("\n" + screen(a))
 	send(a, "w")
 	t.Log("\n" + screen(a))

@@ -165,7 +165,7 @@ func TestMouseText(t *testing.T) {
 	if got := a.tab().Offset(); got != len(a.tab().Text()) {
 		t.Error(got)
 	}
-	dragTo(a, x+7, y, x+4, y+1)
+	dragTo(a, x+7, y, x+5, y+1) // a tab has two columns
 	if got := a.tab().Selection(); got != "one,\n\ttwo" {
 		t.Errorf("%q", got)
 	}

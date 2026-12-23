@@ -82,8 +82,8 @@ func TestColumnWidth(t *testing.T) {
 	rows(a, "orders")
 	g := &a.view().grid
 	screen(a)
-	x, y := a.areas().grid.x+g.markW+g.colW(0)+gapW, a.areas().grid.y
-	line := x + g.colW(1) + 1 // the line after the column
+	x, y := a.areas().grid.x+g.markW+g.colW(0)+gapW, a.areas().grid.y+g.headH-2 // the names
+	line := x + g.colW(1) + 1                                                   // the line after the column
 	if got := strings.Split(screen(a), "\n"); []rune(got[y])[line] != '│' || []rune(got[y+1])[line] != '┼' || []rune(got[y+2])[line] != '│' {
 		t.Fatal("no grid", screen(a))
 	}
@@ -102,7 +102,7 @@ func TestColumnWidth(t *testing.T) {
 	// A double click fits the full value, also a long one.
 	edit(a, 0, 1, strings.Repeat("long ", 20))
 	screen(a) // the marks of the change take two columns
-	line = x + g.markW + g.colW(1) + 1
+	line = x + len(noMark) + g.colW(1) + 1
 	clickAt(a, line, y)
 	a.Update(tea.MouseClickMsg{X: line, Y: y, Button: tea.MouseLeft})
 	if g.colW(1) < 100 {
@@ -125,5 +125,41 @@ func TestColumnWidth(t *testing.T) {
 	rows(a, "customers")
 	if len(g.set) != 0 {
 		t.Error("a different table has the width", g.set)
+	}
+}
+
+// The grid is a closed box, and nothing is drawn after its right line.
+func TestGridBox(t *testing.T) {
+	r := db.Result{Columns: []string{"id", "name"}, Rows: [][]db.Cell{{{Text: "1"}, {Text: "Asha"}}, {{Text: "2"}, {Text: "Ravi"}}}}
+	draw := func(g *grid, h int) string {
+		var out []string
+		for _, l := range strings.Split(g.View(24, h), "\n") {
+			if i := strings.LastIndex(l, "│"); i >= 0 && strings.Contains(l[i:], "\x1b[48") {
+				t.Errorf("a color after the grid: %q", l)
+			}
+			out = append(out, strings.TrimRight(ansi.Strip(l), " "))
+		}
+		return strings.TrimRight(strings.Join(out, "\n"), "\n")
+	}
+	var g grid
+	g.SetResult(r)
+	g.widths = []int{2, 4}
+	if got, want := draw(&g, 9), "┌────┬──────┐\n│ id │ name │\n├────┼──────┤\n│ 1  │ Asha │\n│ 2  │ Ravi │\n└────┴──────┘"; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	// The box is also closed if there are more rows.
+	for range 20 {
+		r.Rows = append(r.Rows, r.Rows[0])
+	}
+	g.SetResult(r)
+	g.widths = []int{2, 4}
+	if got := draw(&g, 9); strings.Count(got, "\n") != 8 || !strings.HasSuffix(got, "└────┴──────┘") {
+		t.Error(got)
+	}
+	r.Rows = nil
+	g.SetResult(r)
+	g.widths = []int{2, 4}
+	if got, want := draw(&g, 9), "┌────┬──────┐\n│ id │ name │\n└────┴──────┘\nNo rows"; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }

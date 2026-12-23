@@ -26,6 +26,7 @@ import (
 
 const (
 	tabMark      = string(workspace.TabMark)
+	tabDrawn     = "→ " // as wide as tabMark
 	maxLines     = workspace.MaxLines
 	maxUndo      = 200
 	maxUndoBytes = 32 << 20
@@ -42,7 +43,7 @@ type snapshot struct {
 	offset int
 }
 
-// tab is one open file. The text area holds the text with ⇥ for each tab.
+// tab is one open file. The text area holds the text with ⿻ for each tab.
 type tab struct {
 	ta         textarea.Model
 	file       *workspace.File
@@ -89,7 +90,7 @@ func newTab(f *workspace.File) *tab {
 		Cursor: textarea.CursorStyle{Color: lipgloss.Color("7")}}) // no blink
 	ta.KeyMap.Paste.SetEnabled(false)                      // the app pastes, so it can check the text
 	ta.KeyMap.TransposeCharacterBackward.SetEnabled(false) // ctrl+t is an app key
-	ta.KeyMap.CopySelection.SetEnabled(false)              // it would copy ⇥ for each tab
+	ta.KeyMap.CopySelection.SetEnabled(false)              // it would copy ⿻ for each tab
 	// These edit text, and a user of a normal editor does not expect that.
 	for _, b := range []*key.Binding{&ta.KeyMap.UppercaseWordForward, &ta.KeyMap.LowercaseWordForward,
 		&ta.KeyMap.CapitalizeWordForward, &ta.KeyMap.DeleteAfterCursor, &ta.KeyMap.DeleteBeforeCursor} {
@@ -297,7 +298,7 @@ func readClipboard(t *tab) tea.Cmd {
 	}
 }
 
-// isSpace tells if r is between two words. ⇥ is a tab.
+// isSpace tells if r is between two words. ⿻ is a tab.
 func isSpace(r rune) bool { return unicode.IsSpace(r) || r == workspace.TabMark }
 
 func blank(line []rune) bool {
@@ -325,7 +326,7 @@ func wordEdge(line []rune, col int, forward bool) int {
 	return col
 }
 
-// The word functions of the text area do not see ⇥ as a space. The functions
+// The word functions of the text area do not see ⿻ as a space. The functions
 // below find the column, and the text area moves, selects and deletes.
 
 func (t *tab) line() []rune { return []rune(strings.Split(t.ta.Value(), "\n")[t.ta.Line()]) }
@@ -711,8 +712,11 @@ func (t *tab) row(p rowPart) string {
 		}
 		at += len(toText(cluster))
 		col = next
-		if cluster == tabMark && style == "" {
-			style = th.muted
+		if cluster == tabMark {
+			cluster = tabDrawn
+			if style == "" {
+				style = th.muted
+			}
 		}
 		put(style, cluster)
 	}

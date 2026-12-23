@@ -159,7 +159,7 @@ func TestEditBlock(t *testing.T) {
 		"mixed endings":   "a\r\nb\n",
 		"CR only":         "a\rb\r",
 		"CR with CRLF":    "a\r\r\n",
-		"tab mark":        "a⇥b",
+		"tab mark":        "a⿻b",
 		"NUL":             "a\x00b",
 		"escape":          "a\x1b[0m",
 		"form feed":       "a\fb",
