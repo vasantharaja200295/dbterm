@@ -259,6 +259,7 @@ func newCellEdit(old db.Cell, known bool) (*cellEdit, string) {
 	if t.Text() != old.Text {
 		return nil, "the value has text that the editor cannot keep exact"
 	}
+	t.set(snapshot{old.Text, len(old.Text)}) // the user adds text at the end
 	return &cellEdit{tab: t, old: old, known: known}, ""
 }
 

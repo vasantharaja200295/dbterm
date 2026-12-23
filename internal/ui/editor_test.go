@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -638,5 +639,37 @@ func TestScroll(t *testing.T) {
 	send(a, "ctrl+home")
 	if !strings.Contains(screen(a), "row1.") {
 		t.Fatal(screen(a))
+	}
+}
+
+func TestWordKeyAcrossEmptyLines(t *testing.T) {
+	lines := strings.Repeat("x\n", 950)
+	text := lines + "one" + strings.Repeat("\n", 100) + "two\n" + lines
+	a, _ := editorApp(t, "q.sql", map[string]string{"q.sql": text})
+	tb := a.tab()
+	from, to := len(lines)+len("one"), len(lines)+len("one")+100+len("two")
+	tb.set(snapshot{text, from})
+	begin := time.Now()
+	send(a, "ctrl+right")
+	if got := tb.Offset(); got != to {
+		t.Fatalf("right: %d, want %d", got, to)
+	}
+	send(a, "ctrl+left", "ctrl+left")
+	if got := tb.Offset(); got != len(lines) {
+		t.Fatalf("left: %d, want %d", got, len(lines))
+	}
+	tb.set(snapshot{text, from})
+	send(a, "ctrl+shift+right")
+	if got := tb.Selection(); got != text[from:to] {
+		t.Fatalf("select: %q", got)
+	}
+	send(a, "ctrl+shift+left")
+	if got := tb.Selection(); got != strings.Repeat("\n", 100) {
+		t.Fatalf("select back: %q", got)
+	}
+	d := time.Since(begin)
+	t.Log(d)
+	if d > 2*time.Second { // 3.7 s for one key before the change
+		t.Errorf("the word keys took %v", d)
 	}
 }

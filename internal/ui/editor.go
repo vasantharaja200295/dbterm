@@ -326,18 +326,28 @@ func (t *tab) toWord(forward, selecting bool) {
 			t.mark()
 		}
 	}
-	for {
-		line, col := t.line(), t.ta.Column()
-		if forward && t.ta.Line() < t.ta.LineCount()-1 && blank(line[col:]) {
-			t.ta.SetCursorColumn(len(line))
-		} else if !forward && t.ta.Line() > 0 && blank(line[:col]) {
-			t.ta.SetCursorColumn(0)
-		} else {
-			t.ta.SetCursorColumn(wordEdge(line, col, forward))
-			break
-		}
-		t.arrow(forward, selecting) // to the next line
+	// Find the target first. Each update of the text area draws all lines.
+	lines := strings.Split(t.ta.Value(), "\n")
+	row, col := t.ta.Line(), t.ta.Column()
+	line := []rune(lines[row])
+	for forward && row < len(lines)-1 && blank(line[col:]) {
+		row++
+		line, col = []rune(lines[row]), 0
 	}
+	for !forward && row > 0 && blank(line[:col]) {
+		row--
+		line = []rune(lines[row])
+		col = len(line)
+	}
+	// These two do not draw, and they keep the start of a selection.
+	for t.ta.Line() < row {
+		t.ta.CursorDown()
+	}
+	for t.ta.Line() > row {
+		t.ta.CursorUp()
+	}
+	t.ta.SetCursorColumn(wordEdge(line, col, forward))
+	t.shown = nil
 	if selecting {
 		t.mark()
 	} else {

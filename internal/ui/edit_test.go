@@ -353,7 +353,7 @@ func TestExactText(t *testing.T) {
 	was := a.dialog.edit.tab.Text()
 	paste(a, "a\tb\nc'")
 	send(a, "ctrl+s", "w", "y")
-	if got := inDB(t, a, "local", "SELECT note FROM orders WHERE id = 102"); got != "a\tb\nc'"+was {
+	if got := inDB(t, a, "local", "SELECT note FROM orders WHERE id = 102"); got != was+"a\tb\nc'" {
 		t.Errorf("%q", got)
 	}
 
@@ -1250,7 +1250,7 @@ func TestCopyCell(t *testing.T) {
 	send(a, "alt+4", "e")
 	paste(a, "\tx")
 	send(a, "ctrl+g", "ctrl+c", "esc")
-	if clip.text != "\txmine" {
+	if clip.text != "mine\tx" {
 		t.Errorf("%q", clip.text)
 	}
 }
@@ -1450,5 +1450,15 @@ func TestServerEdits(t *testing.T) {
 				send(a, "u", "u")
 			}
 		})
+	}
+}
+
+func TestCellEditCursorAtEnd(t *testing.T) {
+	a := editApp(t)
+	rows(a, "orders")
+	at(a, 1, 3) // two lines
+	send(a, "e", "!")
+	if got := a.dialog.edit.tab.Text(); got != "two\nlines!" {
+		t.Fatalf("%q", got)
 	}
 }
