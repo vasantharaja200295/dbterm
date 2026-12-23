@@ -166,9 +166,10 @@ func (d *DB) literal(c Column, v, old Cell) string {
 func (d *DB) statement(t Table, c Change, value, key func(Column) string) string {
 	table := d.tableName(t)
 	// A rule such as ON CONFLICT REPLACE in a SQLite table would delete a
-	// different row, or change a NULL.
+	// different row, or change a NULL. Without such a rule, OR ABORT would
+	// only replace the rules inside the triggers.
 	abort := ""
-	if d.Dialect() == sqltext.SQLite {
+	if t.conflict {
 		abort = "OR ABORT "
 	}
 	where := func() string {
@@ -322,6 +323,7 @@ func (c *appConn) write(ctx context.Context, t Table, cs []Change) error {
 	if now.View || !slices.Equal(now.Columns, t.Columns) {
 		return fmt.Errorf("The definition of the table %q changed. Load the table again", t.Name)
 	}
+	t.conflict = now.conflict
 	// This comes after the comparison, because the settings also change the
 	// text of a default value.
 	if err := d.dl.useSettings(ctx, c, t); err != nil {

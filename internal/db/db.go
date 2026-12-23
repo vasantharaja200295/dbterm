@@ -115,6 +115,8 @@ type Table struct {
 	// settings are the settings of the session that change the text of a
 	// value. They are nil for a table from Table: its values come from the pool.
 	settings []string
+	// conflict tells that the SQL of a SQLite table can have a conflict rule.
+	conflict bool
 }
 
 // Column is one column of a table.

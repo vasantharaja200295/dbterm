@@ -752,14 +752,36 @@ func TestSQLiteEdit(t *testing.T) {
 			{Kind: Insert, New: cells("k", 2, "n", "z")},
 			{Kind: Insert, New: cells("k", 3, "n", nil)},
 		} {
-			if err := d.Apply(ctx, table, []Change{c}); err == nil {
-				t.Errorf("no error for %+v", c)
+			if err := d.Apply(ctx, table, []Change{c}); err == nil || !strings.Contains(err.Error(), "constraint failed") {
+				t.Errorf("%+v: %v", c, err)
 			}
 			if r := d.Run(ctx, stmt(d.Preview(table, []Change{c})[0]), 0); r.Err == nil {
 				t.Errorf("no error for the preview %s", r.SQL)
 			}
 			want(t, d, "SELECT * FROM rule ORDER BY k", "1", "a", "x", "2", "b", "y")
 		}
+	})
+
+	t.Run("trigger with a conflict rule", func(t *testing.T) {
+		recreate(t, d, "audited", "k INTEGER PRIMARY KEY, v TEXT")
+		recreate(t, d, "audit", "k INTEGER PRIMARY KEY, v TEXT")
+		mustRun(t, d, "CREATE TRIGGER audit_u AFTER UPDATE ON audited BEGIN INSERT OR REPLACE INTO audit VALUES (1, NEW.v); END")
+		mustRun(t, d, "CREATE TRIGGER audit_i AFTER INSERT ON audited BEGIN INSERT OR REPLACE INTO audit VALUES (1, NEW.v); END")
+		mustRun(t, d, "INSERT INTO audited VALUES (1, 'a')")
+		table := tableOf(t, d, "audited")
+		cs := []Change{{Kind: Update, Key: cells("k", 1), Old: cells("v", "a"), New: cells("v", "b")}, {Kind: Insert, New: cells("k", 2, "v", "c")}}
+		for i, c := range cs {
+			mustApply(t, d, table, c)
+			want(t, d, "SELECT * FROM audit", "1", []string{"b", "c"}[i])
+		}
+		if sql := strings.Join(d.Preview(table, cs), " "); strings.Contains(sql, "ABORT") {
+			t.Errorf("preview %s", sql)
+		}
+		// Apply reads the rule again.
+		recreate(t, d, "audited", "k INTEGER PRIMARY KEY, v TEXT UNIQUE on conflict replace")
+		mustRun(t, d, "INSERT INTO audited VALUES (1, 'a'), (2, 'b')")
+		contains(t, d.Apply(ctx, table, cs[:1]), "UNIQUE constraint failed: audited.v")
+		want(t, d, "SELECT * FROM audited ORDER BY k", "1", "a", "2", "b")
 	})
 
 	t.Run("query_only", func(t *testing.T) {

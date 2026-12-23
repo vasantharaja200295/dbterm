@@ -177,8 +177,9 @@ func (sqliteDialect) table(ctx context.Context, q querier, _, name string) (Tabl
 	if len(t.Columns) == 0 {
 		return t, fmt.Errorf("table %q does not exist", name)
 	}
-	err = q.QueryRowContext(ctx, `SELECT type = 'view' FROM pragma_table_list
-		WHERE schema = 'main' AND name = ? COLLATE NOCASE`, name).Scan(&t.View)
+	err = q.QueryRowContext(ctx, `SELECT type = 'view',
+			EXISTS (SELECT 1 FROM main.sqlite_master m WHERE m.type = 'table' AND m.name = l.name AND m.sql LIKE '%conflict%')
+		FROM pragma_table_list l WHERE schema = 'main' AND name = ? COLLATE NOCASE`, name).Scan(&t.View, &t.conflict)
 	if err != nil {
 		return t, err
 	}
