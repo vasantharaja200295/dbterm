@@ -730,7 +730,7 @@ func (a *App) quitReasons() []string {
 	} else if len(names) > 1 {
 		out = append(out, fmt.Sprintf("Unsaved text in %d files will be lost.", len(names)))
 	}
-	var open, active, writes []string
+	var open, active, writes, exports []string
 	for _, name := range slices.Sorted(maps.Keys(a.conns)) {
 		s := a.conns[name]
 		if lost := a.lost(name); lost != "" {
@@ -741,6 +741,9 @@ func (a *App) quitReasons() []string {
 		}
 		if s.db != nil && s.db.TxOpen() {
 			open = append(open, name)
+		}
+		if s.export != nil {
+			exports = append(exports, name)
 		}
 		if s.running() {
 			active = append(active, name)
@@ -754,6 +757,9 @@ func (a *App) quitReasons() []string {
 	}
 	if len(active) > 0 {
 		out = append(out, "The active query on "+strings.Join(active, ", ")+" will stop.")
+	}
+	if len(exports) > 0 {
+		out = append(out, "The export on "+strings.Join(exports, ", ")+" will stop.")
 	}
 	return out
 }

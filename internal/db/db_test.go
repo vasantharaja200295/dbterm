@@ -267,6 +267,8 @@ func testDriver(t *testing.T, c Config, password string) {
 
 	t.Run("cancel text", func(t *testing.T) { testCancelText(t, d, q) })
 
+	t.Run("export", func(t *testing.T) { testExport(t, d, q) })
+
 	t.Run("busy", func(t *testing.T) {
 		c2, cancel := context.WithCancel(ctx)
 		done := make(chan Result)

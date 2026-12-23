@@ -118,6 +118,8 @@ func (a *App) prepare(c shownConn, k string) (cmd tea.Cmd, why string) {
 		return nil, s.grid.pending.allow(s.table.t, res.Columns, false)
 	case !s.run.done:
 		return nil, "the query is still running"
+	case s.exporting():
+		return nil, "the export is still running"
 	case res.Err != nil:
 		return nil, "the statement has an error"
 	case !res.HasRows:
@@ -322,7 +324,7 @@ func (a *App) showChanges(c shownConn, ask bool) {
 	case ask && s.write != nil:
 		a.msg = writingText
 		return
-	case ask && s.running():
+	case ask && (s.running() || s.exporting()):
 		a.msg = busyText
 		return
 	}

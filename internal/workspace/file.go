@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -140,10 +141,18 @@ func modeOf(path string) os.FileMode {
 	return 0o644
 }
 
-// writeFile replaces the file at path with data. It writes a temporary file in
-// the same folder and renames it, so a failure keeps the old file. If path is a
-// symbolic link, writeFile writes to its target.
-func writeFile(path string, data []byte, mode os.FileMode) (err error) {
+// writeFile replaces the file at path with data.
+func writeFile(path string, data []byte, mode os.FileMode) error {
+	return Replace(path, mode, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// Replace replaces the file at path with the data that write gives. It writes a
+// temporary file in the same folder and renames it, so a failure keeps the old
+// file. If path is a symbolic link, Replace writes to its target.
+func Replace(path string, mode os.FileMode, write func(io.Writer) error) (err error) {
 	if target, e := filepath.EvalSymlinks(path); e == nil {
 		path = target
 	} else if target, e := os.Readlink(path); e == nil { // the target does not exist
@@ -166,7 +175,7 @@ func writeFile(path string, data []byte, mode os.FileMode) (err error) {
 			os.Remove(tmp.Name())
 		}
 	}()
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		return err
 	}
 	if err := tmp.Chmod(mode); err != nil {

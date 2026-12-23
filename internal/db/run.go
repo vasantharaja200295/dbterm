@@ -41,7 +41,7 @@ func (d *DB) Run(ctx context.Context, s sqltext.Statement, maxRows int) Result {
 		return Result{SQL: s.Text, Line: s.Line, Err: ErrBusy}
 	}
 	defer d.busy.Store(false)
-	return d.run(ctx, s, maxRows, true, "")
+	return d.run(ctx, s, maxRows, true, "", nil)
 }
 
 // RunAll runs the statements in order and stops at the first error. each gets
@@ -57,7 +57,7 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 		if i+1 < len(ss) {
 			next = ss[i+1].Text
 		}
-		r := d.run(ctx, s, maxRows, i == 0, next)
+		r := d.run(ctx, s, maxRows, i == 0, next, nil)
 		each(i, r)
 		if r.Err != nil {
 			return r.Err
@@ -79,8 +79,9 @@ func (d *DB) settle() {
 
 // run runs a statement in the session and records the transaction state.
 // first tells that no statement of the same script is before it. next is the
-// statement after it, or "".
-func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string) Result {
+// statement after it, or "". out gets the rows if it is not nil, and then the
+// result has no rows.
+func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bool, next string, out *exporter) Result {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	failed := func(err error) Result { return Result{SQL: s.Text, Line: s.Line, Err: err} }
@@ -119,7 +120,7 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 	// A cancel can undo a write, or end a transaction.
 	mayCancel := func() bool { return !open && !d.unsure && !d.dl.canWrite(ctx, d.pool, s.Text) }
 	sent := ctx.Err() == nil // after a cancel, the driver sends nothing
-	r, lost := d.exec(ctx, d.conn, s, maxRows, mayCancel)
+	r, lost := d.exec(ctx, d.conn, s, maxRows, mayCancel, out)
 	if r.Err != nil {
 		wait := ctx
 		if ctx.Err() != nil { // the cancel is complete, so only Close stops the test
@@ -200,11 +201,11 @@ func (d *DB) drop(ctx context.Context, ran string, cause error) error {
 
 // exec runs a statement on conn. mayCancel tells if a cancel of a SELECT after
 // the row limit is safe. lost tells that the session cannot run a new statement.
-func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxRows int, mayCancel func() bool, args ...any) (r Result, lost bool) {
+func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxRows int, mayCancel func() bool, out *exporter, args ...any) (r Result, lost bool) {
 	r = Result{SQL: s.Text, Line: s.Line}
 	start := time.Now()
 	query, stop, done := d.dl.cancel(ctx, conn)
-	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, args)
+	r.Err = d.read(query, stop, conn, &r, maxRows, mayCancel, out, args)
 	lost = done()
 	// The driver can report a cancel as its own error. A cancel can also end
 	// the rows without an error, for example with SLEEP in MySQL.
@@ -215,7 +216,7 @@ func (d *DB) exec(ctx context.Context, conn *sql.Conn, s sqltext.Statement, maxR
 	return r, lost
 }
 
-func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, r *Result, maxRows int, mayCancel func() bool, args []any) error {
+func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, r *Result, maxRows int, mayCancel func() bool, out *exporter, args []any) error {
 	dia := d.dl.sql()
 	kw := sqltext.FirstKeyword(dia, r.SQL)
 	if !sqltext.ReturnsRows(dia, r.SQL) {
@@ -249,6 +250,11 @@ func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, 
 		ptrs[i] = &values[i]
 	}
 	r.HasRows = len(types) > 0
+	if out != nil && r.HasRows {
+		if err := out.start(r.Columns); err != nil {
+			return err
+		}
+	}
 	for rows.Next() {
 		if maxRows > 0 && len(r.Rows) == maxRows {
 			// If a cancel is not safe, read and discard the other rows.
@@ -267,7 +273,14 @@ func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, 
 		for i, v := range values {
 			row[i] = cell(v, names[i], d.dl.binary(names[i]))
 		}
-		r.Rows = append(r.Rows, row)
+		if out == nil {
+			r.Rows = append(r.Rows, row)
+		} else if err := out.row(row); err != nil {
+			if mayCancel() { // do not read the other rows
+				stop()
+			}
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err

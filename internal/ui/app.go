@@ -60,6 +60,8 @@ type connState struct {
 	run   *run         // the last run, or nil
 	write *activeWrite // the active write of the row editor, or nil
 	ask   *tableAsk    // an edit key that waits for the session, or nil
+
+	export *activeExport // the active export, or nil
 }
 
 type connMsg struct {
@@ -635,6 +637,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.tablesLoaded(m)
 	case detailMsg:
 		a.detailLoaded(m)
+	case structureMsg:
+		a.showStructure(m)
+	case exportedMsg:
+		a.exported(m)
 	case pageMsg:
 		a.pageLoaded(m)
 	case tableMsg:
@@ -820,7 +826,7 @@ func (a *App) status(c shownConn) string {
 		if c.state.db != nil && c.state.db.TxOpen() {
 			state += " │ TX open"
 		}
-		if c.state.running() {
+		if c.state.running() || c.state.export != nil {
 			state += " │ running"
 		}
 		if c.state.write != nil {

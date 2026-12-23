@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,4 +253,38 @@ func TestWriteThroughSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("three")
+}
+
+func TestReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.csv")
+	put := func(text string, fail error) error {
+		return Replace(path, 0o600, func(w io.Writer) error {
+			if _, err := io.WriteString(w, text); err != nil {
+				return err
+			}
+			return fail
+		})
+	}
+	check := func(want string) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		entries, _ := os.ReadDir(dir)
+		if err != nil || string(data) != want || len(entries) != 1 {
+			t.Fatalf("%q, %d files, %v", data, len(entries), err)
+		}
+	}
+	if err := put("old", nil); err != nil {
+		t.Fatal(err)
+	}
+	check("old")
+	full := errors.New("disk full")
+	if err := put(strings.Repeat("new", 10_000), full); err != full {
+		t.Fatal(err)
+	}
+	check("old")
+	if err := put("new", nil); err != nil {
+		t.Fatal(err)
+	}
+	check("new")
 }

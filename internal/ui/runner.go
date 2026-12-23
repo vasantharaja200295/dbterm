@@ -200,7 +200,7 @@ func (a *App) request(p runPlan, err error, file string, t *tab, text string) te
 		}
 		question += " " + lost
 	}
-	if question == "" || s.running() || s != nil && s.write != nil {
+	if question == "" || s.running() || s.exporting() || s != nil && s.write != nil {
 		return a.startRun(r)
 	}
 	a.ask(question, func() tea.Cmd { return a.startRun(r) })
@@ -322,6 +322,9 @@ func (a *App) startRun(r *run) tea.Cmd {
 		case s.write != nil:
 			a.note(writingText)
 			return nil
+		case s.exporting():
+			a.note(busyText)
+			return nil
 		case s.ask != nil: // the session is busy for a moment
 			a.note("The app reads the definition of the table. Run again.")
 			return nil
@@ -391,6 +394,12 @@ func (r *run) log(store *workspace.Store, root string) {
 // cancelRun stops the run or the write of the current connection.
 func (a *App) cancelRun() tea.Cmd {
 	s := a.view()
+	if e := s.export; e != nil {
+		e.cancel()
+		if e.session || s.write == nil && s.ask == nil && !s.running() {
+			return nil
+		}
+	}
 	switch {
 	case s.write != nil:
 		s.write.cancel()

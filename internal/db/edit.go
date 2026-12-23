@@ -52,7 +52,7 @@ type appConn struct {
 
 // run runs one statement. A cancel stops it and keeps the connection.
 func (c *appConn) run(ctx context.Context, query string, args ...any) (Result, error) {
-	r, lost := c.d.exec(ctx, c.conn, sqltext.Statement{Text: query}, 0, nil, args...)
+	r, lost := c.d.exec(ctx, c.conn, sqltext.Statement{Text: query}, 0, nil, nil, args...)
 	c.lost = c.lost || lost
 	return r, r.Err
 }

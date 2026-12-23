@@ -399,6 +399,14 @@ func (a *App) resultsKey(k string) tea.Cmd {
 		return a.editKey(k)
 	case "y":
 		return a.copyCell(&s.grid)
+	case "x":
+		a.askExport()
+		return nil
+	case "i":
+		if v.name == "" {
+			return nil
+		}
+		return a.askStructure(a.current(), v.schema, v.name)
 	case "enter":
 		if v.err != "" && s.grid.pending.Count() == 0 {
 			return a.loadPage(a.current())

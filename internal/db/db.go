@@ -190,6 +190,13 @@ func (d *DB) Table(ctx context.Context, schema, name string) (Table, error) {
 //
 // ponytail: OFFSET pages are slow on very large tables. Use keyset pages if this matters.
 func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
+	pageSQL := " LIMIT " + d.dl.placeholder(1) + " OFFSET " + d.dl.placeholder(2)
+	return d.browse(ctx, t, nil, pageSQL, limit, offset)
+}
+
+// browse reads the rows of a table. end is the SQL after the order. out gets
+// the rows if it is not nil.
+func (d *DB) browse(ctx context.Context, t Table, out *exporter, end string, args ...any) Result {
 	ctx, done := d.join(ctx)
 	defer done()
 	conn, err := d.pool.Conn(ctx)
@@ -220,8 +227,9 @@ func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
 		if len(order) > 0 {
 			q += " ORDER BY " + strings.Join(order, ", ")
 		}
-		q += " LIMIT " + d.dl.placeholder(1) + " OFFSET " + d.dl.placeholder(2)
-		r, lost := d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, nil, limit, offset)
+		q += end
+		// A failed export can stop its SELECT, because no transaction is open.
+		r, lost := d.exec(ctx, conn, sqltext.Statement{Text: q}, 0, func() bool { return true }, out, args...)
 		if lost {
 			discard(conn)
 		}

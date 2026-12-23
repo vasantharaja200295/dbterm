@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -306,6 +307,8 @@ func (a *App) schemaKey(k string) tea.Cmd {
 		return a.askLost(name, "Open "+head(n.table.Name, 30), func() tea.Cmd {
 			return a.openTable(name, n.table.Schema, n.table.Name)
 		})
+	case k == "i" && n.table != nil:
+		return a.askStructure(name, n.table.Schema, n.table.Name)
 	case k == "enter" && n.key != "":
 		toggle()
 	case k == "right" && n.key != "":
@@ -362,4 +365,94 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 		}
 		return strings.Repeat("  ", n.depth) + mark + head(n.text, w)
 	})
+}
+
+// structureMsg is the answer for the structure of a table.
+type structureMsg struct {
+	conn  string
+	state *connState
+	input int // App.inputs at the key
+	table db.Table
+	err   error
+}
+
+// askStructure handles i: it reads the table, and then shows its structure.
+func (a *App) askStructure(conn, schema, name string) tea.Cmd {
+	s := a.conns[conn]
+	if s == nil || s.db == nil {
+		return nil
+	}
+	d, ctx, input := s.db, a.ctx, a.inputs
+	return func() tea.Msg {
+		t, err := d.Table(ctx, schema, name)
+		return structureMsg{conn, s, input, t, err}
+	}
+}
+
+func (a *App) showStructure(m structureMsg) {
+	// The next key must not go to a dialog that the user did not see.
+	if m.input != a.inputs || a.dialog != nil || a.conns[m.conn] != m.state {
+		a.note("The structure did not open. Press i again.")
+		return
+	}
+	if m.err != nil {
+		a.note("Cannot read the structure of " + cleanCell(head(m.table.Name, 30)) + ": " + m.err.Error())
+		return
+	}
+	c, _ := a.lookup(m.conn)
+	kind := "Table: "
+	if m.table.View {
+		kind = "View: "
+	}
+	line := func(s string) string { return cut(cleanCell(head(s, a.width)), a.width-4) }
+	a.dialog = &dialog{title: "Structure of " + qualified(m.table),
+		question: line("Connection: "+m.conn+" ("+c.Driver+")") + "\n" + line(kind+qualified(m.table)),
+		body:     &textView{text: structureText(m.table)}}
+}
+
+// structureText has one line for each column, index and foreign key.
+func structureText(t db.Table) string {
+	var b strings.Builder
+	// A name from the database must not make a new line.
+	list := func(names []string) string { return "(" + cleanCell(strings.Join(names, ", ")) + ")" }
+	section := func(title string, lines []string) {
+		if len(lines) == 0 {
+			lines = []string{"none"}
+		}
+		b.WriteString(title + "\n  " + strings.Join(lines, "\n  ") + "\n")
+	}
+	var columns, indexes, keys []string
+	for _, c := range t.Columns {
+		text := c.Name + "  " + c.Type
+		if c.Nullable {
+			text += ", null"
+		} else {
+			text += ", not null"
+		}
+		if c.Default != "" {
+			text += ", default " + c.Default
+		}
+		if c.PK > 0 {
+			text += ", key " + strconv.Itoa(c.PK)
+		}
+		columns = append(columns, cleanCell(text))
+	}
+	for _, i := range t.Indexes {
+		text := cleanCell(i.Name) + " " + list(i.Columns)
+		if i.Unique {
+			text += " unique"
+		}
+		indexes = append(indexes, text)
+	}
+	for _, f := range t.ForeignKeys {
+		text := list(f.Columns) + " → " + cleanCell(f.RefTable) + " " + list(f.RefColumns)
+		if f.Name != "" { // SQLite has no names for foreign keys
+			text = cleanCell(f.Name) + " " + text
+		}
+		keys = append(keys, text)
+	}
+	section("Columns", columns)
+	section("Indexes", indexes)
+	section("Foreign keys", keys)
+	return strings.TrimSuffix(b.String(), "\n")
 }

@@ -278,6 +278,8 @@ func withoutLineEnd(s string) string {
 func (a *App) busy(name string) string {
 	if s := a.conns[name]; s != nil && s.write != nil {
 		return head(name, 30) + " has an active write"
+	} else if s != nil && s.export != nil {
+		return head(name, 30) + " has an active export"
 	} else if s.running() || s != nil && s.db != nil && s.db.TxOpen() {
 		return head(name, 30) + " has an active query or an open transaction"
 	}

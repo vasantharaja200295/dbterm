@@ -1,0 +1,235 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"dbterm/internal/db"
+	"dbterm/internal/sqltext"
+	"dbterm/internal/workspace"
+)
+
+const exportingText = "An export is already running. Press alt+x to cancel it."
+
+// activeExport is an export that did not end yet.
+type activeExport struct {
+	cancel context.CancelFunc
+	// session tells that the export runs a SELECT in the session of the user,
+	// so it follows the rules of a run.
+	session bool
+}
+
+// exporting tells if an export uses the session of the user.
+func (s *connState) exporting() bool { return s != nil && s.export != nil && s.export.session }
+
+// exportJob is what an export writes. It is fixed at the key press.
+type exportJob struct {
+	conn    string
+	state   *connState
+	name    string   // the suggested file name, without the extension
+	info    []string // the connection and what is exported
+	session bool
+	write   func(ctx context.Context, w io.Writer, format string) (int64, error)
+}
+
+// exportedMsg is the end of an export.
+type exportedMsg struct {
+	conn  string
+	state *connState
+	path  string
+	rows  int64
+	err   error
+}
+
+// exportJob returns what the Results panel shows, or false if it has no result
+// with columns.
+func (a *App) exportJob(c shownConn) (exportJob, bool) {
+	s, res := c.state, c.state.grid.res
+	table := s.table.name != ""
+	if len(res.Columns) == 0 || !table && (s.run == nil || s.run.at < 0 || !res.HasRows || res.Err != nil) {
+		return exportJob{}, false
+	}
+	// Each name has its own line, so it cannot hide a different one.
+	line := func(name, value string) string {
+		return cut(name+cleanCell(head(value, a.width)), min(a.width-4, 70))
+	}
+	j := exportJob{conn: c.Name, state: s, name: "result",
+		info: []string{line("Connection: ", c.Name+" ("+c.Driver+")")}}
+	d := s.db
+	sql := strings.Join(strings.Fields(head(sqltext.TrimComments(dialectOf(c.Connection), res.SQL), a.width)), " ")
+	switch {
+	case table:
+		t := s.table.t
+		j.name = fileName(t.Name)
+		j.info = append(j.info, "Export: all rows of the table", line("Table: ", qualified(t)))
+		j.write = func(ctx context.Context, w io.Writer, format string) (int64, error) {
+			return d.ExportTable(ctx, w, format, t)
+		}
+	case res.More && sqltext.FirstKeyword(dialectOf(c.Connection), res.SQL) == "SELECT":
+		j.session = true
+		j.info = append(j.info, "Export: all rows of the SELECT. The app runs it again.", line("SQL: ", sql))
+		j.write = func(ctx context.Context, w io.Writer, format string) (int64, error) {
+			return d.Export(ctx, w, format, res.SQL)
+		}
+	default:
+		j.info = append(j.info, "Export: "+count(len(res.Rows), "row")+" of the result", line("SQL: ", sql))
+		if res.More {
+			j.info = append(j.info, "Only the first "+count(len(res.Rows), "row")+" are available")
+		}
+		j.write = func(ctx context.Context, w io.Writer, format string) (n int64, err error) {
+			err = db.WriteRows(w, format, res.Columns, func(yield func([]db.Cell) bool) {
+				for _, row := range res.Rows {
+					if ctx.Err() != nil || !yield(row) {
+						return
+					}
+					n++
+				}
+			})
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			return n, err
+		}
+	}
+	if s.grid.pending.Count() > 0 {
+		j.info = append(j.info, "The changes that are not written are not in the export.")
+	}
+	return j, true
+}
+
+func qualified(t db.Table) string {
+	if t.Schema != "" {
+		return t.Schema + "." + t.Name
+	}
+	return t.Name
+}
+
+// fileName makes a name that all file systems permit.
+func fileName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, cleanCell(head(s, 60)))
+	if strings.Trim(s, ". ") == "" {
+		return "result"
+	}
+	return s
+}
+
+// askExport handles x: it asks for the format, and then for the path.
+func (a *App) askExport() {
+	c := a.shown()
+	if c.state.export != nil {
+		a.note(exportingText)
+		return
+	}
+	j, ok := a.exportJob(c)
+	if !ok {
+		a.note("There is nothing to export")
+		return
+	}
+	formats := []string{"csv", "json"}
+	a.dialog = &dialog{title: "Export", question: strings.Join(j.info, "\n") + "\nFormat:",
+		items: []string{"CSV", "JSON"},
+		pick: func(i int) tea.Cmd {
+			a.askPath(j, formats[i], j.name+"."+formats[i])
+			return nil
+		}}
+}
+
+func (a *App) askPath(j exportJob, format, path string) {
+	question := strings.Join(j.info, "\n") + "\nPath, from the workspace folder:"
+	a.dialog = &dialog{title: "Export", question: question, value: path,
+		done: func(value string) tea.Cmd { return a.exportTo(j, format, strings.TrimSpace(value)) }}
+}
+
+// exportTo checks the path, and asks before it replaces a file.
+func (a *App) exportTo(j exportJob, format, value string) tea.Cmd {
+	if value == "" {
+		a.note("The export needs a path")
+		return nil
+	}
+	path := filepath.FromSlash(value)
+	// A path with a drive or a leading separator is not in the workspace.
+	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && !strings.HasPrefix(path, string(filepath.Separator)) {
+		path = filepath.Join(a.w.Root, path)
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		a.note(cutLeft(cleanCell(path), max(a.width-30, 20)) + " is a folder")
+		return nil
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return a.startExport(j, format, path, false)
+	}
+	a.ask("The file exists. Replace it?\n"+cutLeft(cleanCell(path), min(a.width-4, 70)),
+		func() tea.Cmd { return a.startExport(j, format, path, true) })
+	return nil
+}
+
+func (a *App) startExport(j exportJob, format, path string, replace bool) tea.Cmd {
+	s := j.state
+	switch {
+	case a.quitting || a.conns[j.conn] != s:
+		return nil
+	case s.export != nil:
+		a.note(exportingText)
+		return nil
+	case j.session && s.running():
+		a.note(busyText)
+		return nil
+	case j.session && s.write != nil:
+		a.note(writingText)
+		return nil
+	case j.session && s.ask != nil:
+		a.note("The app reads the definition of the table. Export again.")
+		return nil
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	s.export = &activeExport{cancel, j.session}
+	a.writes.Add(1) // a quit waits until the temporary file is gone
+	return func() tea.Msg {
+		defer a.writes.Done()
+		defer cancel()
+		m := exportedMsg{conn: j.conn, state: s, path: path}
+		// The file can have private data, so only the user can read it.
+		m.err = workspace.Replace(path, 0o600, func(w io.Writer) (err error) {
+			if m.rows, err = j.write(ctx, w, format); err != nil {
+				return err
+			}
+			if _, err := os.Lstat(path); err == nil && !replace {
+				return errors.New("The file exists now. Export again to replace it")
+			}
+			return ctx.Err() // a late cancel keeps the old file
+		})
+		return m
+	}
+}
+
+func (a *App) exported(m exportedMsg) {
+	m.state.export = nil
+	where := ""
+	if a.conns[m.conn] != m.state || m.conn != a.current() {
+		where = m.conn + ": "
+	}
+	var onPath *fs.PathError
+	var onLink *os.LinkError
+	switch {
+	case m.err == nil:
+		a.note(where + "Exported " + count(int(m.rows), "row") + " to " + cutLeft(cleanCell(m.path), max(a.width-40, 20)))
+	case errors.Is(m.err, context.Canceled) && !errors.Is(m.err, db.ErrSessionLost) && !errors.Is(m.err, db.ErrMayHaveChanged):
+		a.note(where + "Export cancelled. No file is written.")
+	case errors.As(m.err, &onPath) || errors.As(m.err, &onLink): // without the temporary name
+		a.note(where + "Export failed: " + reason(m.err))
+	default:
+		a.note(where + "Export failed: " + m.err.Error())
+	}
+}
