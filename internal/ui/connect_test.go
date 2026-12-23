@@ -23,9 +23,10 @@ import (
 	"dbterm/internal/workspace"
 )
 
-// No test uses the credential store of this computer.
+// No test uses the credential store or the clipboard of this computer.
 func TestMain(m *testing.M) {
 	keyring.MockInit()
+	fakeClipboard()
 	os.Exit(m.Run())
 }
 

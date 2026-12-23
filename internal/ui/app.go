@@ -57,7 +57,9 @@ type connState struct {
 	// The Results panel shows the table if table.name is set, or else the run.
 	grid  grid
 	table tableView
-	run   *run // the last run, or nil
+	run   *run         // the last run, or nil
+	write *activeWrite // the active write of the row editor, or nil
+	ask   *tableAsk    // an edit key that waits for the session, or nil
 }
 
 type connMsg struct {
@@ -585,6 +587,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.msg.(type) {
 			case connMsg: // connected closes the late database
 			case storeMsg: // the user must see it, and the key is not of a workspace
+			case appliedMsg: // the user must know if the changes are saved
 			default:
 				return a, nil
 			}
@@ -612,6 +615,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if refused := m.tab.paste(m.text); refused != "" {
 				a.note(refused)
 			}
+		case a.dialog != nil && a.dialog.edit != nil && a.dialog.edit.tab == m.tab:
+			a.dialog.edit.note = m.tab.paste(m.text)
 		}
 	case forceSaveMsg:
 		cmd = a.save(m.tab, true)
@@ -645,6 +650,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.detailLoaded(m)
 	case pageMsg:
 		a.pageLoaded(m)
+	case tableMsg:
+		a.tableReady(m)
+	case appliedMsg:
+		cmd = a.applied(m)
 	case historyMsg:
 		a.showHistory(m)
 	case loadedMsg:
@@ -720,6 +729,8 @@ func (a *App) paste(s string) {
 	a.inputs++
 	switch {
 	case a.quitting || a.width > 0 && a.small():
+	case a.dialog != nil && a.dialog.edit != nil:
+		a.dialog.edit.note = a.dialog.edit.tab.paste(s)
 	case a.dialog != nil && a.dialog.form != nil:
 		f := a.dialog.form
 		if f.at == fPassword {
@@ -826,6 +837,12 @@ func (a *App) status(c shownConn) string {
 		}
 		if c.state.running() {
 			state += " │ running"
+		}
+		if c.state.write != nil {
+			state += " │ writing"
+		}
+		if n := c.state.grid.pending.Count(); n > 0 {
+			state += " │ " + count(n, "change")
 		}
 	}
 	// The state is always visible. The names and the message can be cut.

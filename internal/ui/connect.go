@@ -140,7 +140,9 @@ func (a *App) listConns(key string) {
 	}
 	d.keys = map[string]func(int) tea.Cmd{
 		"a": func(int) tea.Cmd { return a.openForm("") },
-		"e": change(a.openForm),
+		"e": change(func(name string) tea.Cmd { // the save closes the connection
+			return a.askLost(name, "Edit the connection "+head(name, 30), func() tea.Cmd { return a.openForm(name) })
+		}),
 		"d": change(a.askDelete),
 	}
 	a.dialog = d
@@ -274,7 +276,9 @@ func withoutLineEnd(s string) string {
 
 // busy tells why the app cannot change the connection now, or returns "".
 func (a *App) busy(name string) string {
-	if s := a.conns[name]; s.running() || s != nil && s.db != nil && s.db.TxOpen() {
+	if s := a.conns[name]; s != nil && s.write != nil {
+		return head(name, 30) + " has an active write"
+	} else if s.running() || s != nil && s.db != nil && s.db.TxOpen() {
 		return head(name, 30) + " has an active query or an open transaction"
 	}
 	return ""
@@ -387,7 +391,7 @@ func (a *App) movePassword(old, c workspace.Connection, typed bool, password str
 type deleteMsg struct{ name string }
 
 func (a *App) askDelete(name string) tea.Cmd {
-	a.ask("Delete the connection "+cleanCell(head(name, 60))+"? The app also deletes its password, if no other connection of the workspace uses it.",
+	a.ask(strings.TrimSpace("Delete the connection "+cleanCell(head(name, 60))+"? The app also deletes its password, if no other connection of the workspace uses it. "+a.lost(name)),
 		func() tea.Msg { return deleteMsg{name} })
 	return nil
 }

@@ -73,11 +73,17 @@ type grid struct {
 	widths    []int
 	row, col  int
 	top, left int // the first visible row and column
+
+	pending pending // the changes that are not in the database
+	problem string  // why the last write failed, or ""
 }
+
+// place is a position in a grid.
+type place struct{ row, col, top, left int }
 
 // SetResult shows a new result.
 func (g *grid) SetResult(r db.Result) {
-	*g = grid{res: r, widths: make([]int, len(r.Columns))}
+	*g = grid{res: r, widths: make([]int, len(r.Columns)), pending: pending{rows: r.Rows}}
 	g.measureAll()
 }
 
@@ -87,11 +93,44 @@ func (g *grid) measureAll() {
 		g.widths[i] = width(name)
 	}
 	g.measure(g.res.Rows)
+	g.widen()
+}
+
+// widen makes room for the changes and their marks.
+func (g *grid) widen() {
+	p := &g.pending
+	for _, cells := range p.set {
+		for i, c := range cells {
+			g.widths[i] = max(g.widths[i], min(width(cellText(c))+len(changeMark), maxColW))
+		}
+	}
+	if p.added > 0 {
+		for i := range g.widths {
+			g.widths[i] = max(g.widths[i], len(unsetText))
+		}
+	}
+}
+
+func cellText(c db.Cell) string {
+	if c.Null {
+		return "NULL"
+	}
+	return c.Text
+}
+
+// empty tells if there is no cell.
+func (g *grid) empty() bool { return g.pending.count() == 0 || len(g.res.Columns) == 0 }
+
+// goTo moves the cursor and the first visible cell to the place, or near it.
+func (g *grid) goTo(p place) {
+	g.row, g.col, g.top, g.left = p.row, p.col, p.top, p.left
+	g.key("", 0)
 }
 
 // add puts more rows of the same columns at the end.
 func (g *grid) add(rows [][]db.Cell) {
 	g.res.Rows = append(g.res.Rows, rows...)
+	g.pending.rows = g.res.Rows
 	g.measure(rows)
 }
 
@@ -101,11 +140,7 @@ func (g *grid) measure(rows [][]db.Cell) {
 			if g.widths[i] >= maxColW {
 				continue
 			}
-			text := c.Text
-			if c.Null {
-				text = "NULL"
-			}
-			g.widths[i] = max(g.widths[i], width(text))
+			g.widths[i] = max(g.widths[i], width(cellText(c)))
 		}
 	}
 }
@@ -131,7 +166,7 @@ func (g *grid) key(k string, page int) {
 	case "ctrl+home":
 		g.row = 0
 	case "ctrl+end":
-		g.row = len(g.res.Rows) - 1
+		g.row = g.pending.count() - 1
 	case "left":
 		g.col--
 	case "right":
@@ -141,9 +176,18 @@ func (g *grid) key(k string, page int) {
 	case "end":
 		g.col = len(g.res.Columns) - 1
 	}
-	g.row = max(min(g.row, len(g.res.Rows)-1), 0)
+	g.row = max(min(g.row, g.pending.count()-1), 0)
 	g.col = max(min(g.col, len(g.res.Columns)-1), 0)
 }
+
+// The marks do not depend on the color.
+const (
+	changeMark  = " *"
+	newMark     = "+ "
+	deletedMark = "- "
+	noMark      = "  "
+	strike      = "\x1b[9m"
+)
 
 // View draws the header and the rows in h lines of exactly w columns.
 func (g *grid) View(w, h int) string {
@@ -151,9 +195,14 @@ func (g *grid) View(w, h int) string {
 		return ""
 	}
 	lines := make([]string, 0, h)
+	p := &g.pending
+	marks := p.Count() > 0 && w > len(noMark) // the first columns show new and deleted rows
+	if marks {
+		w -= len(noMark)
+	}
 	// Keep the cursor visible.
 	rows := max(h-1, 1)
-	g.top = max(min(g.top, g.row, len(g.res.Rows)-rows), g.row-rows+1, 0)
+	g.top = max(min(g.top, g.row, p.count()-rows), g.row-rows+1, 0)
 	g.left = min(g.left, g.col)
 	for g.left < g.col {
 		need := -len(colGap)
@@ -166,9 +215,13 @@ func (g *grid) View(w, h int) string {
 		g.left++
 	}
 
-	// line draws one row. value gives the text and the style of column i.
-	line := func(value func(i int) (string, string)) string {
+	// line draws one row. value gives the text and the style of column i, and
+	// tells if the cell is changed.
+	line := func(mark string, value func(i int) (string, string, bool)) string {
 		var b strings.Builder
+		if marks {
+			b.WriteString(mark)
+		}
 		used := 0
 		for i := g.left; i < len(g.widths) && used < w; i++ {
 			if i > g.left {
@@ -180,12 +233,19 @@ func (g *grid) View(w, h int) string {
 			if cw <= 0 {
 				break
 			}
-			text, style := value(i)
-			if style == "" {
-				b.WriteString(fit(text, cw))
-			} else {
-				b.WriteString(style + fit(text, cw) + reset)
+			text, style, changed := value(i)
+			switch {
+			case !changed:
+				text = fit(text, cw)
+			case cw > len(changeMark):
+				text = fit(cut(cleanCell(head(text, cw)), cw-len(changeMark))+changeMark, cw)
+			default:
+				text = fit(text, cw-1) + "*"
 			}
+			if style != "" {
+				text = style + text + reset
+			}
+			b.WriteString(text)
 			used += cw
 		}
 		b.WriteString(strings.Repeat(" ", max(w-used, 0)))
@@ -193,22 +253,38 @@ func (g *grid) View(w, h int) string {
 	}
 
 	if len(g.res.Columns) > 0 {
-		lines = append(lines, line(func(i int) (string, string) { return g.res.Columns[i], bold }))
+		lines = append(lines, line(noMark, func(i int) (string, string, bool) { return g.res.Columns[i], bold, false }))
 	}
-	for r := g.top; r < len(g.res.Rows) && len(lines) < h; r++ {
-		lines = append(lines, line(func(i int) (string, string) {
-			c := g.res.Rows[r][i]
-			text, style := c.Text, ""
-			if c.Null {
-				text, style = "NULL", dim
+	for r := g.top; r < p.count() && len(lines) < h; r++ {
+		mark := noMark
+		switch {
+		case r >= len(p.rows):
+			mark = newMark
+		case p.deleted[r]:
+			mark = deletedMark
+		}
+		lines = append(lines, line(mark, func(i int) (string, string, bool) {
+			c, known := p.cell(r, i)
+			text, style := cellText(c), ""
+			switch {
+			case !known:
+				text, style = unsetText, dim
+			case c.Null:
+				style = dim
+			}
+			if p.deleted[r] {
+				style += strike
 			}
 			if r == g.row && i == g.col {
 				style += reverse
 			}
-			return text, style
+			return text, style, p.changed(r, i)
 		}))
 	}
-	if len(g.res.Columns) > 0 && len(g.res.Rows) == 0 && len(lines) < h {
+	if marks {
+		w += len(noMark)
+	}
+	if len(g.res.Columns) > 0 && p.count() == 0 && len(lines) < h {
 		lines = append(lines, fit("No rows", w))
 	}
 	for len(lines) < h {
@@ -224,6 +300,8 @@ type tableView struct {
 	req           int
 	loading, done bool
 	err           string
+	want          int   // load at least this number of rows in the first page
+	back          place // the cursor after the first page
 	ctx           context.Context
 	cancel        context.CancelFunc
 }
@@ -233,6 +311,7 @@ type pageMsg struct {
 	req    int
 	table  db.Table
 	result db.Result
+	limit  int
 }
 
 // openTable shows the first page of a table. The connection must be open.
@@ -258,6 +337,15 @@ func (a *App) loadPage(conn string) tea.Cmd {
 	if s.db == nil || v.loading {
 		return nil
 	}
+	if s.grid.pending.Count() > 0 { // the new rows would move
+		a.note(moreText)
+		return nil
+	}
+	s.grid.pending.forget()
+	limit := pageSize
+	if len(s.grid.res.Rows) == 0 {
+		limit = max(limit, v.want)
+	}
 	v.req, v.loading, v.err = a.next(), true, ""
 	d, ctx, t, offset := s.db, v.ctx, v.t, len(s.grid.res.Rows)
 	schema, name, req := v.schema, v.name, v.req
@@ -268,7 +356,7 @@ func (a *App) loadPage(conn string) tea.Cmd {
 				return pageMsg{conn: conn, req: req, result: db.Result{Err: err}}
 			}
 		}
-		return pageMsg{conn, req, t, d.Browse(ctx, t, offset, pageSize)}
+		return pageMsg{conn, req, t, d.Browse(ctx, t, offset, limit), limit}
 	}
 }
 
@@ -284,17 +372,19 @@ func (a *App) pageLoaded(m pageMsg) {
 		return
 	}
 	v.t = m.table
-	v.done = len(m.result.Rows) < pageSize
+	v.done = len(m.result.Rows) < m.limit
 	if len(s.grid.res.Rows) == 0 {
 		s.grid.SetResult(m.result)
+		s.grid.goTo(v.back)
+		v.want, v.back = 0, place{}
 	} else {
 		s.grid.add(m.result.Rows)
 	}
 }
 
 // resultsKey moves in the grid. A move to the last row loads the next page.
-// enter loads again after an error. "[" and "]" go to another result, and esc
-// cancels the run.
+// enter shows the full value, or loads again after an error. "[" and "]" go to
+// another result, and esc cancels the run. The other keys edit rows.
 func (a *App) resultsKey(k string) tea.Cmd {
 	s := a.view()
 	v := &s.table
@@ -302,9 +392,19 @@ func (a *App) resultsKey(k string) tea.Cmd {
 	case "esc":
 		return a.cancelRun()
 	case "[":
-		a.step(s, -1)
+		return a.step(s, -1)
 	case "]":
-		a.step(s, 1)
+		return a.step(s, 1)
+	case "e", "n", "a", "d", "u", "p", "w":
+		return a.editKey(k)
+	case "y":
+		return a.copyCell(&s.grid)
+	case "enter":
+		if v.err != "" {
+			return a.loadPage(a.current())
+		}
+		a.viewCell(&s.grid)
+		return nil
 	}
 	_, _, _, _, _, resultsH := a.layout()
 	page := resultsH - 3
@@ -315,14 +415,10 @@ func (a *App) resultsKey(k string) tea.Cmd {
 	if v.name == "" {
 		return nil
 	}
-	last := s.grid.row >= len(s.grid.res.Rows)-1
+	last := s.grid.row >= s.grid.pending.count()-1
 	switch k {
 	case "down", "pgdown", "ctrl+end":
 		if last && !v.done && len(s.grid.res.Rows) > 0 {
-			return a.loadPage(a.current())
-		}
-	case "enter":
-		if v.err != "" {
 			return a.loadPage(a.current())
 		}
 	}
@@ -364,6 +460,9 @@ func (c shownConn) resultsView(w, h int) []string {
 	var message []string
 	if v.err != "" {
 		message = wrap(v.err+"\nPress enter to try again", w, min(h, 4))
+	}
+	if s.grid.problem != "" {
+		message = wrap(s.grid.problem, w, min(h, 4))
 	}
 	if len(s.grid.res.Columns) == 0 {
 		if message != nil {

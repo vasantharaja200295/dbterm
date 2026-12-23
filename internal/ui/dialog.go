@@ -1,18 +1,23 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // dialog asks a yes or no question, or for a line of text if done is set, or
-// for one of the items if pick is set, or shows the form.
+// for one of the items if pick is set, or shows the form or the editor of a
+// cell. If body is set, it shows that text, and asks only if act is set.
 type dialog struct {
 	question string
 	yes      tea.Cmd
-	onYes    bool // the selected answer; no is the default
+	act      func() tea.Cmd // in place of yes; runs in Update, directly after the answer
+	onYes    bool           // the selected answer; no is the default
+	body     *textView
 
 	value  string
 	done   func(value string) tea.Cmd // runs in Update
@@ -20,6 +25,7 @@ type dialog struct {
 	secret bool                       // show dots
 
 	form *form
+	edit *cellEdit
 
 	list
 	title  string // of a list or a line of text
@@ -49,6 +55,40 @@ func (d *dialog) rows(height int) int {
 	return height - 8
 }
 
+// textView is a text that scrolls. cursor is the first visible line.
+type textView struct {
+	list
+	text   string
+	lines  []string // the text in lines of w columns
+	w, h   int
+	widths ansi.Method
+}
+
+// resize breaks the text into lines, and never cuts it.
+func (v *textView) resize(w, h int) {
+	v.h = h
+	if v.lines != nil && v.w == w && v.widths == widths {
+		return
+	}
+	v.lines, v.w, v.widths = nil, w, widths
+	for part := range strings.SplitSeq(v.text, "\n") {
+		v.lines = append(v.lines, strings.Split(widths.Hardwrap(cleanCell(part), w, true), "\n")...)
+	}
+}
+
+func (v *textView) key(k string) { v.list.key(k, max(len(v.lines)-v.h, 0)+1, v.h) }
+
+// view returns the visible lines.
+func (v *textView) view(w, h int) []string {
+	v.resize(w, h)
+	v.key("")
+	var out []string
+	for _, line := range v.lines[v.cursor:min(v.cursor+h, len(v.lines))] {
+		out = append(out, line+strings.Repeat(" ", max(w-widths.StringWidth(line), 0)))
+	}
+	return out
+}
+
 // ask shows the question. yes runs only if the user answers yes.
 func (a *App) ask(question string, yes tea.Cmd) {
 	a.dialog = &dialog{question: question, yes: yes}
@@ -58,6 +98,18 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	d, k := a.dialog, m.String()
 	if d.form != nil {
 		return a.formKey(d.form, m)
+	}
+	if d.edit != nil {
+		return a.cellKey(d.edit, m)
+	}
+	if d.body != nil && d.act == nil {
+		switch k {
+		case "enter", "esc", "ctrl+q":
+			a.dialog = nil
+		default:
+			d.body.key(k)
+		}
+		return nil
 	}
 	if d.done != nil {
 		switch k {
@@ -118,11 +170,17 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	case "n", "esc", "ctrl+q":
 		d.onYes = false
 	default:
+		if d.body != nil {
+			d.body.key(k)
+		}
 		return nil
 	}
 	a.dialog = nil
 	if d.onYes {
 		a.yes = a.inputs
+		if d.act != nil {
+			return d.act()
+		}
 		return d.yes
 	}
 	return nil
@@ -132,6 +190,12 @@ func (d *dialog) view(width, height int) string {
 	w := min(width-4, 70)
 	if d.form != nil {
 		return box(d.form.title(), d.form.view(w), w, width, height)
+	}
+	if d.edit != nil {
+		return box(d.title, d.edit.view(width-4), width-4, width, height)
+	}
+	if d.body != nil {
+		w = width - 4
 	}
 	lines := append(wrap(d.question, w, height-6), strings.Repeat(" ", w))
 	yes, no := " Yes ", reverse+" No "+reset
@@ -150,6 +214,17 @@ func (d *dialog) view(width, height int) string {
 	}
 	title := "Confirm"
 	switch {
+	case d.body != nil:
+		v := d.body
+		lines = append(lines, v.view(w, max(height-len(lines)-4, 1))...)
+		if d.act == nil {
+			answer = dim + fit("up, down, pgup, pgdown: scroll   esc: close", w) + reset
+		}
+		lines = append(lines, fit("", w), answer)
+		title = d.title
+		if len(v.lines) > v.h {
+			title = fmt.Sprintf("%s  lines %d-%d of %d", d.title, v.cursor+1, v.cursor+v.h, len(v.lines))
+		}
 	case d.pick != nil:
 		title = d.title
 		if d.shown == nil {

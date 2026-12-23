@@ -303,7 +303,9 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	}
 	switch {
 	case k == "enter" && n.table != nil:
-		return a.openTable(name, n.table.Schema, n.table.Name)
+		return a.askLost(name, "Open "+head(n.table.Name, 30), func() tea.Cmd {
+			return a.openTable(name, n.table.Schema, n.table.Name)
+		})
 	case k == "enter" && n.key != "":
 		toggle()
 	case k == "right" && n.key != "":

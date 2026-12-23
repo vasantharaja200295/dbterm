@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,12 +261,8 @@ type clipMsg struct {
 
 func readClipboard(t *tab) tea.Cmd {
 	return func() tea.Msg {
-		// The message types of textarea.Paste are private: an error or a string.
-		m := textarea.Paste()
-		if err, ok := m.(error); ok {
-			return clipMsg{tab: t, err: err}
-		}
-		return clipMsg{tab: t, text: fmt.Sprint(m)}
+		text, err := readClip()
+		return clipMsg{t, text, err}
 	}
 }
 
@@ -389,6 +386,10 @@ func (t *tab) key(m tea.KeyPressMsg) (tea.Cmd, string) {
 		t.Redo()
 	case "ctrl+v":
 		return readClipboard(t), ""
+	case "ctrl+c":
+		if s := t.Selection(); s != "" {
+			return copyText(s), ""
+		}
 	case "tab":
 		return nil, t.paste("\t")
 	case "delete":
@@ -570,6 +571,9 @@ func (a *App) resize() {
 	for _, t := range a.tabs {
 		t.resize(rightW-2, editorH-2)
 	}
+	if a.dialog != nil && a.dialog.edit != nil {
+		a.dialog.edit.resize(a.width, a.height)
+	}
 }
 
 // label returns the name of tab i. Two files with the same name get their path.
@@ -732,8 +736,15 @@ func (a *App) quitReasons() []string {
 	} else if len(names) > 1 {
 		out = append(out, fmt.Sprintf("Unsaved text in %d files will be lost.", len(names)))
 	}
-	var open, active []string
-	for name, s := range a.conns {
+	var open, active, writes []string
+	for _, name := range slices.Sorted(maps.Keys(a.conns)) {
+		s := a.conns[name]
+		if lost := a.lost(name); lost != "" {
+			out = append(out, lost)
+		}
+		if s.write != nil {
+			writes = append(writes, name)
+		}
 		if s.db != nil && s.db.TxOpen() {
 			open = append(open, name)
 		}
@@ -741,8 +752,9 @@ func (a *App) quitReasons() []string {
 			active = append(active, name)
 		}
 	}
-	slices.Sort(open)
-	slices.Sort(active)
+	if len(writes) > 0 {
+		out = append(out, "The active write on "+strings.Join(writes, ", ")+" will stop. Check later if it is saved.")
+	}
 	if len(open) > 0 {
 		out = append(out, "The open transaction on "+strings.Join(open, ", ")+" will roll back.")
 	}

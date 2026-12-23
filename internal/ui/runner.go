@@ -195,10 +195,18 @@ func (a *App) request(p runPlan, err error, file string, t *tab, text string) te
 	}
 	r := newRun(p)
 	r.file, r.tab, r.text = file, t, text
-	if p.Question == "" || a.conns[p.Conn].running() {
+	s, question := a.conns[p.Conn], p.Question
+	if lost := a.lost(p.Conn); lost != "" {
+		if question == "" {
+			question = "Run " + file + " on " + p.Conn + "?"
+		}
+		question += " " + lost
+		r.loses = s.grid.pending.Count()
+	}
+	if question == "" || s.running() || s != nil && s.write != nil {
 		return a.startRun(r, a.inputs)
 	}
-	a.ask(p.Question, func() tea.Msg { return startMsg{r} })
+	a.ask(question, func() tea.Msg { return startMsg{r} })
 	return nil
 }
 
@@ -214,6 +222,9 @@ type run struct {
 	notice  string // the message at the start, or ""
 	tab     *tab   // the tab of the text, or nil
 	text    string // the text of the tab at the key press
+	loses   int    // the number of changes that the user agrees to lose
+	again   bool   // the app runs the SELECT again after a write
+	back    place  // the cursor after that run
 	started bool
 	done    bool // the UI has the end of the run
 	at      int  // the result on the screen, -1 before the first one
@@ -311,6 +322,19 @@ func (a *App) startRun(r *run, input int) tea.Cmd {
 		a.note(busyText)
 		return nil
 	}
+	if s := a.conns[r.plan.Conn]; s != nil {
+		switch {
+		case s.write != nil:
+			a.note(writingText)
+			return nil
+		case s.ask != nil: // the session is busy for a moment
+			a.note("The app reads the definition of the table. Run again.")
+			return nil
+		case s.grid.pending.Count() > r.loses:
+			a.note("The run did not start, because there are new changes. Run again.")
+			return nil
+		}
+	}
 	d, cmd := a.conn(r.plan.Conn)
 	s := a.conns[r.plan.Conn]
 	if s == nil {
@@ -326,7 +350,7 @@ func (a *App) startRun(r *run, input int) tea.Cmd {
 	s.grid.SetResult(db.Result{})
 	s.run = r
 	r.ctx, r.cancel = context.WithCancel(a.ctx)
-	if r.plan.Conn != a.current() { // the panels do not show this run
+	if r.plan.Conn != a.current() && !r.again { // the panels do not show this run
 		r.notice = "Running " + r.file + " on " + r.plan.Conn
 		a.note(r.notice)
 	}
@@ -344,7 +368,7 @@ func (a *App) start(r *run, d *db.DB) tea.Cmd {
 	work := func() {
 		defer a.writes.Done()
 		err := d.RunAll(r.ctx, r.plan.Statements, maxRows, r.put)
-		if store != nil {
+		if store != nil && !r.again {
 			r.log(store, root)
 		}
 		r.end(err)
@@ -372,9 +396,17 @@ func (r *run) log(store *workspace.Store, root string) {
 	}
 }
 
-// cancelRun stops the run of the current connection.
+// cancelRun stops the run or the write of the current connection.
 func (a *App) cancelRun() tea.Cmd {
 	s := a.view()
+	switch {
+	case s.write != nil:
+		s.write.cancel()
+		return nil
+	case s.ask != nil:
+		s.ask.cancel()
+		return nil
+	}
 	if !s.running() {
 		a.msg = "No query is running"
 		return nil
@@ -423,7 +455,7 @@ func (a *App) runNews(r *run) tea.Cmd {
 	if err := r.historyError(); err != nil {
 		a.note("Cannot write the history: " + reason(err))
 	}
-	if !visible || r.plan.Conn != a.current() {
+	if (!visible || r.plan.Conn != a.current()) && !(r.again && err == nil) {
 		a.note(r.plan.Conn + ": " + text)
 	}
 	r.tab, r.text = nil, ""
@@ -466,21 +498,23 @@ func (s *connState) show(i int) {
 	at, res := s.run.result(i)
 	s.run.at = at
 	s.grid.SetResult(res)
+	s.grid.goTo(s.run.back)
 }
 
 // step shows the next result, or the one before.
-func (a *App) step(s *connState, by int) {
+func (a *App) step(s *connState, by int) tea.Cmd {
 	if s.table.name != "" || s.run == nil || s.run.at < 0 {
-		return
+		return nil
 	}
 	first, total := s.run.bounds()
 	to := s.run.at + by
 	if to < first && first > 0 {
 		a.msg = fmt.Sprintf("The app keeps only the last %d results", keepResults)
 	}
-	if to >= first && to < total {
-		s.show(to)
+	if to < first || to >= total {
+		return nil
 	}
+	return a.askLost(a.current(), "Show a different result", func() tea.Cmd { s.show(to); return nil })
 }
 
 // runTitle returns the title of the Results panel for a run.
@@ -523,7 +557,14 @@ func (s *connState) runView(d sqltext.Dialect, w, h int) []string {
 	case r.Err != nil:
 		return append(out, wrap(runError(s.run.at+1, *r), w, h-1)...)
 	case r.HasRows:
-		return append(out, strings.Split(s.grid.View(w, h-1), "\n")...)
+		var problem []string
+		if s.grid.problem != "" {
+			problem = wrap(s.grid.problem, w, min(h-1, 4))
+		}
+		if h -= len(problem) + 1; h > 0 {
+			out = append(out, strings.Split(s.grid.View(w, h), "\n")...)
+		}
+		return append(out, problem...)
 	}
 	text := "Done"
 	switch sqltext.FirstKeyword(d, r.SQL) {
