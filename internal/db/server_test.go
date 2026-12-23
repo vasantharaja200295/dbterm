@@ -750,3 +750,180 @@ func TestLostAfterSuccess(t *testing.T) {
 		}
 	}
 }
+
+// runScript runs the statements as one script and returns the texts of the
+// rows of the last one that ran.
+func runScript(d *DB, sql ...string) (last []string, err error) {
+	var ss []sqltext.Statement
+	for _, s := range sql {
+		ss = append(ss, stmt(s))
+	}
+	err = d.RunAll(context.Background(), ss, 0, func(_ int, r Result) { last = rowText(r) })
+	return last, err
+}
+
+// The app tells if the session uses a different search path than at its start.
+func TestPostgresMoved(t *testing.T) {
+	t.Parallel()
+	c := dockerConfig(t, "postgres")
+	d, other := open(t, c, testPassword), open(t, c, testPassword)
+	mustRun(t, other, "DROP SCHEMA IF EXISTS moved_s CASCADE")
+	mustRun(t, other, "CREATE SCHEMA moved_s")
+	mustRun(t, other, "CREATE PROCEDURE moved_s.moves() LANGUAGE plpgsql AS $$ BEGIN SET search_path = moved_s; END $$")
+	const start = `"$user", public`
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT 1", ""},
+		{"SET search_path = moved_s, public", "moved_s, public"},
+		{"SELECT 1", "moved_s, public"},
+		{"SET search_path = " + start, ""}, // the same value as at the start
+		{"SET search_path = moved_s", "moved_s"},
+		{"RESET search_path", ""},
+		{"DO $$ BEGIN SET search_path = moved_s; END $$", "moved_s"},
+		{"DISCARD ALL", ""},
+		{"SELECT set_config('search_path', '', false)", "(none)"},
+		{"RESET ALL", ""},
+		{"CALL moved_s.moves()", "moved_s"},
+		{"RESET search_path", ""},
+		{"PREPARE p AS SELECT set_config('search_path', 'moved_s', false)", ""},
+		{"EXECUTE p", "moved_s"},
+		{"RESET search_path", ""},
+		// The end of a transaction can put the old value back.
+		{"BEGIN", ""},
+		{"SET LOCAL search_path = moved_s", "moved_s"},
+		{"COMMIT", ""},
+		{"BEGIN", ""},
+		{"SET search_path = moved_s", "moved_s"},
+		{"SAVEPOINT a", "moved_s"},
+		{"SET search_path = public", "public"},
+		{"ROLLBACK TO a", "moved_s"},
+		{"SELECT 1/0", "moved_s"},
+		{"SET search_path = public", "moved_s"}, // the transaction failed before
+		{"ROLLBACK", ""},
+	} {
+		d.Run(context.Background(), stmt(c.sql), 0)
+		if got := d.Moved(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.sql, got, c.want)
+		}
+	}
+
+	// The question must not change an open or failed transaction. A query
+	// before SET TRANSACTION would be an error.
+	mustRun(t, d, "BEGIN")
+	mustRun(t, d, "SET LOCAL search_path = moved_s")
+	mustRun(t, d, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+	if d.Run(context.Background(), stmt("SELECT 1/0"), 0).Err == nil || !d.TxOpen() {
+		t.Error("the transaction is not open")
+	}
+	d.Run(context.Background(), stmt("SET search_path = moved_s"), 0)
+	if !d.TxOpen() {
+		t.Error("the question ended the transaction")
+	}
+	mustRun(t, d, "ROLLBACK")
+
+	// An error ends the script after the change.
+	if _, err := runScript(d, "SET search_path = moved_s", "SELECT * FROM gone"); err == nil || d.Moved() != "moved_s" {
+		t.Error(err, d.Moved())
+	}
+	// A new session starts again.
+	mustRun(t, other, "SELECT pg_terminate_backend("+sessionID(t, d)+")")
+	time.Sleep(50 * time.Millisecond)
+	if err := d.Run(context.Background(), stmt("SELECT 1"), 0).Err; !errors.Is(err, ErrSessionLost) || d.Moved() != "" {
+		t.Error(err, d.Moved())
+	}
+	mustRun(t, d, "SET search_path = moved_s")
+	if d.Moved() != "moved_s" {
+		t.Error("the new session shows no change")
+	}
+
+	// The start is the value of the role or the database, not of the server.
+	mustRun(t, other, "DROP ROLE IF EXISTS moved_role")
+	mustRun(t, other, "CREATE ROLE moved_role LOGIN PASSWORD 'x'")
+	mustRun(t, other, "ALTER ROLE moved_role SET search_path = moved_s")
+	c.User = "moved_role"
+	e := open(t, c, "x")
+	mustRun(t, e, "COMMIT")
+	if e.Moved() != "" {
+		t.Error(e.Moved())
+	}
+	mustRun(t, e, "SET search_path = public")
+	if e.Moved() != "public" {
+		t.Error(e.Moved())
+	}
+}
+
+func TestMySQLMoved(t *testing.T) {
+	t.Parallel()
+	c := dockerConfig(t, "mysql")
+	c.User = "root"
+	d, other := open(t, c, testPassword), open(t, c, testPassword)
+	for _, name := range []string{"moved_a", "moved_é"} {
+		mustRun(t, other, "DROP DATABASE IF EXISTS "+name)
+		mustRun(t, other, "CREATE DATABASE "+name)
+	}
+	mustRun(t, other, "CREATE TABLE moved_a.t (x INT PRIMARY KEY)")
+	mustRun(t, other, "CREATE PROCEDURE moved_a.warns() SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'careful'")
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT 1", ""},
+		{"USE moved_a", "moved_a"},
+		{"SELECT 1", "moved_a"},
+		{"USE gone", "moved_a"},
+		{"SET character_set_results = latin1", "moved_a"},
+		{"USE moved_é", "moved_é"},
+		{"SET character_set_results = utf8mb4", "moved_é"},
+		{"USE dbterm", ""},
+		{"/*!40000 USE moved_é */", "moved_é"},
+		{"DROP DATABASE moved_é", "(none)"},
+		{"USE moved_a", "moved_a"},
+		{"BEGIN", "moved_a"},
+		{"USE dbterm", ""},
+		{"USE moved_a", "moved_a"},
+		{"ROLLBACK", "moved_a"},
+	} {
+		d.Run(context.Background(), stmt(c.sql), 0)
+		if got := d.Moved(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.sql, got, c.want)
+		}
+	}
+
+	// An open transaction stays, with its changes.
+	mustRun(t, d, "BEGIN")
+	mustRun(t, d, "INSERT INTO t VALUES (1)")
+	mustRun(t, d, "USE dbterm")
+	if !d.TxOpen() || !testSQL["mysql"].inTx(d) {
+		t.Error("the question ended the transaction")
+	}
+	mustRun(t, d, "ROLLBACK")
+	if got := count(t, d, "moved_a.t"); got != "0" {
+		t.Error(got, "rows")
+	}
+	// This setting is only for the next transaction.
+	mustRun(t, d, "SET TRANSACTION READ ONLY")
+	mustRun(t, d, "START TRANSACTION")
+	if err := d.Run(context.Background(), stmt("INSERT INTO moved_a.t VALUES (1)"), 0).Err; err == nil || !strings.Contains(err.Error(), "READ ONLY") {
+		t.Error("the question used the setting:", err)
+	}
+	mustRun(t, d, "ROLLBACK")
+
+	// The next statement of a script reads the diagnostics.
+	if got, err := runScript(d, "USE moved_a", "CALL warns()", "SHOW WARNINGS"); err != nil || len(got) != 3 || got[2] != "careful" {
+		t.Error(got, err)
+	}
+	if got, err := runScript(d, "INSERT INTO t VALUES (1), (2)", "SELECT SQL_CALC_FOUND_ROWS * FROM t LIMIT 1", "SET @a = 1", "SELECT FOUND_ROWS()"); err != nil || got[0] != "2" {
+		t.Error(got, err)
+	}
+	if got, err := runScript(d, "USE dbterm", "SELECT ROW_COUNT()"); err != nil || got[0] != "0" || d.Moved() != "" {
+		t.Error(got, err, d.Moved())
+	}
+	if _, err := runScript(d, "USE moved_a", "SHOW WARNINGS", "SELECT * FROM gone"); err == nil || d.Moved() != "moved_a" {
+		t.Error(err, d.Moved())
+	}
+
+	mustRun(t, other, "KILL "+sessionID(t, d))
+	time.Sleep(50 * time.Millisecond)
+	if err := d.Run(context.Background(), stmt("SELECT 1"), 0).Err; !errors.Is(err, ErrSessionLost) || d.Moved() != "" {
+		t.Error(err, d.Moved())
+	}
+	if got := mustRun(t, d, "SELECT DATABASE()"); got.Rows[0][0].Text != "dbterm" || d.Moved() != "" {
+		t.Error(got.Rows, d.Moved())
+	}
+}

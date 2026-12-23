@@ -1,8 +1,11 @@
 package sqltext
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // TxEffect is the effect of a statement on the transaction state.
@@ -110,7 +113,36 @@ func follows(t []token, first string, words ...string) bool {
 	return false
 }
 
-// ReadsDiagnostics tells if the statement reads the row count, the warnings or
+// MovesSession tells if the statement can change the database or the search path
+// of the session. The end of a transaction can put an old search path back.
+func MovesSession(d Dialect, stmt string) bool {
+	t := tokens(d, stmt)
+	switch kw := word(t, 0); d {
+	case MySQL:
+		switch kw {
+		case "USE", "SET", "CALL", "EXECUTE", "COMMIT", "ROLLBACK":
+			return true
+		case "DROP": // the database of the session can go away
+			return word(t, 1) == "DATABASE" || word(t, 1) == "SCHEMA"
+		}
+		return strings.HasPrefix(kw, "/*") // the server runs this comment
+	case Postgres:
+		switch kw {
+		case "SET", "RESET", "DISCARD", "CALL", "DO", "EXECUTE", "COMMIT", "END", "ROLLBACK", "ABORT":
+			return true
+		case "PREPARE":
+			return word(t, 1) == "TRANSACTION"
+		}
+		for i := range t {
+			if n, _ := name(d, t, i); n == "set_config" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ReadsDiagnostics tells if the statement reads the row counts, the warnings or
 // the errors of the statement before it.
 func ReadsDiagnostics(d Dialect, stmt string) bool {
 	if d != MySQL {
@@ -120,7 +152,7 @@ func ReadsDiagnostics(d Dialect, stmt string) bool {
 	kw := word(t, 0)
 	for i := range t {
 		switch word(t, i) {
-		case "ROW_COUNT", "WARNING_COUNT", "ERROR_COUNT":
+		case "ROW_COUNT", "FOUND_ROWS", "WARNING_COUNT", "ERROR_COUNT":
 			return true
 		case "WARNINGS", "ERRORS", "DIAGNOSTICS":
 			if kw == "SHOW" || kw == "GET" {
@@ -240,24 +272,65 @@ func Tx(d Dialect, stmt string) TxEffect {
 	return TxNone
 }
 
-// ConnName returns the name in a "-- @conn name" line. Only blank lines and
-// "--" comment lines can be before it.
-func ConnName(src string) (string, bool) {
-	for line := range strings.SplitSeq(strings.TrimPrefix(src, bom), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+// ConnName returns the name in the "-- @conn name" comments before the first
+// statement, or "" if there is none. The error tells that a comment there
+// starts with "@conn" and is not valid, or that two of them have different
+// names. A wrong guess here would run the SQL on a different database.
+//
+// The dialect is not known, because the connection gives it. Thus a comment of
+// one dialect counts for all of them.
+func ConnName(src string) (name string, err error) {
+	for _, d := range []Dialect{SQLite, Postgres, MySQL} {
+		for i := 0; i < len(src); {
+			end, blank := scan(d, src, i)
+			switch {
+			case blank:
+				n, ok := connComment(src[i:end])
+				switch {
+				case !ok:
+					return "", errors.New("The @conn comment is not valid. Use: -- @conn name")
+				case n != "" && name != "" && n != name:
+					return "", errors.New("Two @conn comments have different names. Keep one: -- @conn name")
+				case n != "":
+					name = n
+				}
+			case src[i] == ';':
+			case d == MySQL && strings.EqualFold(src[i:end], "DELIMITER"):
+				line, _, _ := strings.Cut(src[i:], "\n")
+				end = i + len(line)
+			default: // the first statement
+				end = len(src)
+			}
+			i = end
 		}
-		comment, ok := strings.CutPrefix(line, "--")
-		if !ok {
-			break
-		}
-		rest, ok := strings.CutPrefix(strings.TrimSpace(comment), "@conn")
-		if name := strings.TrimSpace(rest); ok && name != "" && strings.IndexByte(spaces, rest[0]) >= 0 {
+	}
+	return name, nil
+}
+
+// connComment returns the name in a comment, or "" if it has none. ok is false
+// for a comment that starts with "@conn" in a form that is not valid.
+func connComment(comment string) (name string, ok bool) {
+	body, line := strings.CutPrefix(comment, "--")
+	if line {
+		rest, found := strings.CutPrefix(strings.TrimSpace(body), "@conn")
+		r, _ := utf8.DecodeRuneInString(rest)
+		if name := strings.TrimSpace(rest); found && name != "" && unicode.IsSpace(r) {
 			return name, true
 		}
 	}
-	return "", false
+	body = strings.TrimPrefix(strings.TrimPrefix(body, "/*"), "#")
+	for part := range strings.FieldsFuncSeq(body, func(r rune) bool { return !line && (r == '\n' || r == '\r') }) {
+		// IsPrint is false for a character that the user cannot see.
+		part = strings.TrimLeftFunc(part, func(r rune) bool { return r == '*' || r == ' ' || !unicode.IsPrint(r) })
+		if len(part) < len("@conn") || !strings.EqualFold(part[:len("@conn")], "@conn") {
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(part[len("@conn"):])
+		if size == 0 || r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) { // not a longer word
+			return "", false
+		}
+	}
+	return "", true
 }
 
 // EditableTable returns the table of a simple SELECT, without quotes. The

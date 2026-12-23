@@ -212,6 +212,12 @@ func (postgresDialect) withAffected(_ context.Context, conn *sql.Conn) (int64, e
 	return 0, sql.ErrConnDone
 }
 
+// place uses SHOW, because a SELECT would make a later SET TRANSACTION fail.
+func (postgresDialect) place(ctx context.Context, conn *sql.Conn) (path string, err error) {
+	err = conn.QueryRowContext(ctx, "SHOW search_path").Scan(&path)
+	return path, err
+}
+
 // canWrite looks for the names in all schemas, because the search path of the
 // session is not known here. A volatile function can write. The server does
 // not know this for an aggregate, so an aggregate of a user also counts.

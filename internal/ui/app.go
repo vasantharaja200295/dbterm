@@ -221,13 +221,13 @@ func (a *App) restore(s session) {
 	if err := a.store.Visit(a.w.Root); err != nil {
 		a.note("Cannot save the state: " + reason(err))
 	}
+	// An unknown connection stays, because the file must not use the default
+	// without a word to the user.
 	for rel, name := range s.state.Conns {
-		if _, ok := a.lookup(name); ok {
-			if a.choices == nil {
-				a.choices = map[string]string{}
-			}
-			a.choices[filepath.Join(a.w.Root, filepath.FromSlash(rel))] = name
+		if a.choices == nil {
+			a.choices = map[string]string{}
 		}
+		a.choices[filepath.Join(a.w.Root, filepath.FromSlash(rel))] = name
 	}
 	for i, f := range s.files {
 		if f == nil || a.findTab(f.Path) >= 0 {
@@ -834,6 +834,11 @@ func (a *App) status(c shownConn) string {
 		text = c.err.Error()
 	} else if c.Name != "" {
 		text = head(c.Name, 30) + " (" + c.Driver + ")"
+		if c.state.db != nil {
+			if place := c.state.db.Moved(); place != "" { // the SQL goes there
+				state = " → " + cut(cleanCell(head(place, 30)), 30)
+			}
+		}
 		if c.ReadOnly {
 			state += " │ READ-ONLY"
 		}

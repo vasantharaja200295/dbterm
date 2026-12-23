@@ -53,10 +53,15 @@ type DB struct {
 	// unsure tells that tx can be wrong until the next statement ends. Only a
 	// run uses it.
 	unsure bool
-	busy   atomic.Bool
-	tx     atomic.Bool
-	life   context.Context // ends at Close
-	end    context.CancelFunc
+	// start is the place of the session at its start. asks tells that a
+	// statement can have changed the place. Only a run uses these two.
+	start string
+	asks  bool
+	moved atomic.Pointer[string] // see Moved
+	busy  atomic.Bool
+	tx    atomic.Bool
+	life  context.Context // ends at Close
+	end   context.CancelFunc
 	// mu protects conn. A run holds it, so that Close does not free the
 	// session while a cancel can still use it.
 	mu sync.Mutex
@@ -86,7 +91,45 @@ func Open(ctx context.Context, c Config, password string) (*DB, error) {
 	}
 	d := &DB{dl: dl, config: c, pool: pool, conn: conn}
 	d.life, d.end = context.WithCancel(context.Background())
+	d.newSession()
 	return d, nil
+}
+
+// newSession reads the place at the start of the session d.conn.
+func (d *DB) newSession() {
+	ctx, cancel := context.WithTimeout(d.life, connectLimit)
+	defer cancel()
+	// After an error, the place shows after the first change.
+	d.start, _ = d.dl.place(ctx, d.conn)
+}
+
+// ask reads the place of the session after a change. If the session gives no
+// answer, for example in a failed transaction, the next statement asks again.
+func (d *DB) ask() {
+	ctx, cancel := context.WithTimeout(d.life, connectLimit)
+	defer cancel()
+	now, err := d.dl.place(ctx, d.conn)
+	if err != nil {
+		return
+	}
+	d.asks = false
+	if now == d.start {
+		d.moved.Store(nil)
+		return
+	}
+	if now == "" {
+		now = "(none)"
+	}
+	d.moved.Store(&now)
+}
+
+// Moved returns the database or the search path of the session, if a statement
+// changed it, or "". It does not wait for a run.
+func (d *DB) Moved() string {
+	if p := d.moved.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // Close stops all runs and closes the connections. An open transaction rolls

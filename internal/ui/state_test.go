@@ -121,8 +121,7 @@ func TestRestore(t *testing.T) {
 	}
 	shows(t, b, "▸b.sql", "SELECT 'é'")
 
-	// A deleted file and an unknown connection do not come back. A cursor
-	// moves to a valid position.
+	// A deleted file does not come back. A cursor moves to a valid position.
 	if err := os.Remove(filepath.Join(root, "sub", "b.sql")); err != nil {
 		t.Fatal(err)
 	}
@@ -142,13 +141,42 @@ func TestRestore(t *testing.T) {
 	if got := tabNames(c); got != "a.sql d.sql" || c.msg != "" || c.dialog != nil {
 		t.Fatal(got, c.msg)
 	}
-	if c.tabs[0].Offset() != 0 || c.tabs[1].Offset() != 1 || len(c.choices) != 0 {
-		t.Error(c.tabs[0].Offset(), c.tabs[1].Offset(), c.choices)
+	if c.tabs[0].Offset() != 0 || c.tabs[1].Offset() != 1 {
+		t.Error(c.tabs[0].Offset(), c.tabs[1].Offset())
 	}
 	for i, want := range []string{"é", "x"} {
 		if got := c.tabs[i].Text(); got != want || c.tabs[i].Dirty() {
 			t.Errorf("%q, want %q", got, want)
 		}
+	}
+}
+
+// The connection of a saved choice can be gone. The file must not use the
+// default then.
+func TestRestoreKeepsUnknownChoice(t *testing.T) {
+	root, dir := folder(t, map[string]string{"a.sql": "INSERT INTO log VALUES ('x')"}), t.TempDir()
+	if err := workspace.OpenStore(dir).Save(root, workspace.State{OpenFiles: []string{"a.sql"}, Conns: map[string]string{"a.sql": "gone"}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the choice stays after a quit
+		a := startStore(t, root, "", "", dir)
+		send(a, "alt+3")
+		for _, k := range []string{"f5", "ctrl+r", "ctrl+l"} {
+			send(a, k)
+			if got := logged(t, a, "local"); got != "" || len(a.conns) != 0 {
+				t.Fatalf("%s: the default got %q", k, got)
+			}
+			shows(t, a, `Unknown connection "gone"`)
+		}
+		if a.current() != "" {
+			t.Error(a.current())
+		}
+		send(a, "ctrl+q")
+	}
+	a := startStore(t, root, "", "", dir)
+	send(a, "ctrl+t", "home", "enter", "alt+3", "f5")
+	if got := logged(t, a, "local"); got != "x" || a.current() != "local" {
+		t.Error(got, a.current())
 	}
 }
 

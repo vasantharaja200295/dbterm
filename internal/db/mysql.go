@@ -168,6 +168,14 @@ func (*mysqlDialect) txOpen(conn *sql.Conn) bool {
 	return !errors.Is(err, &mysql.MySQLError{Number: 1305}) // it does not exist
 }
 
+// place reads the bytes of the name, because the session can have a different
+// character set.
+func (*mysqlDialect) place(ctx context.Context, conn *sql.Conn) (string, error) {
+	var database sql.NullString // NULL if there is none
+	err := conn.QueryRowContext(ctx, "SELECT CAST(DATABASE() AS BINARY)").Scan(&database)
+	return database.String, err
+}
+
 // canWrite looks for the names in all databases. The server does not check what
 // a function says about its writes, so each stored function counts.
 func (*mysqlDialect) canWrite(ctx context.Context, pool *sql.DB, stmt string) bool {

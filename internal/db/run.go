@@ -70,14 +70,20 @@ func (d *DB) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int, ea
 	return nil
 }
 
-// settle reads the transaction state if the last statement of a script left it
-// open. The statement after it did not run then.
+// settle asks the session what the last statement of a script left open. The
+// statement after it did not run then.
 func (d *DB) settle() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.unsure && d.conn != nil && d.life.Err() == nil {
+	if d.conn == nil || d.life.Err() != nil {
+		return
+	}
+	if d.unsure {
 		d.tx.Store(d.dl.txOpen(d.conn))
 		d.unsure = false
+	}
+	if d.asks {
+		d.ask()
 	}
 }
 
@@ -118,6 +124,7 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 			return failed(err)
 		}
 		d.conn = conn
+		d.newSession()
 	}
 
 	open := d.tx.Load()
@@ -156,6 +163,10 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 		d.tx.Store(true)
 	case effect == sqltext.TxEnd:
 		d.tx.Store(false)
+	}
+	d.asks = d.asks || sqltext.MovesSession(dia, s.Text)
+	if d.asks && !lost && (r.Err != nil || !sqltext.ReadsDiagnostics(dia, next)) {
+		d.ask()
 	}
 	if sent && ctx.Err() != nil && r.Err == ctx.Err() {
 		if kind := d.cancelKind(s.Text, open); kind != nil {
@@ -197,7 +208,8 @@ func (d *DB) cancelKind(stmt string, open bool) error {
 func (d *DB) drop(ctx context.Context, ran string, cause error) error {
 	discard(d.conn)
 	open, unsure := d.tx.Swap(false), d.unsure
-	d.conn, d.unsure = nil, false
+	d.conn, d.unsure, d.asks = nil, false, false
+	d.moved.Store(nil)
 	commit := (open || unsure) && sqltext.Commits(d.dl.sql(), ran)
 	text := "Session restarted. "
 	switch {

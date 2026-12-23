@@ -71,17 +71,44 @@ func TestConnName(t *testing.T) {
 		{"-- @conn shop\nSELECT 1", "shop"},
 		{"\ufeff\r\n  -- report\r\n\r\n--@conn  my shop db  \r\nSELECT 1", "my shop db"},
 		{"-- @conn shop", "shop"},
+		{"-- @conn\u00a0shop\nSELECT 1", "shop"}, // a space from a web page
+		{"-- @conn shop\n/* a */ -- @conn shop\nSELECT 1", "shop"},
+		{"-- a\r-- @conn shop\rSELECT 1", "shop"},
+		// Comments, empty parts and DELIMITER are not statements.
+		{"/* a */\n-- @conn shop", "shop"},
+		{"/* a\n b */ -- @conn shop\nSELECT 1", "shop"},
+		{"/* a /* b */ c */\n-- @conn shop\nSELECT 1", "shop"},
+		{"# a\n-- @conn shop\nSELECT 1", "shop"},
+		{";\n-- @conn shop\nSELECT 1", "shop"},
+		{"delimiter //\n-- @conn shop\nSELECT 1//", "shop"},
+		// Not a comment before the first statement.
 		{"SELECT 1; -- @conn shop", ""},
 		{"SELECT 1;\n-- @conn shop", ""},
-		{"/* a */\n-- @conn shop", ""},
+		{"SELECT 1;\n/* @conn shop */", ""},
+		{"SELECT '\n-- @conn shop\n'", ""},
+		// Other words.
 		{"-- @connshop\n", ""},
-		{"-- @conn \n", ""},
+		{"-- @connection shop\n", ""},
+		{"-- @conn_shop\n# @connections\n/* @connect */", ""},
 		{"-- see @conn shop", ""},
+		{"-- me@conn shop\n/* a@conn.example */", ""},
+		{"-- -- @conn shop\nSELECT 1", ""}, // the user switched it off
 		{"", ""},
 	} {
-		got, ok := ConnName(c.src)
-		if got != c.want || ok != (c.want != "") {
-			t.Errorf("%q: got %q %v", c.src, got, ok)
+		if got, err := ConnName(c.src); got != c.want || err != nil {
+			t.Errorf("%q: got %q %v", c.src, got, err)
+		}
+	}
+	for _, src := range []string{
+		"-- @conn: other", "-- @conn=other", "-- @Conn other", "-- @CONN other", "-- @conn", "-- @conn \n",
+		"/* @conn other */", "/** @conn other */", "/*\n * @conn other\n */", "/*\n * Report\n * @conn other\n */",
+		"/*@conn other", "# @conn other", "#@conn: other", "-- * @conn other", "-- \u200b@conn other", "-- @conn\u200bother",
+		"-- @conn shop\n-- @conn other", "-- @conn shop\n-- @conn Shop", "-- @conn shop\n/* @conn shop */",
+		"-- a\n\n/* b */ -- @conn: other", ";-- @conn=other", "--@conn=other",
+	} {
+		got, err := ConnName(src + "\nDELETE FROM t")
+		if got != "" || err == nil || !strings.Contains(err.Error(), "-- @conn name") {
+			t.Errorf("%q: got %q %v", src, got, err)
 		}
 	}
 }
@@ -189,7 +216,7 @@ func TestCopiesToClient(t *testing.T) {
 func TestReadsDiagnostics(t *testing.T) {
 	for sql, want := range map[string]bool{
 		"SELECT row_count()": true, "SHOW WARNINGS LIMIT 5": true, "show errors": true, "SHOW COUNT(*) WARNINGS": true,
-		"INSERT INTO log SELECT ROW_COUNT ()": true, "GET DIAGNOSTICS @n = NUMBER": true, "SELECT @@warning_count": true,
+		"INSERT INTO log SELECT ROW_COUNT ()": true, "GET DIAGNOSTICS @n = NUMBER": true, "SELECT @@warning_count": true, "SELECT FOUND_ROWS()": true,
 		"SHOW TABLES": false, "SELECT * FROM errors": false, "SELECT 'ROW_COUNT'": false, "": false,
 	} {
 		if got := ReadsDiagnostics(MySQL, sql); got != want {
@@ -248,6 +275,32 @@ func TestCommits(t *testing.T) {
 	} {
 		if got := Commits(MySQL, sql); got != want {
 			t.Errorf("%q: got %v", sql, got)
+		}
+	}
+}
+
+func TestMovesSession(t *testing.T) {
+	both := []string{"SET x = 1", "-- a\nset x = 1", "CALL p()", "EXECUTE p", "COMMIT", "ROLLBACK TO a"}
+	for d, list := range map[Dialect][]string{
+		Postgres: append(both, "RESET ALL", "DISCARD ALL", "DO $$ BEGIN END $$", "END", "ABORT", "PREPARE TRANSACTION 'x'",
+			"SELECT pg_catalog.set_config('search_path', '', false)", `INSERT INTO t SELECT "set_config"('a', 'b', true)`),
+		MySQL: append(both, "USE x", "/*!40000 USE x */", "DROP DATABASE x", "drop schema if exists x"),
+	} {
+		for _, sql := range list {
+			if !MovesSession(d, sql) {
+				t.Errorf("%d %q: false", d, sql)
+			}
+		}
+	}
+	for d, list := range map[Dialect][]string{
+		Postgres: {"SELECT 1", "SELECT 'set_config'", "UPDATE t SET x = 1", "BEGIN", "PREPARE p AS SELECT 1", "DROP SCHEMA x", ""},
+		MySQL:    {"SELECT 1", "INSERT INTO t VALUES (1)", "DROP TABLE x", "PREPARE p FROM 'SELECT 1'", "DO SLEEP(1)", ""},
+		SQLite:   {"COMMIT", "ROLLBACK"},
+	} {
+		for _, sql := range list {
+			if MovesSession(d, sql) {
+				t.Errorf("%d %q: true", d, sql)
+			}
 		}
 	}
 }

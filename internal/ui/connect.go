@@ -30,7 +30,11 @@ func (a *App) connFor(t *tab) (string, error) {
 
 // connOf is connFor for the text of a file. key comes from choiceKey.
 func (a *App) connOf(key, text string) (string, error) {
-	if name, ok := sqltext.ConnName(text); ok {
+	name, err := sqltext.ConnName(text)
+	if err != nil {
+		return "", err
+	}
+	if name != "" {
 		if _, ok := a.lookup(name); !ok {
 			return "", fmt.Errorf("@conn names the unknown connection %q", name)
 		}
@@ -79,7 +83,12 @@ func (a *App) askConn() {
 		a.listConns("")
 		return
 	}
-	if name, ok := sqltext.ConnName(t.Text()); ok {
+	name, err := sqltext.ConnName(t.Text())
+	if err != nil {
+		a.msg = err.Error()
+		return
+	}
+	if name != "" {
 		a.msg = "This file uses @conn " + name + ". Change the comment to use a different connection."
 		return
 	}

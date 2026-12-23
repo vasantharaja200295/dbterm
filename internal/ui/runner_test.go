@@ -14,6 +14,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
@@ -554,6 +555,99 @@ func TestConnOrder(t *testing.T) {
 	// A file that opens again keeps its choice.
 	settle(a, a.openFile(filepath.Join(a.w.Root, "q.sql")))
 	conn("other")
+}
+
+// Each rule for the connection of a file, with each way to run. The row shows
+// the database that got the SQL.
+func TestRowGoesTo(t *testing.T) {
+	const insert = "INSERT INTO log VALUES ('x')"
+	choose := func(name string) func(a *App) {
+		return func(a *App) { a.choices = map[string]string{a.choiceKey(filepath.Join(a.w.Root, "q.sql")): name} }
+	}
+	cases := []struct {
+		name, comment string
+		setup         func(a *App)
+		want          string // the connection, or "" if nothing runs
+		status        string // a part of the status bar
+	}{
+		{"default", "", nil, "local", "local (sqlite)"},
+		{"choice", "", choose("other"), "other", "other (sqlite)"},
+		{"comment", "-- @conn other\n", nil, "other", "other (sqlite)"},
+		{"comment before choice", "-- @conn local\n", choose("other"), "local", "local (sqlite)"},
+		{"comment after a block comment", "/* report\n */\n-- @conn other\n", nil, "other", "other (sqlite)"},
+		{"unknown comment", "-- @conn nope\n", choose("other"), "", "nope"},
+		{"unknown choice", "", choose("gone"), "", "gone"},
+		{"no default", "", func(a *App) { a.w.Default = "" }, "", "no connection"},
+		{"two names", "-- @conn other\n-- @conn local\n", nil, "", "-- @conn name"},
+	}
+	for _, bad := range []string{"-- @conn: other", "-- @conn=other", "-- @Conn other", "-- @conn", "/* @conn other */", "# @conn other"} {
+		cases = append(cases, struct {
+			name, comment string
+			setup         func(a *App)
+			want, status  string
+		}{bad, bad + "\n", nil, "", "-- @conn name"})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := runApp(t, map[string]string{"q.sql": c.comment + insert}, "q.sql")
+			if c.setup != nil {
+				c.setup(a)
+			}
+			a.tab().GoTo(strings.Count(c.comment, "\n") + 1)
+			if got := ansi.Strip(a.status(a.shown())); !strings.Contains(got, c.status) {
+				t.Errorf("status %q", got)
+			}
+			if c.want == "" {
+				hides(t, a, "Schema local", "Schema other")
+			}
+			runs := 0
+			for name, run := range map[string]func(){
+				"statement": func() { send(a, "ctrl+r") },
+				"line":      func() { send(a, "ctrl+l") },
+				"file":      func() { send(a, "f5") },
+				"selection": func() {
+					for range len(insert) {
+						send(a, "shift+right")
+					}
+					send(a, "ctrl+r")
+				},
+				"disk": func() {
+					if send(a, "alt+1", "r"); a.dialog != nil {
+						send(a, "y")
+					}
+				},
+			} {
+				a.dialog, a.focus = nil, editorID
+				a.tab().GoTo(strings.Count(c.comment, "\n") + 1)
+				run()
+				runs++
+				for _, conn := range []string{"local", "other"} {
+					want := ""
+					if conn == c.want {
+						want = strings.TrimSpace(strings.Repeat("x ", runs))
+					}
+					if got := logged(t, a, conn); got != want {
+						t.Fatalf("%s: %s has %q, want %q", name, conn, got, want)
+					}
+				}
+				if c.want == "" && a.msg == "" && a.dialog == nil {
+					t.Errorf("%s: no message", name)
+				}
+			}
+		})
+	}
+
+	t.Run("command line", func(t *testing.T) {
+		b := runApp(t, map[string]string{"q.sql": insert})
+		path := filepath.Join(b.w.Root, "arg.db")
+		makeDB(t, path, "CREATE TABLE log (v TEXT)")
+		a := start(t, load(t, b.w.Root), "", path)
+		openTabs(a, "q.sql")
+		send(a, "f5")
+		if got := logged(t, a, "arg") + "|" + logged(t, a, "local"); got != "x|" {
+			t.Error(got)
+		}
+	})
 }
 
 func TestNoConnection(t *testing.T) {

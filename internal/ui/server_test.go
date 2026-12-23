@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/zalando/go-keyring"
 
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
+	"dbterm/internal/workspace"
 )
 
 // This test uses the PostgreSQL server of compose.yaml.
@@ -199,4 +201,58 @@ func TestPostgresPassword(t *testing.T) {
 	shows(t, b, "42", "1/1  1 row")
 	press(b, "ctrl+q")
 	noSecret(t, b, password, dir)
+}
+
+// The status bar shows the database or the schema that a run changed. This is
+// where the SQL goes.
+func TestSessionPlace(t *testing.T) {
+	if os.Getenv("DBTERM_TEST_DOCKER") != "1" {
+		t.Skip("DBTERM_TEST_DOCKER is not 1")
+	}
+	for _, c := range []struct {
+		conn       workspace.Connection
+		make, move string
+		back       string
+	}{
+		{workspace.Connection{Driver: "mysql", Port: 53306, User: "root", Database: "dbterm"}, "DATABASE", "USE place_two", "USE dbterm"},
+		{workspace.Connection{Driver: "postgres", Port: 55432, User: "dbterm", Database: "dbterm"}, "SCHEMA", "SET search_path = place_two", "RESET search_path"},
+	} {
+		t.Run(c.conn.Driver, func(t *testing.T) {
+			const password = "te st:/?#@%&=;"
+			c.conn.Name, c.conn.Host = "shop", "127.0.0.1"
+			root := t.TempDir()
+			write(t, filepath.Join(root, "q.sql"), "")
+			w := load(t, root)
+			w.Default, w.Connections = "shop", []workspace.Connection{c.conn}
+			a := start(t, w, filepath.Join(root, "q.sql"), "")
+			a.passwords[secretKey(a.config(c.conn))] = password
+			run := func(sql string) {
+				t.Helper()
+				a.tab().SetText(sql)
+				a.focus = editorID
+				send(a, "f5")
+			}
+			run("DROP " + c.make + " IF EXISTS place_two" + map[string]string{"postgres": " CASCADE"}[c.conn.Driver] + "; CREATE " + c.make + " place_two;" +
+				"DROP TABLE IF EXISTS place_log; CREATE TABLE place_log (v INT); CREATE TABLE place_two.place_log (v INT)")
+			name := "shop (" + c.conn.Driver + ")"
+			shows(t, a, name)
+			hides(t, a, "→")
+
+			run(c.move)
+			run("BEGIN; INSERT INTO place_log VALUES (7)")
+			shows(t, a, name+" → place_two │ TX open")
+			a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+			a.msg = strings.Repeat("long message ", 20)
+			shows(t, a, "→ place_two │ TX open")
+			a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+			run("COMMIT")
+			run("SELECT count(*) AS n FROM place_two.place_log WHERE v = 7")
+			if got := a.view().grid.res.Rows[0][0].Text; got != "1" {
+				t.Error("the row is not in place_two:", got)
+			}
+			run(c.back)
+			hides(t, a, "→")
+			run("DROP TABLE place_log; DROP " + c.make + " place_two" + map[string]string{"postgres": " CASCADE"}[c.conn.Driver])
+		})
+	}
 }
