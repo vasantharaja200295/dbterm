@@ -73,8 +73,13 @@ func (postgresDialect) open(_ context.Context, c Config, password string) (*sql.
 	}
 	// The ping finds a dead connection before a schema read uses it.
 	ping := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return true })
-	return openServer(connector{stdlib.GetConnector(*config, ping), func(_ context.Context, dc driver.Conn) (driver.Conn, error) {
-		return &pgConn{Conn: dc.(*stdlib.Conn)}, nil
+	return openServer(connector{stdlib.GetConnector(*config, ping), func(ctx context.Context, dc driver.Conn) (driver.Conn, error) {
+		pg := &pgConn{Conn: dc.(*stdlib.Conn)}
+		// The other styles show a time zone as a name that can mean two zones.
+		// A start parameter would lose the order of day and month that the
+		// database or the role has. SET keeps the order.
+		_, err := pg.ExecContext(ctx, "SET DateStyle = ISO", nil)
+		return pg, err
 	}}), nil
 }
 
@@ -409,29 +414,25 @@ func (postgresDialect) useSettings(ctx context.Context, c *appConn, t Table) err
 			return err
 		}
 	}
-	r, err := c.run(ctx, "SELECT current_setting('extra_float_digits')::int < 1, current_setting('DateStyle') !~ '^ISO'")
+	r, err := c.run(ctx, "SELECT current_setting('extra_float_digits')::int < 1")
 	if err != nil {
 		return err
 	}
-	now := rowTexts(r.Rows[0])
-	for _, x := range []struct {
-		wrong         bool
-		pattern, text string
-	}{
-		{true, "^reg", "has a reg type, so its text depends on the search_path"},
-		{now[0] == "true", "^float[48]$", "does not show all digits. Set extra_float_digits to 1"},
-		{now[1] == "true", "^timestamptz$", "has a time zone that is not certain. Set DateStyle to ISO"},
-	} {
-		if !x.wrong {
-			continue
-		}
-		col, err := pgColumn(ctx, c, t, t.PrimaryKey(), x.pattern)
-		if err != nil {
-			return err
-		}
-		if col != "" {
-			return fmt.Errorf("The key column %q %s", col, x.text)
-		}
+	col, err := pgColumn(ctx, c, t, t.PrimaryKey(), "^reg")
+	if err != nil {
+		return err
+	}
+	if col != "" {
+		return fmt.Errorf("The key column %q has a reg type, so its text depends on the search_path", col)
+	}
+	if r.Rows[0][0].Text != "true" {
+		return nil
+	}
+	if col, err = pgColumn(ctx, c, t, t.PrimaryKey(), "^float[48]$"); err != nil {
+		return err
+	}
+	if col != "" {
+		return fmt.Errorf("The key column %q does not show all digits. Set extra_float_digits to 1", col)
 	}
 	return nil
 }

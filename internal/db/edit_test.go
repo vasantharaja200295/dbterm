@@ -912,6 +912,54 @@ func TestPostgresEdit(t *testing.T) {
 		contains(t, short.Apply(ctx, tableOf(t, short, "sets"), change(text("0.1"), "a", "b")), "digits")
 	})
 
+	t.Run("defaults of the server", func(t *testing.T) {
+		drop := func() {
+			for _, sql := range []string{"DROP DATABASE IF EXISTS edit_style_db WITH (FORCE)", "DROP ROLE IF EXISTS edit_style_role"} {
+				if r := admin.Run(ctx, stmt(sql), 0); r.Err != nil {
+					t.Error(r.Err)
+				}
+			}
+		}
+		drop()
+		t.Cleanup(drop) // after the connections are closed, also after a failure
+		mustRun(t, admin, "CREATE ROLE edit_style_role LOGIN PASSWORD '"+testPassword+"'")
+		mustRun(t, admin, "CREATE DATABASE edit_style_db OWNER edit_style_role")
+		c := c
+		c.User, c.Database = "edit_style_role", "edit_style_db"
+		// The order of day and month stays as the server has it.
+		for _, x := range []struct{ target, style, day string }{
+			{"DATABASE edit_style_db", "SQL, MDY", "2026-05-01"}, {"ROLE edit_style_role", "Postgres, DMY", "2026-01-05"},
+		} {
+			mustRun(t, admin, "ALTER "+x.target+" SET DateStyle = '"+x.style+"'")
+			mustRun(t, admin, "ALTER "+x.target+" SET TimeZone = 'Asia/Kolkata'")
+			d := open(t, c, testPassword)
+			recreate(t, d, "styles", "k int PRIMARY KEY, at timestamptz, day date")
+			mustRun(t, d, "INSERT INTO styles VALUES (1, '2026-01-05 07:00+00', NULL)")
+			table := tableOf(t, d, "styles")
+			for i := range 2 {
+				r := d.Browse(ctx, table, 0, 1)
+				if i == 1 {
+					r = mustRun(t, d, "SELECT * FROM styles WHERE k = 1")
+					var err error
+					if table, err = d.SessionTable(ctx, "", "styles"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				at := map[string]Cell{"at": r.Rows[0][1]}
+				if at["at"].Text != "2026-01-05 12:30:00+05:30" {
+					t.Errorf("%s: shown as %q", x.style, at["at"].Text)
+				}
+				next := map[string]Cell{"k": text(fmt.Sprint(i + 2)), "at": at["at"], "day": text("05/01/2026")}
+				mustApply(t, d, table, Change{Kind: Update, Key: cells("k", 1), Old: at, New: at}, Change{Kind: Insert, New: next})
+				want(t, d, "SELECT count(*) FROM styles WHERE at <> '2026-01-05 07:00+00'", "0")
+				want(t, d, "SELECT day FROM styles WHERE k = "+fmt.Sprint(i+2), x.day)
+			}
+			mustRun(t, d, "RESET DateStyle")
+			_, err := d.SessionTable(ctx, "", "styles")
+			contains(t, err, "DateStyle")
+		}
+	})
+
 	t.Run("ambiguous settings", func(t *testing.T) {
 		defer mustRun(t, d, "RESET ALL")
 		mustRun(t, d, "CREATE DOMAIN moment AS timestamptz")
@@ -1222,6 +1270,14 @@ func TestMySQLEdit(t *testing.T) {
 		mustApply(t, d, table, Change{Kind: Update, Key: cells("k", 1), Old: cells("price", "1.00"), New: cells("price", "1.11")},
 			Change{Kind: Insert, New: cells("k", 2, "price", "1.11")})
 		want(t, d, "SELECT total FROM gen", "1.30", "1.30")
+		// The server can have a different language for its notes.
+		spy := &spyBegin{d.dl, "SET lc_messages = 'de_DE'"}
+		d.dl = spy
+		err := d.Apply(ctx, table, []Change{{Kind: Update, Key: cells("k", 1), Old: cells("price", "1.11"), New: cells("price", "1.13")}})
+		d.dl = spy.dialect
+		if err != nil {
+			t.Errorf("German notes: %v", err)
+		}
 		for _, bad := range []map[string]Cell{cells("price", "1.111"), cells("price", "1.11", "day", "2026-01-05 10:00:00"), cells("price", "1.11", "a'b", "ab  ")} {
 			bad["k"] = text("3")
 			contains(t, d.Apply(ctx, table, []Change{{Kind: Insert, New: bad}}), "for column")
