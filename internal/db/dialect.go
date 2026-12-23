@@ -7,6 +7,12 @@ import (
 	"dbterm/internal/sqltext"
 )
 
+// querier is a pool or a connection.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // dialect has the parts that are different for each database.
 type dialect interface {
 	sql() sqltext.Dialect
@@ -15,7 +21,7 @@ type dialect interface {
 	quoteIdent(name string) string
 	placeholder(n int) string // n starts at 1
 	tables(ctx context.Context, pool *sql.DB) ([]Table, error)
-	table(ctx context.Context, pool *sql.DB, schema, name string) (Table, error)
+	table(ctx context.Context, q querier, schema, name string) (Table, error)
 	// cancel prepares one statement on conn. The statement runs with query.
 	// stop, or the end of ctx, stops it. Call done after the statement ends.
 	// done tells if the session cannot run a new statement.
@@ -41,11 +47,29 @@ type dialect interface {
 	// rowOrder returns the hidden column that orders a table without a
 	// primary key, or "".
 	rowOrder(t Table) string
+
+	// The methods below are for row changes.
+
+	// sessionTable asks the session which table the name means. It returns
+	// the schema, the name and the settings, or the reason why the table is
+	// not editable. It keeps an open transaction as it is.
+	sessionTable(ctx context.Context, c *appConn, schema, name string) (Table, error)
+	// begin starts the transaction that writes to t, with the settings of t.
+	begin(ctx context.Context, c *appConn, t Table) error
+	// value returns the parameter that stores the text of v, which is not
+	// NULL. class is the storage class of the old value in SQLite, or "".
+	value(c Column, v Cell, class string) (any, error)
+	// written finds a value that the last write cut without an error.
+	written(ctx context.Context, c *appConn) error
+	// notSaved tells if err is a clear answer that the COMMIT saved nothing.
+	notSaved(conn *sql.Conn, err error) bool
+	// quoteText returns the SQL text of a string, without control characters.
+	quoteText(s string) string
 }
 
 // scanRows calls scan for each row of the query.
-func scanRows(ctx context.Context, pool *sql.DB, query string, scan func(*sql.Rows) error, args ...any) error {
-	rows, err := pool.QueryContext(ctx, query, args...)
+func scanRows(ctx context.Context, q querier, query string, scan func(*sql.Rows) error, args ...any) error {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

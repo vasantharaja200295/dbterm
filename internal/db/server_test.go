@@ -34,6 +34,7 @@ func TestPostgres(t *testing.T) {
 	c := dockerConfig(t, "postgres")
 	testDriver(t, c, testPassword)
 	testServer(t, c)
+	testEditServer(t, c)
 }
 
 func TestMySQL(t *testing.T) {
@@ -41,6 +42,7 @@ func TestMySQL(t *testing.T) {
 	c := dockerConfig(t, "mysql")
 	testDriver(t, c, testPassword)
 	testServer(t, c)
+	testEditServer(t, c)
 }
 
 const (

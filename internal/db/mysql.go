@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 
@@ -199,9 +203,9 @@ func (*mysqlDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error) 
 	return out, err
 }
 
-func (*mysqlDialect) table(ctx context.Context, pool *sql.DB, _, name string) (Table, error) {
+func (*mysqlDialect) table(ctx context.Context, q querier, _, name string) (Table, error) {
 	t := Table{Name: name}
-	err := pool.QueryRowContext(ctx, `SELECT table_type <> 'BASE TABLE' FROM information_schema.tables
+	err := q.QueryRowContext(ctx, `SELECT table_type <> 'BASE TABLE' FROM information_schema.tables
 		WHERE table_schema = DATABASE() AND table_name = ?`, name).Scan(&t.View)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, fmt.Errorf("table %q does not exist", name)
@@ -209,7 +213,7 @@ func (*mysqlDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT c.column_name, c.column_type, COALESCE(c.column_default, ''), c.is_nullable = 'YES', COALESCE(k.seq_in_index, 0)
+	err = scanRows(ctx, q, `SELECT c.column_name, c.column_type, COALESCE(c.column_default, ''), c.is_nullable = 'YES', COALESCE(k.seq_in_index, 0)
 		FROM information_schema.columns c
 		LEFT JOIN information_schema.statistics k ON k.table_schema = c.table_schema AND k.table_name = c.table_name
 			AND k.column_name = c.column_name AND k.index_name = 'PRIMARY'
@@ -217,17 +221,163 @@ func (*mysqlDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT index_name, non_unique = 0, COALESCE(column_name, '<expression>')
+	err = scanRows(ctx, q, `SELECT index_name, non_unique = 0, COALESCE(column_name, '<expression>')
 		FROM information_schema.statistics
 		WHERE table_schema = DATABASE() AND table_name = ? ORDER BY index_name, seq_in_index`, scanIndex(&t), name)
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT constraint_name, column_name,
+	err = scanRows(ctx, q, `SELECT constraint_name, column_name,
 			IF(referenced_table_schema = DATABASE(), referenced_table_name, CONCAT(referenced_table_schema, '.', referenced_table_name)),
 			referenced_column_name
 		FROM information_schema.key_column_usage
 		WHERE table_schema = DATABASE() AND table_name = ? AND referenced_table_name IS NOT NULL
 		ORDER BY constraint_name, ordinal_position`, scanForeignKey(&t), name)
 	return t, err
+}
+
+// sessionTable reads the CREATE statement, because the information schema does
+// not show temporary tables.
+func (*mysqlDialect) sessionTable(ctx context.Context, c *appConn, schema, name string) (Table, error) {
+	t := Table{Name: name}
+	r, err := c.run(ctx, "SELECT COALESCE(DATABASE(), ''), @@lower_case_table_names, COALESCE(@@character_set_results, 'NULL'), @@time_zone")
+	if err != nil {
+		return t, err
+	}
+	row, own := r.Rows[0], c.d.config.Database
+	if schema == "" {
+		schema = row[0].Text
+	}
+	if schema != own && (row[1].Text == "0" || !strings.EqualFold(schema, own)) {
+		return t, fmt.Errorf("The table %q is in the database %q. This connection edits only %q", name, schema, own)
+	}
+	// In a different character set, the text of a value is wrong.
+	if set := row[2].Text; set != "utf8mb4" {
+		return t, fmt.Errorf("The character_set_results of the session is %s, not utf8mb4", set)
+	}
+	t.settings = []string{row[3].Text}
+	if r, err = c.run(ctx, "SHOW CREATE TABLE "+c.d.tableName(t)); err != nil {
+		return t, err
+	}
+	if strings.HasPrefix(r.Rows[0][1].Text, "CREATE TEMPORARY") {
+		return t, fmt.Errorf("%q is a temporary table", name)
+	}
+	return t, nil
+}
+
+func (*mysqlDialect) begin(ctx context.Context, c *appConn, t Table) error {
+	for _, col := range t.keyColumns() {
+		if mysqlType(col) == "float" {
+			return fmt.Errorf("The key column %q does not show all digits, because its type is FLOAT", col.Name)
+		}
+	}
+	// Without a strict mode, the server cuts a value and gives only a warning.
+	// The second mode stores a 0 in an AUTO_INCREMENT column.
+	if _, err := c.run(ctx, `SET SESSION sql_mode =
+		CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO')`); err != nil {
+		return err
+	}
+	if t.settings != nil {
+		if _, err := c.run(ctx, "SET SESSION time_zone = ?", t.settings[0]); err != nil {
+			return err
+		}
+	}
+	r, err := c.run(ctx, `SELECT t.engine FROM information_schema.tables t LEFT JOIN information_schema.engines e ON e.engine = t.engine
+		WHERE t.table_schema = DATABASE() AND t.table_name = ? AND COALESCE(e.transactions, 'NO') <> 'YES'`, t.Name)
+	if err != nil {
+		return err
+	}
+	if len(r.Rows) > 0 {
+		return fmt.Errorf("The engine %s of the table %q has no transactions", r.Rows[0][0].Text, t.Name)
+	}
+	_, err = c.run(ctx, "START TRANSACTION")
+	return err
+}
+
+// mysqlType returns the type without the length and the options.
+func mysqlType(c Column) string {
+	i := strings.IndexAny(c.Type+" ", " (")
+	return strings.ToLower(c.Type[:i])
+}
+
+var mysqlLabel = regexp.MustCompile(`'((?:[^']|'')*)'`)
+
+func (*mysqlDialect) value(c Column, v Cell, _ string) (any, error) {
+	text, typ := strings.TrimSpace(v.Text), mysqlType(c)
+	n, err := strconv.ParseInt(text, 10, 64)
+	u, uerr := strconv.ParseUint(text, 10, 64)
+	switch typ {
+	case "bit", "tinyint", "smallint", "mediumint", "int", "bigint":
+		// The server takes the bytes of a text for BIT, and rounds "1.5" for
+		// the other types.
+		switch {
+		case uerr == nil:
+			return u, nil
+		case err == nil && typ != "bit":
+			return n, nil
+		}
+		return nil, fmt.Errorf("%s is not a number for the column %q", short(v), c.Name)
+	case "enum", "set":
+		// The server takes a number that is not a label as a position.
+		isLabel := func(m []string) bool { return m[1] == text }
+		if (err == nil || uerr == nil) && !slices.ContainsFunc(mysqlLabel.FindAllStringSubmatch(c.Type, -1), isLabel) {
+			return nil, fmt.Errorf("%s is not a value of the column %q", short(v), c.Name)
+		}
+	}
+	return v.Text, nil
+}
+
+// written finds the notes for a cut value. The strict mode gives no error for
+// the time of a DATE, or for spaces at the end.
+func (*mysqlDialect) written(ctx context.Context, c *appConn) error {
+	r, err := c.run(ctx, "SHOW WARNINGS")
+	if err != nil {
+		return err
+	}
+	for _, row := range r.Rows {
+		if code := row[1].Text; code == "1265" || code == "1292" {
+			return errors.New(row[2].Text)
+		}
+	}
+	return nil
+}
+
+// notSaved knows only the errors that end the transaction: a deadlock, and a
+// conflict in a group of servers.
+func (*mysqlDialect) notSaved(_ *sql.Conn, err error) bool {
+	return errors.Is(err, &mysql.MySQLError{Number: 1213}) || errors.Is(err, &mysql.MySQLError{Number: 3101})
+}
+
+func (*mysqlDialect) quoteText(s string) string {
+	parts := splitControls(s, "\n\r\t", func(r rune) string {
+		// CHAR takes the bytes of the character.
+		return "CHAR(" + strings.Trim(strings.ReplaceAll(fmt.Sprint([]byte(string(r))), " ", ", "), "[]") + " USING utf8mb4)"
+	},
+		strings.NewReplacer(`\`, `\\`, "'", "''", "\n", `\n`, "\r", `\r`, "\t", `\t`))
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return "CONCAT(" + strings.Join(parts, ", ") + ")"
+}
+
+// splitControls returns s as quoted texts, and as code for the control
+// characters that are not in keep.
+func splitControls(s, keep string, code func(rune) string, escape *strings.Replacer) (parts []string) {
+	special := func(r rune) bool { return unicode.IsControl(r) && !strings.ContainsRune(keep, r) }
+	for s != "" {
+		i := strings.IndexFunc(s, special)
+		if i < 0 {
+			i = len(s)
+		}
+		if i > 0 {
+			parts, s = append(parts, "'"+escape.Replace(s[:i])+"'"), s[i:]
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s)
+		parts, s = append(parts, code(r)), s[n:]
+	}
+	if parts == nil {
+		return []string{"''"}
+	}
+	return parts
 }

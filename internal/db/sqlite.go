@@ -3,22 +3,28 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"modernc.org/libc"
-	_ "modernc.org/sqlite" // the "sqlite" driver
+	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"dbterm/internal/sqltext"
 )
 
 type sqliteDialect struct{}
+
+// sqliteBusy is the time in milliseconds that a statement waits for a lock.
+const sqliteBusy = 5000
 
 func (sqliteDialect) sql() sqltext.Dialect                 { return sqltext.SQLite }
 func (sqliteDialect) placeholder(int) string               { return "?" }
@@ -58,7 +64,7 @@ func (sqliteDialect) open(ctx context.Context, c Config, _ string) (*sql.DB, err
 	if c.ReadOnly {
 		mode = "ro"
 	}
-	q := url.Values{"mode": {mode}, "_pragma": {"busy_timeout(5000)", "foreign_keys(1)"}}
+	q := url.Values{"mode": {mode}, "_pragma": {fmt.Sprintf("busy_timeout(%d)", sqliteBusy), "foreign_keys(1)"}}
 	pool, err := sql.Open("sqlite", prefix+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("open database %s: %w", c.Path, err)
@@ -161,9 +167,9 @@ func (sqliteDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error) 
 
 // table reads from the "main" schema. SQLite has no schema level, so schema
 // is not used.
-func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (Table, error) {
+func (sqliteDialect) table(ctx context.Context, q querier, _, name string) (Table, error) {
 	t := Table{Name: name}
-	err := scanRows(ctx, pool, `SELECT name, type, COALESCE(dflt_value, ''), NOT "notnull", pk
+	err := scanRows(ctx, q, `SELECT name, type, COALESCE(dflt_value, ''), NOT "notnull", pk
 		FROM pragma_table_xinfo(?, 'main') WHERE hidden <> 1 ORDER BY cid`, scanColumn(&t), name)
 	if err != nil {
 		return t, err
@@ -171,12 +177,12 @@ func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 	if len(t.Columns) == 0 {
 		return t, fmt.Errorf("table %q does not exist", name)
 	}
-	err = pool.QueryRowContext(ctx, `SELECT type = 'view' FROM pragma_table_list
+	err = q.QueryRowContext(ctx, `SELECT type = 'view' FROM pragma_table_list
 		WHERE schema = 'main' AND name = ? COLLATE NOCASE`, name).Scan(&t.View)
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT l.name, l."unique", COALESCE(i.name, '<expression>')
+	err = scanRows(ctx, q, `SELECT l.name, l."unique", COALESCE(i.name, '<expression>')
 		FROM pragma_index_list(?, 'main') l, pragma_index_info(l.name, 'main') i
 		ORDER BY l.name, i.seqno`, scanIndex(&t), name)
 	if err != nil {
@@ -185,7 +191,7 @@ func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 	// SQLite keys have no names. A key without target columns points to the
 	// primary key of the other table.
 	previous := -1
-	err = scanRows(ctx, pool, `SELECT f.id, f."table", f."from", COALESCE(f."to",
+	err = scanRows(ctx, q, `SELECT f.id, f."table", f."from", COALESCE(f."to",
 			(SELECT p.name FROM pragma_table_xinfo(f."table", 'main') p WHERE p.pk = f.seq + 1), '')
 		FROM pragma_foreign_key_list(?, 'main') f ORDER BY f.id, f.seq`,
 		func(rows *sql.Rows) error {
@@ -204,4 +210,123 @@ func (sqliteDialect) table(ctx context.Context, pool *sql.DB, _, name string) (T
 			return nil
 		}, name)
 	return t, err
+}
+
+func (sqliteDialect) sessionTable(ctx context.Context, c *appConn, schema, name string) (Table, error) {
+	// A name without a schema means the temporary table first, then "main".
+	r, err := c.run(ctx, `SELECT schema, name FROM pragma_table_list
+		WHERE name = ? COLLATE NOCASE AND (? = '' OR schema = ? COLLATE NOCASE)
+		ORDER BY schema = 'temp' DESC, schema = 'main' DESC LIMIT 1`, name, schema, schema)
+	switch {
+	case err != nil:
+		return Table{}, err
+	case len(r.Rows) == 0:
+		return Table{}, fmt.Errorf("The table %q does not exist", name)
+	case r.Rows[0][0].Text == "temp":
+		return Table{}, fmt.Errorf("%q is a temporary table", name)
+	case r.Rows[0][0].Text != "main":
+		return Table{}, fmt.Errorf("The table %q is in the attached database %q", name, r.Rows[0][0].Text)
+	}
+	return Table{Name: r.Rows[0][1].Text}, nil
+}
+
+// begin takes the write lock. A cancel does not stop the wait of SQLite for a
+// lock, so each wait is short.
+func (sqliteDialect) begin(ctx context.Context, c *appConn, _ Table) error {
+	if _, err := c.run(ctx, "PRAGMA busy_timeout = 100"); err != nil {
+		return err
+	}
+	for start := time.Now(); ; {
+		_, err := c.run(ctx, "BEGIN IMMEDIATE")
+		if err == nil {
+			break
+		}
+		var locked *sqlite.Error
+		if !errors.As(err, &locked) || locked.Code()&0xff != sqlite3.SQLITE_BUSY || time.Since(start) > sqliteBusy*time.Millisecond {
+			return err
+		}
+	}
+	// The COMMIT can wait for a reader.
+	_, err := c.run(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", sqliteBusy))
+	return err
+}
+
+// value keeps the storage class of a number. The affinity of a column converts
+// a text, but a column without a type has no affinity.
+func (sqliteDialect) value(_ Column, v Cell, class string) (any, error) {
+	if class != "integer" && class != "real" {
+		return v.Text, nil
+	}
+	switch n := sqliteNumber(v.Text).(type) {
+	case int64:
+		if f := float64(n); class == "real" && strconv.FormatFloat(f, 'f', -1, 64) == v.Text {
+			return f, nil
+		}
+		return n, nil
+	case float64:
+		return n, nil
+	}
+	return v.Text, nil
+}
+
+// sqliteNumber returns the int64 or the float64 that the text shows, or nil.
+// A text such as 007 is not a number, because its zeros would be lost.
+func sqliteNumber(text string) any {
+	if n, err := strconv.ParseInt(text, 10, 64); err == nil && strconv.FormatInt(n, 10) == text {
+		return n
+	}
+	if strings.ContainsAny(text, ".eE") && strings.Trim(text, "0123456789+-.eE") == "" {
+		if f, err := strconv.ParseFloat(text, 64); err == nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// likelyClass guesses the storage class of a value for the preview. Only a
+// column without affinity needs it.
+func likelyClass(c Column, v Cell) string {
+	has := func(s string) bool { return strings.Contains(strings.ToUpper(c.Type), s) }
+	free := c.Type == "" || strings.EqualFold(c.Type, "ANY") ||
+		has("BLOB") && !has("INT") && !has("CHAR") && !has("CLOB") && !has("TEXT")
+	if free && !v.Null {
+		switch sqliteNumber(v.Text).(type) {
+		case int64:
+			return "integer"
+		case float64:
+			return "real"
+		}
+	}
+	return ""
+}
+
+// sqliteKeyFilter returns a condition for all rows that can show this key. A
+// column without affinity can have the number and the text.
+//
+// ponytail: a date column in the key reads the full table, because the driver
+// changes the text. The day stays in the text. Compare with the format of the
+// driver in SQL if this is too slow.
+func sqliteKeyFilter(c Column, ref, text string, param func(any) string) string {
+	switch strings.ToUpper(c.Type) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return "instr(CAST(" + ref + " AS TEXT), substr(" + param(text) + ", 1, 10)) > 0"
+	}
+	list := param(text)
+	if n := sqliteNumber(text); n != nil {
+		list += ", " + param(n)
+	}
+	return ref + " IN (" + list + ")"
+}
+
+func (sqliteDialect) written(context.Context, *appConn) error { return nil }
+
+// notSaved ends the transaction. This works only if the COMMIT did not.
+func (sqliteDialect) notSaved(conn *sql.Conn, _ error) bool {
+	_, err := conn.ExecContext(context.Background(), "ROLLBACK")
+	return err == nil
+}
+
+func (sqliteDialect) quoteText(s string) string {
+	return strings.Join(splitControls(s, "", func(r rune) string { return fmt.Sprintf("char(%d)", r) },
+		strings.NewReplacer("'", "''")), " || ")
 }

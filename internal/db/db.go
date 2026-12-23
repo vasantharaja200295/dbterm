@@ -33,9 +33,10 @@ var (
 // DB is an open database. It has one session for the SQL of the user, and a
 // pool for schema reads and table pages.
 type DB struct {
-	dl   dialect
-	pool *sql.DB
-	conn *sql.Conn // nil after a lost session, until the next run
+	dl     dialect
+	config Config
+	pool   *sql.DB
+	conn   *sql.Conn // nil after a lost session, until the next run
 	// unsure tells that tx can be wrong until the next statement ends. Only a
 	// run uses it.
 	unsure bool
@@ -70,7 +71,7 @@ func Open(ctx context.Context, c Config, password string) (*DB, error) {
 		pool.Close()
 		return nil, err
 	}
-	d := &DB{dl: dl, pool: pool, conn: conn}
+	d := &DB{dl: dl, config: c, pool: pool, conn: conn}
 	d.life, d.end = context.WithCancel(context.Background())
 	return d, nil
 }
@@ -111,6 +112,9 @@ type Table struct {
 	Columns      []Column
 	Indexes      []Index
 	ForeignKeys  []ForeignKey
+	// settings are the settings of the session that change the text of a
+	// value. They are nil for a table from Table: its values come from the pool.
+	settings []string
 }
 
 // Column is one column of a table.
@@ -135,8 +139,16 @@ type ForeignKey struct {
 	RefColumns []string
 }
 
-// PrimaryKey returns the key columns in key order.
+// PrimaryKey returns the names of the key columns in key order.
 func (t Table) PrimaryKey() []string {
+	var names []string
+	for _, c := range t.keyColumns() {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+func (t Table) keyColumns() []Column {
 	var key []Column
 	for _, c := range t.Columns {
 		if c.PK > 0 {
@@ -144,11 +156,7 @@ func (t Table) PrimaryKey() []string {
 		}
 	}
 	slices.SortFunc(key, func(a, b Column) int { return a.PK - b.PK })
-	var names []string
-	for _, c := range key {
-		names = append(names, c.Name)
-	}
-	return names
+	return key
 }
 
 // Tables returns the tables and views, with names only.
@@ -178,10 +186,7 @@ func (d *DB) Browse(ctx context.Context, t Table, offset, limit int) Result {
 	}
 	defer conn.Close()
 
-	table := d.dl.quoteIdent(t.Name)
-	if t.Schema != "" {
-		table = d.dl.quoteIdent(t.Schema) + "." + table
-	}
+	table := d.tableName(t)
 	// Qualified names: an alias of selectColumn must not change the order,
 	// and SQLite must not read an unknown name as a string.
 	ref := func(column string) string { return table + "." + d.dl.quoteIdent(column) }

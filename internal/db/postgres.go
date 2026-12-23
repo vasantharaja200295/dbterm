@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,6 +21,8 @@ import (
 )
 
 type postgresDialect struct{}
+
+var errRolledBack = errors.New("The transaction failed before. The server rolled it back.")
 
 func (postgresDialect) sql() sqltext.Dialect                          { return sqltext.Postgres }
 func (postgresDialect) placeholder(n int) string                      { return "$" + strconv.Itoa(n) }
@@ -115,7 +118,7 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 	// The server does not give an error for a COMMIT of a failed transaction.
 	if rows.(*pgRows).rows.CommandTag().String() == "ROLLBACK" {
 		if kw := sqltext.FirstKeyword(sqltext.Postgres, query); kw != "ROLLBACK" && kw != "ABORT" {
-			return nil, errors.New("The transaction failed before. The server rolled it back.")
+			return nil, errRolledBack
 		}
 	}
 	return driver.RowsAffected(c.affected), nil
@@ -235,10 +238,10 @@ func (postgresDialect) tables(ctx context.Context, pool *sql.DB) ([]Table, error
 	return out, err
 }
 
-func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name string) (Table, error) {
+func (postgresDialect) table(ctx context.Context, q querier, schema, name string) (Table, error) {
 	t := Table{Schema: schema, Name: name}
 	var oid string
-	err := pool.QueryRowContext(ctx, "SELECT c.oid, c.relkind IN ('v', 'm')"+pgTables+" AND n.nspname = $1 AND c.relname = $2",
+	err := q.QueryRowContext(ctx, "SELECT c.oid, c.relkind IN ('v', 'm')"+pgTables+" AND n.nspname = $1 AND c.relname = $2",
 		schema, name).Scan(&oid, &t.View)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, fmt.Errorf("table %q does not exist", name)
@@ -246,7 +249,7 @@ func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name str
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(pg_get_expr(d.adbin, d.adrelid), ''),
+	err = scanRows(ctx, q, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(pg_get_expr(d.adbin, d.adrelid), ''),
 			NOT a.attnotnull, COALESCE((SELECT k.n FROM unnest(i.indkey::int2[]) WITH ORDINALITY k (attnum, n)
 				WHERE k.attnum = a.attnum AND k.n <= i.indnkeyatts), 0)
 		FROM pg_attribute a
@@ -256,7 +259,7 @@ func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name str
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT c.relname, i.indisunique, COALESCE(a.attname, pg_get_indexdef(i.indexrelid, k.n::int, true))
+	err = scanRows(ctx, q, `SELECT c.relname, i.indisunique, COALESCE(a.attname, pg_get_indexdef(i.indexrelid, k.n::int, true))
 		FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
 		CROSS JOIN unnest(i.indkey::int2[]) WITH ORDINALITY k (attnum, n)
 		LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
@@ -264,7 +267,7 @@ func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name str
 	if err != nil {
 		return t, err
 	}
-	err = scanRows(ctx, pool, `SELECT f.conname, a.attname,
+	err = scanRows(ctx, q, `SELECT f.conname, a.attname,
 			CASE WHEN n.nspname = $2 THEN c.relname ELSE n.nspname || '.' || c.relname END, b.attname
 		FROM pg_constraint f
 		JOIN pg_class c ON c.oid = f.confrelid JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -273,4 +276,123 @@ func (postgresDialect) table(ctx context.Context, pool *sql.DB, schema, name str
 		JOIN pg_attribute b ON b.attrelid = f.confrelid AND b.attnum = k.other
 		WHERE f.conrelid = $1 AND f.contype = 'f' ORDER BY f.conname, f.oid, k.n`, scanForeignKey(&t), oid, schema)
 	return t, err
+}
+
+// pgSettings change the text of a value, or how the server reads it.
+var pgSettings = []string{"TimeZone", "DateStyle", "IntervalStyle", "extra_float_digits", "lc_monetary", "bytea_output"}
+
+// sessionTable uses a savepoint, because an error or a cancel would end the
+// transaction of the user.
+func (p postgresDialect) sessionTable(ctx context.Context, c *appConn, schema, name string) (t Table, err error) {
+	if p.txOpen(c.conn) {
+		do := func(query string) error {
+			limited, cancel := context.WithTimeout(context.Background(), connectLimit)
+			defer cancel()
+			_, err := c.conn.ExecContext(limited, query)
+			return err
+		}
+		if err := do("SAVEPOINT dbterm_table"); err != nil { // also if the transaction failed before
+			return t, err
+		}
+		defer func() {
+			if c.lost {
+				return
+			}
+			if err != nil {
+				do("ROLLBACK TO SAVEPOINT dbterm_table")
+			}
+			err = errors.Join(err, do("RELEASE SAVEPOINT dbterm_table"))
+		}()
+	}
+	r, err := c.run(ctx, `SELECT n.nspname, c.relname, CASE
+			WHEN c.relpersistence = 't' THEN 'a temporary table'
+			WHEN n.nspname ~ '^pg_' OR n.nspname = 'information_schema' THEN 'a system table' ELSE '' END
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = $2::text::name AND CASE $1::text WHEN '' THEN pg_catalog.pg_table_is_visible(c.oid)
+			WHEN 'pg_temp' THEN n.oid = pg_catalog.pg_my_temp_schema() ELSE n.nspname = $1::text::name END`, schema, name)
+	if err != nil {
+		return t, err
+	}
+	if len(r.Rows) == 0 {
+		return t, fmt.Errorf("The table %q does not exist", name)
+	}
+	if problem := r.Rows[0][2].Text; problem != "" {
+		return t, fmt.Errorf("%q is %s", name, problem)
+	}
+	t.Schema, t.Name = r.Rows[0][0].Text, r.Rows[0][1].Text
+	query := "SELECT pg_catalog.current_setting('client_encoding')"
+	for _, s := range pgSettings {
+		query += ", pg_catalog.current_setting('" + s + "')"
+	}
+	if r, err = c.run(ctx, query); err != nil {
+		return t, err
+	}
+	// In a different encoding, the text of a value is wrong.
+	if e := r.Rows[0][0].Text; e != "UTF8" {
+		return t, fmt.Errorf("The client_encoding of the session is %s, not UTF8", e)
+	}
+	for _, v := range r.Rows[0][1:] {
+		t.settings = append(t.settings, v.Text)
+	}
+	return t, nil
+}
+
+func (postgresDialect) begin(ctx context.Context, c *appConn, t Table) error {
+	// With READ COMMITTED, a lock shows the newest values of the row.
+	if _, err := c.run(ctx, "BEGIN ISOLATION LEVEL READ COMMITTED"); err != nil {
+		return err
+	}
+	if t.settings != nil {
+		if _, err := c.run(ctx, "SELECT set_config(s.name, s.value, true) FROM unnest($1::text[], $2::text[]) s (name, value)",
+			pgSettings, t.settings); err != nil {
+			return err
+		}
+	}
+	for _, col := range t.keyColumns() {
+		if col.Type != "real" && col.Type != "double precision" {
+			continue
+		}
+		r, err := c.run(ctx, "SELECT current_setting('extra_float_digits')::int")
+		if err != nil {
+			return err
+		}
+		if n, err := strconv.Atoi(r.Rows[0][0].Text); err != nil || n < 1 {
+			return fmt.Errorf("The key column %q does not show all digits. Set extra_float_digits to 1", col.Name)
+		}
+	}
+	return nil
+}
+
+func (postgresDialect) value(_ Column, v Cell, _ string) (any, error) { return v.Text, nil }
+func (postgresDialect) written(context.Context, *appConn) error       { return nil }
+
+// notSaved is true for an ERROR. A FATAL error can come after the COMMIT.
+func (postgresDialect) notSaved(_ *sql.Conn, err error) bool {
+	var pg *pgconn.PgError
+	return errors.Is(err, errRolledBack) || errors.As(err, &pg) && pg.SeverityUnlocalized == "ERROR"
+}
+
+func (postgresDialect) quoteText(s string) string {
+	if !strings.Contains(s, `\`) && !strings.ContainsFunc(s, unicode.IsControl) {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\'', r == '\\':
+			b.WriteRune(r)
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return "E'" + b.String() + "'"
 }

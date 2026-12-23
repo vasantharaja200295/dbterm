@@ -418,6 +418,8 @@ func testDriver(t *testing.T, c Config, password string) {
 			t.Errorf("count %s", got)
 		}
 	})
+
+	t.Run("edit", func(t *testing.T) { testEdit(t, c, password) })
 }
 
 func sqliteFile(t *testing.T, name string) Config {
