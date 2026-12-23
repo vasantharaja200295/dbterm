@@ -23,8 +23,6 @@ import (
 
 const src = "SELECT 1;\n\nDELETE FROM users\nWHERE id = 1;\nSELECT 2; SELECT 3;\n"
 
-const lineQuestion = "This line is part of a longer statement. Run only this line?"
-
 func texts(p runPlan) (out []string) {
 	for _, s := range p.Statements {
 		out = append(out, s.Text)
@@ -45,7 +43,7 @@ func TestPlans(t *testing.T) {
 	}
 
 	p, _ = planLine(sqltext.SQLite, src, at("DELETE"))
-	if !slices.Equal(texts(p), []string{"DELETE FROM users"}) || p.Question != lineQuestion {
+	if !slices.Equal(texts(p), []string{"DELETE FROM users\nWHERE id = 1"}) || p.Question != "" {
 		t.Errorf("%+v", p)
 	}
 
@@ -68,44 +66,33 @@ func TestPlans(t *testing.T) {
 	}
 }
 
-func TestPlanLineAsks(t *testing.T) {
+// A line runs its full statements, and never a part of one.
+func TestPlanLine(t *testing.T) {
 	for _, c := range []struct {
 		d         sqltext.Dialect
 		src, line string
-		ask       bool
+		want      []string // nil: nothing runs
 	}{
-		{sqltext.SQLite, "SELECT 1;\nDELETE FROM a", "DELETE", false}, // no delimiter at the end
-		{sqltext.SQLite, "SELECT 1\n;", "SELECT", false},
-		{sqltext.SQLite, "SELECT 1; SELECT\n2;", "SELECT 1", true},
-		{sqltext.SQLite, "SELECT\n1; SELECT 2;", "1;", true},
-		{sqltext.SQLite, "/*\nDELETE FROM a;\n*/ SELECT 1;", "DELETE", true},
-		{sqltext.SQLite, "/*\nDELETE FROM a;\n*/", "DELETE", true},
-		{sqltext.SQLite, "/*\n DELETE FROM a;\n*/ SELECT 1;\nDELETE FROM a;", "DELETE", true}, // the same text in a different place
-		{sqltext.SQLite, "SELECT '\nDELETE FROM a;\n';", "DELETE", true},
-		{sqltext.Postgres, "SELECT $$\nDELETE FROM a;\n$$;", "DELETE", true},
-		{sqltext.MySQL, "DELIMITER //\nDELETE FROM a;\n//\n", "DELETE", true},
-		{sqltext.MySQL, "DELIMITER ;\nDELETE FROM a;\n", "DELETE", false},
-		{sqltext.SQLite, "DELETE FROM a;\n/*\n DELETE FROM a;\n*/", " DELETE", true}, // the same text before
-		// Only comments are before the line.
-		{sqltext.SQLite, "-- note\nSELECT 1;", "SELECT", false},
-		{sqltext.SQLite, "SELECT 0;\n/* a\nb */\n\n  -- note\n  SELECT 1; SELECT 2", "SELECT 1", false},
-		{sqltext.SQLite, "/*+ note */\nSELECT 1;", "SELECT", false},
-		{sqltext.Postgres, "/*! note */\nSELECT 1;", "SELECT", false},
-		{sqltext.MySQL, "# note\nSELECT 1;", "SELECT", false},
-		{sqltext.SQLite, "-- note\nSELECT 1\n+ 1;", "SELECT", true},
-		{sqltext.SQLite, "/* a\nSELECT 1 */ SELECT 2;", "SELECT 1", true},
-		{sqltext.SQLite, "/* a\n*/ SELECT 2;", "SELECT 2", true},
-		{sqltext.Postgres, "/* a\n/* b */ SELECT 1; */ SELECT 2", "/* b", true},
-		{sqltext.Postgres, "CREATE FUNCTION f() RETURNS void\nBEGIN ATOMIC\nDELETE FROM a;\nEND;", "DELETE", true},
-		// These comments can change the run.
-		{sqltext.MySQL, "/*! SET x = 1 */\nSELECT 1;", "SELECT", true},
-		{sqltext.MySQL, "/*M! SET x = 1 */\nSELECT 1;", "SELECT", true},
-		{sqltext.MySQL, "/*+ hint */\nSELECT 1;", "SELECT", true},
-		{sqltext.Postgres, "/*+ SeqScan(a) */\n-- note\nSELECT 1;", "SELECT", true},
+		{sqltext.SQLite, "SELECT 1;\nDELETE FROM a", "DELETE", []string{"DELETE FROM a"}},
+		{sqltext.SQLite, "DELETE FROM a\n\nWHERE id = 1;\nSELECT 2;", "DELETE", []string{"DELETE FROM a\n\nWHERE id = 1"}},
+		{sqltext.SQLite, "DELETE FROM a\n\nWHERE id = 1;\nSELECT 2;", "\nWHERE", []string{"DELETE FROM a\n\nWHERE id = 1"}},
+		{sqltext.SQLite, "DELETE FROM a\nWHERE id = 1;\nSELECT 2;", "WHERE", []string{"DELETE FROM a\nWHERE id = 1"}},
+		{sqltext.SQLite, "SELECT 1\n;", ";", []string{"SELECT 1"}},
+		{sqltext.SQLite, "SELECT 1; SELECT\n2;", "SELECT 1", []string{"SELECT 1", "SELECT\n2"}},
+		{sqltext.SQLite, "SELECT\n1; SELECT 2;", "1;", []string{"SELECT\n1", "SELECT 2"}},
+		{sqltext.SQLite, "SELECT 1;\n\nSELECT 2;", "\nSELECT", nil},
+		// A comment is not a statement, also if it has SQL.
+		{sqltext.SQLite, "/*\nDELETE FROM a;\n*/ SELECT 1;", "DELETE", nil},
+		{sqltext.SQLite, "-- note\nSELECT 1;", "-- note", nil},
+		{sqltext.SQLite, "SELECT 1;\n-- DELETE FROM a;\nSELECT 2;", "-- DELETE", nil},
+		{sqltext.SQLite, "SELECT '\nDELETE FROM a;\n';", "DELETE", []string{"SELECT '\nDELETE FROM a;\n'"}},
+		{sqltext.Postgres, "SELECT $$\nDELETE FROM a;\n$$;", "DELETE", []string{"SELECT $$\nDELETE FROM a;\n$$"}},
+		{sqltext.Postgres, "CREATE FUNCTION f() RETURNS void\nBEGIN ATOMIC\nDELETE FROM a;\nEND;", "DELETE", []string{"CREATE FUNCTION f() RETURNS void\nBEGIN ATOMIC\nDELETE FROM a;\nEND"}},
+		{sqltext.MySQL, "DELIMITER //\nDELETE FROM a;\n//\n", "DELETE", []string{"DELETE FROM a;"}},
 	} {
 		p, err := planLine(c.d, c.src, strings.Index(c.src, c.line))
-		if err != nil || (p.Question == lineQuestion) != c.ask || len(p.Statements) == 0 {
-			t.Errorf("%q: %+v %v", c.src, p, err)
+		if !slices.Equal(texts(p), c.want) || (err == nil) != (c.want != nil) || p.Question != "" {
+			t.Errorf("%q at %q: %q %v", c.src, c.line, texts(p), err)
 		}
 	}
 }
@@ -264,11 +251,7 @@ func TestRunKeys(t *testing.T) {
 	check("ctrl+l", "c d")
 	tb.GoTo(4)
 	send(a, "ctrl+l")
-	if dialogText(a) != lineQuestion {
-		t.Error(dialogText(a))
-	}
-	send(a, "n")
-	check("part of a statement", "")
+	check("ctrl+l on a part of a statement", "b")
 
 	// Exactly the selection runs.
 	tb.GoTo(5)

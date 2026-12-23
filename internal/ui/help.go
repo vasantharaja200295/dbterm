@@ -15,8 +15,8 @@ type helpGroup struct {
 var helpKeys = []helpGroup{
 	{"Mouse", [][2]string{
 		{"click", "Open a file, a table or a tab, press a button, or move the cursor"},
-		{"double click", "Show the full value of a cell, or select a word"},
-		{"drag", "Select text, or move the line between two panels"},
+		{"double click", "Show the full value of a cell, select a word, or fit a column at its line"},
+		{"drag", "Select text, or move the line between two panels or two columns"},
 		{"wheel", "Scroll"},
 		{"shift+drag", "Select text of the terminal, if the terminal has this function"},
 	}},
@@ -57,7 +57,7 @@ var helpKeys = []helpGroup{
 	{"Editor", [][2]string{
 		{"ctrl+r", "Run the selection, or the statement at the cursor"},
 		{"ctrl+enter", "The same as ctrl+r, if the terminal sends it"},
-		{"ctrl+l", "Run the line"},
+		{"ctrl+l", "Run the full statements on the line of the cursor"},
 		{"f5", "Run the file"},
 		{"ctrl+space", "Open the autocomplete list. It also opens while you type"},
 		{"ctrl+z ctrl+y", "Undo, redo"},
@@ -101,6 +101,7 @@ var helpKeys = []helpGroup{
 		{"y", "Copy the cell"},
 		{"x", "Export to CSV or JSON"},
 		{"i", "Structure of the table"},
+		{"- + =", "Make the column narrower or wider"},
 		{"[ ]", "Previous or next result"},
 		{"esc", "Cancel the active query, write, export or table load"},
 		{"e", "Edit the cell"},

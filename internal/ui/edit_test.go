@@ -1102,7 +1102,7 @@ func TestLoseChangesAsks(t *testing.T) {
 	}
 }
 
-// A question of the run and the lost changes come in one question.
+// A run asks about the changes that it loses.
 func TestOneQuestionForRun(t *testing.T) {
 	a := editApp(t)
 	rows(a, "orders")
@@ -1110,7 +1110,7 @@ func TestOneQuestionForRun(t *testing.T) {
 	a.tab().SetText("DELETE FROM customers\nWHERE id = 5")
 	a.tab().GoTo(1)
 	send(a, "alt+3", "ctrl+l")
-	if q := dialogText(a); !strings.Contains(q, lineQuestion) || !strings.Contains(q, "1 change in orders on local will be lost.") {
+	if q := dialogText(a); !strings.HasPrefix(q, "Run ") || !strings.Contains(q, "1 change in orders on local will be lost.") {
 		t.Error(q)
 	}
 	_, cmd := a.Update(keyMsg("y"))

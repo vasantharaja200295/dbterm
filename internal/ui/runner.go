@@ -58,42 +58,26 @@ func planStatement(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 	return runPlan{Statements: []sqltext.Statement{s}}, nil
 }
 
-// planLine runs only the text of the line at the byte offset. It asks if the
-// full text does not have the same statements at the same offsets. Comments
-// before a statement are not a difference.
+// planLine runs the full statements that have a part on the line at the byte
+// offset. A comment before a statement is not a part of it.
 func planLine(d sqltext.Dialect, src string, offset int) (runPlan, error) {
-	start := strings.LastIndexByte(src[:offset], '\n') + 1
-	line, _, _ := strings.Cut(src[start:], "\n")
-	p, err := planAll(d, line, "No statement on this line")
-	if err != nil {
-		return p, err
+	from := strings.LastIndexByte(src[:offset], '\n') + 1
+	line, _, _ := strings.Cut(src[from:], "\n")
+	to := from + len(line)
+	if strings.TrimSpace(line) == ";" { // the end of the statement above
+		return planStatement(d, src, from)
 	}
-	full := sqltext.Split(d, src)
-	for i := range p.Statements {
-		s := &p.Statements[i]
-		s.Start, s.End = s.Start+start, s.End+start
-		s.Line += strings.Count(src[:start], "\n")
-		if !slices.ContainsFunc(full, func(f sqltext.Statement) bool {
-			return f.Start <= s.Start && f.Start+len(f.Text) == s.Start+len(s.Text) &&
-				sqltext.TrimComments(d, f.Text) == sqltext.TrimComments(d, s.Text) &&
-				!hasHint(d, src[f.Start:s.Start])
-		}) {
-			p.Question = "This line is part of a longer statement. Run only this line?"
+	var p runPlan
+	for _, s := range sqltext.Split(d, src) {
+		end := s.Start + len(s.Text)
+		if code := end - len(sqltext.TrimComments(d, s.Text)); code <= to && end > from {
+			p.Statements = append(p.Statements, s)
 		}
 	}
-	return p, nil
-}
-
-// hasHint tells if the comments can change the run of the statement after them.
-func hasHint(d sqltext.Dialect, comments string) bool {
-	hint := func(s string) bool { return strings.Contains(comments, s) }
-	switch d {
-	case sqltext.Postgres:
-		return hint("/*+")
-	case sqltext.MySQL:
-		return hint("/*+") || hint("/*!") || hint("/*M!") // the last one is for MariaDB
+	if len(p.Statements) == 0 {
+		return p, errors.New("No statement on this line")
 	}
-	return false
+	return p, nil
 }
 
 func dialectOf(c workspace.Connection) sqltext.Dialect {

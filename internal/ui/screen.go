@@ -470,6 +470,21 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 	}
 	a.zone(r.grid, func(x, y int) tea.Cmd {
 		a.focusOn(resultsID)
+		if i := s.grid.edgeAt(x, y-line >= 0 && y-line < headerH); i >= 0 && y >= line && y-line < headerH+s.grid.pending.count() {
+			if a.click.double {
+				s.grid.fitW(i)
+				return nil
+			}
+			start, from := s.grid.colW(i), a.click.x
+			g := &s.grid
+			names := g.setNames
+			a.drag = func(x, _ int, _ bool) {
+				if slices.Equal(g.setNames, names) && i < len(g.widths) { // no new result came
+					g.setW(i, start+x-from)
+				}
+			}
+			return nil
+		}
 		if row, col, ok := s.grid.cellAt(x, y-line); ok {
 			s.grid.row, s.grid.col, s.grid.free = row, col, false
 			if a.click.double {
@@ -480,7 +495,7 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 		}
 		return nil
 	}, func(by int) tea.Cmd {
-		if s.grid.scroll(by, r.grid.h-line-1) && s.table.name != "" && !s.table.done && s.table.err == "" && s.grid.pending.Count() == 0 {
+		if s.grid.scroll(by) && s.table.name != "" && !s.table.done && s.table.err == "" && s.grid.pending.Count() == 0 {
 			return a.loadPage(c.Name)
 		}
 		return nil
@@ -496,7 +511,7 @@ var hints = map[panelID][]hint{
 	filesID:  {{"enter", "Open"}, {"r", "Run file"}, {"ctrl+n", "New"}, {"f5", "Refresh"}, {"ctrl+o", "Open folder"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	editorID: {{"ctrl+r", "Run"}, {"ctrl+l", "Run line"}, {"f5", "Run file"}, {"ctrl+space", "Complete"}, {"ctrl+s", "Save"}, {"ctrl+z", "Undo"}, {"alt+w", "Close tab"}, {"f7", "Smaller"}, {"f8", "Larger"}},
 	resultsID: {{"enter", "View"}, {"e", "Edit"}, {"a", "Add"}, {"d", "Delete"}, {"n", "NULL"}, {"u", "Undo"}, {"w", "Write"}, {"p", "SQL"},
-		{"y", "Copy"}, {"x", "Export"}, {"[", "Back"}, {"]", "Next"}},
+		{"y", "Copy"}, {"x", "Export"}, {"-", "Narrower"}, {"+", "Wider"}, {"[", "Back"}, {"]", "Next"}},
 }
 
 // legend shows the keys of the panel with the focus.

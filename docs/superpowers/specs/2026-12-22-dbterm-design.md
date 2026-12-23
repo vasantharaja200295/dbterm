@@ -148,7 +148,7 @@ If there is no match, the app shows the connection list. If `@conn` or a saved c
 |---|---|---|
 | Run selection | `ctrl+r` with a selection | Exactly the selected text. It can contain many statements. |
 | Run statement | `ctrl+r` without a selection | The full statement at the cursor, also if it has many lines |
-| Run line | `ctrl+l` | Only the text of the current line |
+| Run line | `ctrl+l` | The full statements with a part on the current line |
 | Run file | `f5` in the editor | All text in the tab, with unsaved edits |
 | Run file from the panel | `r` in the Files panel | The file on disk, without a tab |
 
@@ -158,7 +158,7 @@ Outside the editor, these keys run nothing. The app shows "Go to the editor firs
 ### Rules
 
 - If the cursor is on a blank line between statements, nothing runs. The app shows "No statement at the cursor".
-- If a line is only a part of a longer statement, the app asks first. Example: the line `DELETE FROM users` with `WHERE id = 1` on the next line **(call)**.
+- `ctrl+l` runs the full statements that have a part on the line. It never runs a part of a statement. The user asked for this on 2026-12-23.
 - A run from the Files panel asks first. The question shows the file, the connection and the number of statements **(call)**.
 - Statements run in order. The run stops at the first error. The app shows the statement number and the line, and moves the cursor there.
 - If a PostgreSQL statement fails in a transaction that the same run started, the app rolls the transaction back. A transaction of an earlier run stays, and the user decides.
@@ -215,6 +215,7 @@ It supports the MySQL `DELIMITER` command.
 - `enter` on a table opens its data. `i` opens its structure: columns, types, null rule, default, keys and indexes.
 - NULL shows as a dim `NULL`. Binary data shows as `<binary 1.2 KB>`.
 - Newlines in a cell show as `↵`. Control characters never reach the terminal, because they can change the screen.
+- The grid has lines between the columns. The user can drag a line, or press `-` and `+`, to change the width. The width stays for the next result with the same columns.
 - `enter` on a cell opens the full value. `y` copies the cell.
 - `x` exports the result to CSV or JSON. If the last result of a run is a `SELECT` that is not complete, the app runs it again without the row limit. For other results, it exports the rows that it has.
 - The SQLite driver changes the text of date columns. The table view reads these columns with `CAST(... AS TEXT)` to show the stored text. Results of user SQL show the driver format.

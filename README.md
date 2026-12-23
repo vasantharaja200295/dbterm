@@ -43,6 +43,8 @@ You can use the mouse or the keys:
 | Drag the line between two panels | `f7` / `f8` | Change the size of the panel |
 | Click a tab | `ctrl+pgup` / `ctrl+pgdown` | Change the tab |
 | Double click a cell | `enter` in Results | Show the full value |
+| Drag the line of a column | `-` / `+` in Results | Change the width of the column |
+| Double click the line of a column | | Fit the column to its values |
 | Drag in the text | `shift` and the arrows | Select text |
 | | `ctrl+b` | Hide or show the side bar |
 
@@ -131,7 +133,7 @@ If a run changed the database or the search path, the status bar shows the new v
 | Key | What runs |
 |---|---|
 | `ctrl+r` or `ctrl+enter` | The selection, or else the statement at the cursor |
-| `ctrl+l` | The current line |
+| `ctrl+l` | The full statements that have a part on the current line |
 | `f5` | All text of the tab, also text that is not saved |
 | `r` in Files | The file on disk |
 | `alt+x`, or `esc` in Results | Cancel the run, the write, the export or the load of a table |
@@ -173,7 +175,7 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 
 ## Safety rules
 
-- The app asks before it runs one line of a longer statement.
+- `ctrl+l` never runs a part of a statement.
 - The app asks before it runs a file from the Files panel.
 - The app asks before an action loses unsaved text, row changes or an open transaction.
 - A save asks before it replaces a file that changed on disk.

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"dbterm/internal/db"
@@ -66,11 +67,63 @@ func TestGridWidth(t *testing.T) {
 func TestGridNull(t *testing.T) {
 	var g grid
 	g.SetResult(db.Result{Columns: []string{"a", "b"}, Rows: [][]db.Cell{{{Text: "x"}, {Null: true}}, {{Text: "NULL"}, {Text: "NULL"}}}})
-	lines := strings.Split(g.View(20, 3), "\n")
-	if !strings.Contains(lines[1], dim+"NULL"+reset) || strings.Contains(lines[2], dim) {
+	lines := strings.Split(g.View(20, 4), "\n")
+	if !strings.Contains(lines[2], dim+"NULL"+reset) || strings.Contains(lines[3], dim) {
 		t.Errorf("%q", lines)
 	}
 	if g.row != 0 || g.col != 0 {
 		t.Error(g.row, g.col)
+	}
+}
+
+// The user can set the width of a column. It stays for the same columns.
+func TestColumnWidth(t *testing.T) {
+	a := editApp(t)
+	rows(a, "orders")
+	g := &a.view().grid
+	screen(a)
+	x, y := a.areas().grid.x+g.markW+g.colW(0)+gapW, a.areas().grid.y
+	line := x + g.colW(1) + 1 // the line after the column
+	if got := strings.Split(screen(a), "\n"); []rune(got[y])[line] != '│' || []rune(got[y+1])[line] != '┼' || []rune(got[y+2])[line] != '│' {
+		t.Fatal("no grid", screen(a))
+	}
+	w := g.colW(1)
+	dragTo(a, line, y, line+9, y)
+	if g.colW(1) != w+9 {
+		t.Fatal(g.colW(1), w)
+	}
+	exactSize(t, a)
+	dragTo(a, line+9, y+2, line-60, y+2) // also in a row, and never below the limit
+	if g.colW(1) != minColW {
+		t.Error(g.colW(1))
+	}
+	exactSize(t, a)
+
+	// A double click fits the full value, also a long one.
+	edit(a, 0, 1, strings.Repeat("long ", 20))
+	screen(a) // the marks of the change take two columns
+	line = x + g.markW + g.colW(1) + 1
+	clickAt(a, line, y)
+	a.Update(tea.MouseClickMsg{X: line, Y: y, Button: tea.MouseLeft})
+	if g.colW(1) < 100 {
+		t.Error("fit", g.colW(1))
+	}
+	send(a, "alt+4", "u")
+
+	// The keys, and a new load of the same table.
+	at(a, 0, 1)
+	g.setW(1, 10)
+	send(a, "+", "=", "-")
+	if g.colW(1) != 12 {
+		t.Error("keys", g.colW(1))
+	}
+	a.focus = schemaID
+	rows(a, "orders")
+	if g.colW(1) != 12 {
+		t.Error("the width is lost", g.colW(1))
+	}
+	rows(a, "customers")
+	if len(g.set) != 0 {
+		t.Error("a different table has the width", g.set)
 	}
 }
