@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ type Result struct {
 	Affected int64
 	Elapsed  time.Duration
 	Err      error
+	// AppDates tells that a date column has the format of the app, not the
+	// stored text.
+	AppDates bool
 }
 
 // Run runs one statement in the session. maxRows of 0 or less means no limit.
@@ -127,7 +131,11 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 			wait = d.life
 		}
 		if lost || d.life.Err() == nil && d.dl.lost(wait, d.conn) {
-			r.Err = d.drop(ctx, s.Text, r.Err)
+			ran := s.Text
+			if !sent {
+				ran = ""
+			}
+			r.Err = d.drop(ctx, ran, r.Err)
 			return r
 		}
 	}
@@ -149,11 +157,10 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 	case effect == sqltext.TxEnd:
 		d.tx.Store(false)
 	}
-	// Without a transaction, the database can have saved the change. A
-	// cancelled COMMIT that ends the transaction can have worked.
-	if sent && ctx.Err() != nil && r.Err == ctx.Err() && !d.tx.Load() &&
-		(!open || sqltext.Commits(dia, s.Text)) && !sqltext.PlainRead(dia, s.Text) {
-		r.Err = changedError{r.Err}
+	if sent && ctx.Err() != nil && r.Err == ctx.Err() {
+		if kind := d.cancelKind(s.Text, open); kind != nil {
+			r.Err = cancelError{kind, r.Err}
+		}
 	}
 	if lost { // the statement ended correctly before the loss
 		if d.tx.Load() {
@@ -163,6 +170,25 @@ func (d *DB) run(ctx context.Context, s sqltext.Statement, maxRows int, first bo
 		}
 	}
 	return r
+}
+
+// cancelKind tells what a cancel of a sent statement did to the data, or
+// returns nil. open is the transaction state before the statement.
+func (d *DB) cancelKind(stmt string, open bool) error {
+	dia := d.dl.sql()
+	switch {
+	case d.tx.Load(): // the transaction keeps the change back
+	case !open:
+		if !sqltext.PlainRead(dia, stmt) {
+			return ErrMayHaveChanged
+		}
+	case sqltext.Commits(dia, stmt), // the COMMIT can have worked
+		dia == sqltext.MySQL: // an implicit commit saves the statements before
+		return ErrMayHaveChanged
+	case dia == sqltext.SQLite:
+		return ErrCancelRolledBack
+	}
+	return nil
 }
 
 // drop closes a lost session and returns the error for the user. The next run
@@ -186,6 +212,10 @@ func (d *DB) drop(ctx context.Context, ran string, cause error) error {
 	}
 	if ctx.Err() != nil {
 		if !open && !unsure {
+			// The server can continue the statement.
+			if ran != "" && !sqltext.PlainRead(d.dl.sql(), ran) {
+				return cancelError{ErrMayHaveChanged, ctx.Err()}
+			}
 			return ctx.Err()
 		}
 		return lostError{"Cancelled. " + text, ctx.Err()}
@@ -236,11 +266,23 @@ func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, 
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { rows.Close() }() // rows can change below
 	types, err := rows.ColumnTypes()
 	if err != nil {
 		return err
 	}
+	// The driver of SQLite changes the text of date values, also in an export.
+	// A second query casts them.
+	dates := dia == sqltext.SQLite && slices.ContainsFunc(types, isDate)
+	if dates && out != nil {
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if rows, err = conn.QueryContext(ctx, d.storedText(r.SQL, types), args...); err != nil {
+			return err
+		}
+	}
+	r.AppDates = dates && out == nil
 	names := make([]string, len(types))
 	values := make([]any, len(types))
 	ptrs := make([]any, len(types))

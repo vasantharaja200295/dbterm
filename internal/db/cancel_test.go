@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"dbterm/internal/sqltext"
 )
 
 const changedText = "Cancelled. The statement may have changed data. Check it first."
@@ -29,7 +31,7 @@ func testCancelText(t *testing.T, d *DB, q driverSQL) {
 		t.Errorf("read: %v", err)
 	}
 	mustRun(t, d, "BEGIN")
-	if err := run(q.slowWrite); err != context.Canceled {
+	if err := run(q.slowWrite); err != context.Canceled && !(d.Dialect() == sqltext.SQLite && err.Error() == rolledBackText) {
 		t.Errorf("in a transaction: %v", err)
 	}
 	if d.TxOpen() { // SQLite rolls back by itself

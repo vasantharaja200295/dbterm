@@ -33,12 +33,15 @@ var (
 	ErrMayHaveChanged = errors.New("Cancelled. The statement may have changed data. Check it first.")
 )
 
-// changedError is ErrMayHaveChanged with its cancel.
-type changedError struct{ cause error }
+// ErrCancelRolledBack tells that a cancel rolled back the open transaction.
+var ErrCancelRolledBack = errors.New("Cancelled. The open transaction is rolled back.")
 
-func (e changedError) Error() string        { return ErrMayHaveChanged.Error() }
-func (e changedError) Is(target error) bool { return target == ErrMayHaveChanged }
-func (e changedError) Unwrap() error        { return e.cause }
+// cancelError is one of the two errors above with its cancel.
+type cancelError struct{ kind, cause error }
+
+func (e cancelError) Error() string        { return e.kind.Error() }
+func (e cancelError) Is(target error) bool { return target == e.kind }
+func (e cancelError) Unwrap() error        { return e.cause }
 
 // DB is an open database. It has one session for the SQL of the user, and a
 // pool for schema reads and table pages.

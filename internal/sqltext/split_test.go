@@ -131,6 +131,10 @@ func TestPlainRead(t *testing.T) {
 		{Postgres, "SELECT * FROM t FOR UPDATE", true},
 		{Postgres, "SELECT '\\'", false},
 		{Postgres, "EXPLAIN ANALYZE DELETE FROM t", false},
+		{Postgres, "EXPLAIN ANALYZE EXECUTE p", false},
+		{Postgres, "EXPLAIN ANALYZE CREATE TABLE t AS SELECT 1", false},
+		{Postgres, "EXPLAIN ANALYZE SELECT 1", true},
+		{MySQL, "SHOW CREATE TABLE t", true},
 		{MySQL, "SELECT @a := 1", false},
 		{MySQL, "SELECT SLEEP(1)", true},
 	} {

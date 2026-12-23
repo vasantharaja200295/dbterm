@@ -3,6 +3,7 @@ package db
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -166,6 +167,35 @@ func WriteRows(w io.Writer, format string, columns []string, rows iter.Seq[[]Cel
 		}
 	}
 	return e.end()
+}
+
+// isDate tells if the SQLite driver reads the texts of the column as times.
+func isDate(t *sql.ColumnType) bool {
+	switch strings.ToUpper(t.DatabaseTypeName()) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+// storedText wraps a SQLite SELECT, so that its date columns have the stored
+// text. The names, the duplicate names and the order stay. The new lines end a
+// comment in the SELECT.
+//
+// ponytail: the SELECT starts two times, one time to learn the column types.
+func (d *DB) storedText(stmt string, types []*sql.ColumnType) string {
+	names, columns := make([]string, len(types)), make([]string, len(types))
+	for i, t := range types {
+		names[i] = "c" + strconv.Itoa(i+1)
+		ref := "dbterm_q." + names[i]
+		column := d.dl.selectColumn(Column{Name: t.Name(), Type: t.DatabaseTypeName()}, ref)
+		if column == ref {
+			column += " AS " + d.dl.quoteIdent(t.Name())
+		}
+		columns[i] = column
+	}
+	return "WITH dbterm_q(" + strings.Join(names, ", ") + ") AS (\n" + stmt + "\n) SELECT " +
+		strings.Join(columns, ", ") + " FROM dbterm_q"
 }
 
 // Export runs a SELECT in the session of the user without a row limit, and

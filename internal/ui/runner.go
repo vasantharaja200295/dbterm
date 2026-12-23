@@ -394,18 +394,17 @@ func (r *run) log(store *workspace.Store, root string) {
 // cancelRun stops the run or the write of the current connection.
 func (a *App) cancelRun() tea.Cmd {
 	s := a.view()
-	if e := s.export; e != nil {
-		e.cancel()
-		if e.session || s.write == nil && s.ask == nil && !s.running() {
-			return nil
-		}
-	}
+	// One key stops one thing. A session export is the run.
 	switch {
 	case s.write != nil:
 		s.write.cancel()
 		return nil
 	case s.ask != nil:
 		s.ask.cancel()
+		return nil
+	case !s.running() && s.export != nil:
+		s.export.cancel()
+		a.msg = stopExportText
 		return nil
 	}
 	if !s.running() {
@@ -486,7 +485,7 @@ func changesSchema(d sqltext.Dialect, ss []sqltext.Statement) bool {
 // runError returns the text for statement n, or for a run without results.
 func runError(n int, r db.Result) string {
 	switch {
-	case errors.Is(r.Err, db.ErrMayHaveChanged):
+	case errors.Is(r.Err, db.ErrMayHaveChanged), errors.Is(r.Err, db.ErrCancelRolledBack):
 		return r.Err.Error()
 	case errors.Is(r.Err, context.Canceled) && !errors.Is(r.Err, db.ErrSessionLost):
 		return "Cancelled"

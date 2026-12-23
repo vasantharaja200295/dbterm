@@ -188,7 +188,8 @@ func PlainRead(d Dialect, stmt string) bool {
 		switch word(t, i) {
 		case "INTO":
 			return false
-		case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE":
+		// EXPLAIN ANALYZE runs these.
+		case "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "CREATE", "EXECUTE":
 			// A SELECT can have FOR UPDATE, and REPLACE is also a function.
 			if kw != "SELECT" && kw != "SHOW" && !(word(t, i) == "REPLACE" && word(t, i+1) == "(") {
 				return false
