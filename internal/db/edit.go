@@ -25,7 +25,8 @@ type Change struct {
 	Kind ChangeKind
 	Key  map[string]Cell // the primary key before the change
 	// Old has the original values of the changed columns. For Delete, it has
-	// the original values of all visible columns, without the binary cells.
+	// the original values of all visible columns, without the binary cells. For
+	// Update, an original value can be binary only if the new value is NULL.
 	Old map[string]Cell
 	New map[string]Cell
 }
@@ -260,7 +261,8 @@ func (d *DB) checkChange(t Table, key []string, c Change) error {
 			if i < 0 {
 				return fmt.Errorf("The table has no column %q", name)
 			}
-			if v.Binary {
+			// An update can only set a binary value to NULL.
+			if v.Binary && !(c.Kind == Update && c.New[name].Null) {
 				return fmt.Errorf("The column %q has binary data", name)
 			}
 		}
@@ -477,7 +479,7 @@ func (c *appConn) lock(ctx context.Context, t Table, change Change) (row map[str
 
 // same tells if the user saw the value v as seen.
 func same(v, seen Cell) bool {
-	return v.Null == seen.Null && v.Binary == seen.Binary && (v.Null || v.Text == seen.Text)
+	return v.Null == seen.Null && v.Binary == seen.Binary && (v.Null || v.Text == seen.Text && v.Raw == seen.Raw)
 }
 
 // short returns the value for an error.

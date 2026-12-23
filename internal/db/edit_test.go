@@ -181,6 +181,30 @@ func testEdit(t *testing.T, c Config, password string) {
 		contains(t, d.Apply(ctx, table, []Change{{Kind: Update, Key: cells("id", 7), Old: cells("id", 7), New: cells("id", nil)}}), "NULL")
 	})
 
+	t.Run("binary to NULL", func(t *testing.T) {
+		typ, value := "BLOB", "X'00FF'"
+		if c.Driver == "postgres" {
+			typ, value = "BYTEA", `'\x00ff'`
+		}
+		recreate(t, d, "edit_b", "id INTEGER PRIMARY KEY, v "+typ+", must "+typ+" NOT NULL")
+		mustRun(t, d, "INSERT INTO edit_b VALUES (1, "+value+", "+value+")")
+		table := tableOf(t, d, "edit_b")
+		clear := func(column, raw string) error {
+			return d.Apply(ctx, table, []Change{{Kind: Update, Key: cells("id", 1),
+				Old: map[string]Cell{column: {Text: "<binary 2 B>", Binary: true, Raw: raw}}, New: cells(column, nil)}})
+		}
+		isConflict(t, clear("v", "\x00\xfe"), 0, `"v"`) // the size is the same
+		if err := clear("must", "\x00\xff"); err == nil || strings.Contains(err.Error(), "binary") {
+			t.Error(err) // only the database knows the rule
+		}
+		if err := clear("v", "\x00\xff"); err != nil {
+			t.Error(err)
+		}
+		if row := mustRun(t, d, "SELECT v, must FROM edit_b").Rows[0]; !row[0].Null || row[1].Raw != "\x00\xff" {
+			t.Errorf("%+v", row)
+		}
+	})
+
 	t.Run("same value", func(t *testing.T) {
 		table := setup(t)
 		mustApply(t, d, table, Change{Kind: Update, Key: cells("id", 1), Old: cells("a", "a1"), New: cells("a", "a1")})
