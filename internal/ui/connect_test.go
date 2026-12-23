@@ -1401,3 +1401,80 @@ func TestSettingsBeforeQuestion(t *testing.T) {
 	}
 	shows(t, a, "Set a user name for this connection")
 }
+
+// Two start messages can come after the same key. Only one of them can ask for
+// a password, and the other run must end.
+func TestTwoLateStarts(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, s.toml("one", "app")+s.toml("two", "bob"))
+	answer := func(conn string) tea.Cmd {
+		a.request(runPlan{Conn: conn, Statements: planned("DO 1"), Question: "Run?"}, nil, "q.sql", nil, "")
+		_, cmd := a.Update(keyMsg("y"))
+		return cmd
+	}
+	first, second := answer("one"), answer("two")
+	settle(a, first)
+	settle(a, second)
+	shows(t, a, "Password for this server", "User: app")
+	if a.conns["two"].running() || a.conns["two"].opening {
+		t.Error("the second run does not end")
+	}
+	typeText(a, secret)
+	send(a, "enter")
+	if a.conns["one"].running() || a.dialog != nil || !s.ran("DO 1") {
+		t.Error(screen(a))
+	}
+}
+
+// The password of the old values can be only in memory.
+func TestTestReadsMemory(t *testing.T) {
+	s, other := newServer(t, secret), newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	a.passwords[db.SecretKey(s.config("app"))] = secret
+	send(a, "ctrl+t", "e")
+	setField(a, fPort, other.port)
+	send(a, "ctrl+t")
+	shows(t, a, "Connected")
+	if other.got() != secret || s.got() != "" {
+		t.Error(other.got(), s.got())
+	}
+	stored(t, s.config("app"), "")
+}
+
+// An old password comes in memory while the question is open. The typed one
+// that the server accepts takes its place.
+func TestTypedPasswordWins(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app"))
+	key := db.SecretKey(s.config("app"))
+	send(a, "f5")
+	shows(t, a, "Password for this server")
+	a.Update(storeMsg{keepText, key, "old"})
+	if a.passwords[key] != "old" {
+		t.Fatal(a.passwords)
+	}
+	typeText(a, secret)
+	send(a, "enter")
+	if !s.ran("DO 1") || a.passwords[key] != secret {
+		t.Error(a.passwords)
+	}
+	stored(t, s.config("app"), secret)
+}
+
+// "one" moves to the place of "two". The password of "two" is only in memory.
+func TestMoveKeepsPasswordInMemory(t *testing.T) {
+	s := newServer(t, secret)
+	a := connApp(t, "default = \"one\"\n"+s.toml("one", "app")+s.toml("two", "bob"))
+	app, bob := s.config("app"), s.config("bob")
+	db.SetPassword(app, "wrong")
+	a.passwords[db.SecretKey(app)] = "wrong"
+	a.passwords[db.SecretKey(bob)] = secret
+	editUser(a, "home", "bob")
+	if len(a.passwords) != 1 || a.passwords[db.SecretKey(bob)] != secret {
+		t.Error(a.passwords)
+	}
+	stored(t, app, "")
+	stored(t, bob, "")
+	send(a, "alt+2", "enter")
+	shows(t, a, "No tables")
+}

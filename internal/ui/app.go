@@ -494,7 +494,8 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	s.opening = false
 	waits := s.running() && !s.run.started
 	key := secretKey(m.cfg)
-	// The user can give a newer password during the connect. It stays.
+	// The user can give a newer password during the connect. It stays, except
+	// if the server accepts a password from the question.
 	pw, has := a.passwords[key]
 	newer := has && pw != m.password
 	if m.err != nil { // the next use tries again
@@ -517,7 +518,7 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	if waits {
 		cmds = []tea.Cmd{a.start(s.run, s.db), cmds[0]}
 	}
-	if key != "" && !newer {
+	if key != "" && (m.typed || !newer) {
 		a.passwords[key] = m.password
 		delete(a.refused, key)
 		if m.typed {

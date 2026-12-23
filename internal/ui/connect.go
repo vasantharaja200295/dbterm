@@ -222,8 +222,8 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 		return nil
 	}
 	// The question must not take keys that the user types for something else.
-	// A dialog opens only after a key, so this also finds an open dialog.
-	if s.input != a.inputs {
+	// Two runs can have the same number, so a different question can be open.
+	if s.input != a.inputs || a.dialog != nil {
 		a.note("The password question did not open. Press the key again.")
 		return a.stopConnect(s)
 	}
