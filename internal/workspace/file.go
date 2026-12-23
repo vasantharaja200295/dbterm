@@ -152,7 +152,7 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 // Replace replaces the file at path with the data that write gives. It writes a
 // temporary file in the same folder and renames it, so a failure keeps the old
 // file. If path is a symbolic link, Replace writes to its target.
-func Replace(path string, mode os.FileMode, write func(io.Writer) error) (err error) {
+func Replace(path string, mode os.FileMode, write func(io.Writer) error) error {
 	if target, e := filepath.EvalSymlinks(path); e == nil {
 		path = target
 	} else if target, e := os.Readlink(path); e == nil { // the target does not exist
@@ -169,9 +169,11 @@ func Replace(path string, mode os.FileMode, write func(io.Writer) error) (err er
 	if err != nil {
 		return err
 	}
+	renamed := false
+	// Also after a panic of write, no temporary file stays.
 	defer func() {
 		tmp.Close() // no effect after the Close below
-		if err != nil {
+		if !renamed {
 			os.Remove(tmp.Name())
 		}
 	}()
@@ -187,5 +189,7 @@ func Replace(path string, mode os.FileMode, write func(io.Writer) error) (err er
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	err = os.Rename(tmp.Name(), path)
+	renamed = err == nil
+	return err
 }

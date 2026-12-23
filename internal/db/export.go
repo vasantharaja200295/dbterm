@@ -180,22 +180,27 @@ func isDate(t *sql.ColumnType) bool {
 
 // storedText wraps a SQLite SELECT, so that its date columns have the stored
 // text. The names, the duplicate names and the order stay. The new lines end a
-// comment in the SELECT.
+// comment in the SELECT. The name of the wrapper is not in the SELECT, so it
+// does not hide a table of the user.
 //
 // ponytail: the SELECT starts two times, one time to learn the column types.
 func (d *DB) storedText(stmt string, types []*sql.ColumnType) string {
+	wrapper := "dbterm_q"
+	for strings.Contains(strings.ToLower(stmt), wrapper) {
+		wrapper += "_"
+	}
 	names, columns := make([]string, len(types)), make([]string, len(types))
 	for i, t := range types {
 		names[i] = "c" + strconv.Itoa(i+1)
-		ref := "dbterm_q." + names[i]
+		ref := wrapper + "." + names[i]
 		column := d.dl.selectColumn(Column{Name: t.Name(), Type: t.DatabaseTypeName()}, ref)
 		if column == ref {
 			column += " AS " + d.dl.quoteIdent(t.Name())
 		}
 		columns[i] = column
 	}
-	return "WITH dbterm_q(" + strings.Join(names, ", ") + ") AS (\n" + stmt + "\n) SELECT " +
-		strings.Join(columns, ", ") + " FROM dbterm_q"
+	return "WITH " + wrapper + "(" + strings.Join(names, ", ") + ") AS (\n" + stmt + "\n) SELECT " +
+		strings.Join(columns, ", ") + " FROM " + wrapper
 }
 
 // Export runs a SELECT in the session of the user without a row limit, and

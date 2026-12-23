@@ -262,26 +262,11 @@ func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, 
 		return err
 	}
 
-	rows, err := conn.QueryContext(ctx, r.SQL, args...)
+	rows, types, dates, err := d.query(ctx, conn, r.SQL, out != nil, args)
 	if err != nil {
 		return err
 	}
-	defer func() { rows.Close() }() // rows can change below
-	types, err := rows.ColumnTypes()
-	if err != nil {
-		return err
-	}
-	// The driver of SQLite changes the text of date values, also in an export.
-	// A second query casts them.
-	dates := dia == sqltext.SQLite && slices.ContainsFunc(types, isDate)
-	if dates && out != nil {
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if rows, err = conn.QueryContext(ctx, d.storedText(r.SQL, types), args...); err != nil {
-			return err
-		}
-	}
+	defer rows.Close()
 	r.AppDates = dates && out == nil
 	names := make([]string, len(types))
 	values := make([]any, len(types))
@@ -338,6 +323,32 @@ func (d *DB) read(ctx context.Context, stop context.CancelFunc, conn *sql.Conn, 
 		r.Affected, err = d.dl.withAffected(ctx, conn)
 	}
 	return err
+}
+
+// query runs a statement that returns rows. types are the column types of the
+// statement. dates tells that SQLite changes the text of a column. For an
+// export, a second query then casts these columns. After an error, rows is nil.
+func (d *DB) query(ctx context.Context, conn *sql.Conn, stmt string, export bool, args []any) (rows *sql.Rows, types []*sql.ColumnType, dates bool, err error) {
+	first, err := conn.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if types, err = first.ColumnTypes(); err != nil {
+		first.Close()
+		return nil, nil, false, err
+	}
+	dates = d.dl.sql() == sqltext.SQLite && slices.ContainsFunc(types, isDate)
+	if !dates || !export {
+		return first, types, dates, nil
+	}
+	if err := first.Close(); err != nil {
+		return nil, nil, false, err
+	}
+	second, err := conn.QueryContext(ctx, d.storedText(stmt, types), args...)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return second, types, dates, nil
 }
 
 // cell makes the text of a value. columnType is in upper case.

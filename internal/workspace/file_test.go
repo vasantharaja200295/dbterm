@@ -288,3 +288,14 @@ func TestReplace(t *testing.T) {
 	}
 	check("new")
 }
+
+func TestReplacePanic(t *testing.T) {
+	dir := t.TempDir()
+	defer func() {
+		entries, _ := os.ReadDir(dir)
+		if got := recover(); got != "boom" || len(entries) != 0 {
+			t.Errorf("panic %v, %d files", got, len(entries))
+		}
+	}()
+	Replace(filepath.Join(dir, "a.csv"), 0o600, func(io.Writer) error { panic("boom") })
+}

@@ -1070,3 +1070,14 @@ func TestCancelledWriteText(t *testing.T) {
 }
 
 const sqliteSlowRows = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c"
+
+func TestRolledBackText(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "BEGIN; INSERT INTO log " + sqliteSlowRows}, "q.sql")
+	send(a, "alt+2", "enter", "alt+3")
+	_, cmd := a.Update(keyMsg("f5"))
+	run := background(cmd)
+	time.Sleep(200 * time.Millisecond)
+	send(a, "alt+x")
+	finish(t, a, run)
+	shows(t, a, "2/2", "Cancelled. The open transaction is rolled back.")
+}

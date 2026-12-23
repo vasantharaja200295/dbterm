@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func written(t *testing.T, format string, columns []string, rows ...[]Cell) string {
@@ -241,4 +242,91 @@ func testExport(t *testing.T, d *DB, q driverSQL) {
 			t.Errorf("busy: %v", err)
 		}
 	})
+}
+
+// The export has the stored text of the date columns.
+func TestExportSQLiteDates(t *testing.T) {
+	d := open(t, sqliteFile(t, "a.db"), "")
+	ctx := context.Background()
+	mustRun(t, d, `CREATE TABLE d (id INTEGER, "a day" DATE, at DATETIME, ts TIMESTAMP)`)
+	mustRun(t, d, `INSERT INTO d VALUES (1, '2024-01-02', '2024-01-02T03:04:05Z', X'00FF'), (2, NULL, 1704164645, '2024-1-5 7:00')`)
+	// Duplicate names, the row order and a comment at the end.
+	const query = "SELECT at, at, id AS \"x\"\"y\", \"a day\", ts, id + 1 FROM d ORDER BY id DESC -- the end"
+	var b bytes.Buffer
+	n, err := d.Export(ctx, &b, "csv", query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := csv.NewReader(&b).ReadAll()
+	want := [][]string{
+		{"at", "at", `x"y`, "a day", "ts", "id + 1"},
+		{"1704164645", "1704164645", "2", "", "2024-1-5 7:00", "3"},
+		{"2024-01-02T03:04:05Z", "2024-01-02T03:04:05Z", "1", "2024-01-02", "0x00FF", "2"},
+	}
+	if err != nil || n != 2 || !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("%d rows, %q", n, got)
+	}
+	if r := mustRun(t, d, query); !r.AppDates {
+		t.Error("a result with date columns")
+	}
+	if r := mustRun(t, d, "SELECT id FROM d"); r.AppDates {
+		t.Error("a result without date columns")
+	}
+	table, err := d.Table(ctx, "", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := d.Browse(ctx, table, 0, 10); r.Err != nil || r.AppDates {
+		t.Errorf("the table view has the stored text: %v", r.Err)
+	}
+}
+
+// dateRows makes a table with a date column and many rows.
+func dateRows(t *testing.T, d *DB, name string) {
+	t.Helper()
+	mustRun(t, d, "CREATE TABLE "+name+" (id INTEGER PRIMARY KEY, at DATETIME)")
+	mustRun(t, d, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 20000) "+
+		"INSERT INTO "+name+" SELECT i, '2024-01-02T03:04:05Z' FROM n")
+}
+
+// An export of date columns runs a second query. A cancel can come at any time.
+func TestExportDatesCancel(t *testing.T) {
+	d := open(t, sqliteFile(t, "a.db"), "")
+	dateRows(t, d, "d")
+	const query = "SELECT at, id FROM d ORDER BY at, id"
+	start := time.Now()
+	if _, err := d.Export(context.Background(), io.Discard, "csv", query); err != nil {
+		t.Fatal(err)
+	}
+	full := time.Since(start)
+	for i := range 100 {
+		ctx, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(full*time.Duration(i)/100, cancel)
+		if _, err := d.Export(ctx, io.Discard, "csv", query); err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		timer.Stop()
+		cancel()
+	}
+	mustRun(t, d, "SELECT 1")
+}
+
+func TestExportDatesWrapper(t *testing.T) {
+	d := open(t, sqliteFile(t, "a.db"), "")
+	ctx := context.Background()
+	dateRows(t, d, "d")
+	// The wrapper cannot end a comment that is open.
+	if _, err := d.Export(ctx, io.Discard, "csv", "SELECT at FROM d /* open"); err == nil {
+		t.Error("open comment: no error")
+	}
+	mustRun(t, d, "SELECT 1")
+	// The wrapper does not use a name of the SELECT.
+	dateRows(t, d, "dbterm_q")
+	for _, query := range []string{"SELECT * FROM dbterm_q", `SELECT * FROM "DBTERM_Q"`} {
+		var b bytes.Buffer
+		n, err := d.Export(ctx, &b, "csv", query)
+		if err != nil || n != 20000 || !strings.HasPrefix(b.String(), "id,at\n1,2024-01-02T03:04:05Z\n") {
+			t.Errorf("%s: %d rows, %v", query, n, err)
+		}
+	}
 }
