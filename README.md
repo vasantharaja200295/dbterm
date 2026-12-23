@@ -46,6 +46,11 @@ You can use the mouse or the keys:
 | Drag in the text | `shift` and the arrows | Select text |
 | | `ctrl+b` | Hide or show the side bar |
 
+**New** in the top bar (`alt+n`) makes an SQL tab or a connection, or opens a folder.
+A new SQL tab needs no file. You can run its SQL at once. The first `ctrl+s` asks for the file name. The app keeps the text of such a tab for the next start.
+
+`ctrl+c`, `ctrl+x` and `ctrl+v` copy, cut and paste. Without a selection, they take the line. `ctrl+a` selects all.
+
 The app saves the sizes of the panels. To select text with the terminal itself, hold `shift` in most terminals.
 
 The icons need a Nerd Font in the terminal. Without one, set the variable `DBTERM_ICONS` to `off`.
@@ -64,6 +69,8 @@ For PostgreSQL, the app does not read the `PG*` variables or `.pgpass`.
 
 The app connects to the current connection when it starts, and when you change the tab or the connection.
 If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
+
+`f9`, or `x` in the connection list, disconnects. The app then connects again only when you ask for it.
 
 ## Workspace file
 
@@ -137,7 +144,10 @@ A run stops at the first error. Earlier statements stay committed, if no transac
 If the file has a `BEGIN`, or an earlier run left a transaction open, they wait in that transaction for your `COMMIT` or `ROLLBACK`.
 `[` and `]` show the other results. The app keeps the last 50 results of a run.
 A result shows the first `max_rows` rows.
-`ctrl+space` completes keywords, table names and column names.
+The list of keywords, tables and columns opens while you type. `tab` accepts, and `esc` closes it. `ctrl+space` opens it at each place.
+
+While a transaction is open, the top bar has **Commit** (`alt+c`) and **Roll back** (`alt+r`). New tables show in the Schema panel after the commit.
+In PostgreSQL, an error in a transaction blocks all later statements until a rollback. If the failed run started the transaction, the app rolls it back. If an earlier run started it, you decide.
 
 ## Row edits
 
@@ -178,7 +188,7 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 | File | Content |
 |---|---|
 | `<workspace>/.dbterm/workspace.toml` | Connections, only after you save one |
-| `<config>/dbterm/state.json` | Recent workspaces, open tabs, cursors, chosen connections |
+| `<config>/dbterm/state.json` | Recent workspaces, open tabs, cursors, chosen connections, panel sizes, and the text of tabs without a file |
 | `<config>/dbterm/history/<hash>.jsonl` | The SQL that you ran |
 | Your `.sql` files | Only when you save |
 | Export files | At the path that you give |

@@ -252,6 +252,11 @@ func (a *App) topBar(c shownConn) string {
 		icon, label string
 		click       func() tea.Cmd
 	}
+	put := func(b button) {
+		s.add(th.bar+th.accent, b.icon, b.click)
+		s.add(th.bar, b.label+"   ", b.click)
+	}
+	put(button{icons.add, "New", a.press("alt+n")})
 	if d := c.state.db; d != nil && d.TxOpen() { // the user must see these two
 		if !d.TxFailed() {
 			s.add(th.bar+th.ok+bold, icons.commit+"Commit   ", a.press("alt+c"))
@@ -259,7 +264,6 @@ func (a *App) topBar(c shownConn) string {
 		s.add(th.bar+th.bad+bold, icons.rollBack+"Roll back   ", a.press("alt+r"))
 	}
 	for _, b := range []button{
-		{icons.add, "New", a.press("alt+n")},
 		{icons.run, "Run", inEditor("ctrl+r")},
 		{icons.runFile, "Run file", inEditor("f5")},
 		{icons.stop, "Stop", a.press("alt+x")},
@@ -271,8 +275,7 @@ func (a *App) topBar(c shownConn) string {
 		if s.used+widths.StringWidth(b.icon+b.label)+3+rightW > s.w {
 			break // the legend and the help have all keys
 		}
-		s.add(th.bar+th.accent, b.icon, b.click)
-		s.add(th.bar, b.label+"   ", b.click)
+		put(b)
 	}
 	return s.end(th.bar, func(s *strip) {
 		s.add(th.bar+state, " ● ", a.press("ctrl+t"))

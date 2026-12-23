@@ -80,7 +80,7 @@ If the terminal is smaller than 80 x 20, the app shows a message that asks for a
 | Location | Content | Share with Git |
 |---|---|---|
 | `<workspace>/.dbterm/workspace.toml` | Connections without passwords, default connection, `max_rows` | Yes |
-| `<user config>/dbterm/state.json` | Recent workspaces. For each one: open files, active file, cursors, chosen connections | No |
+| `<user config>/dbterm/state.json` | Recent workspaces. For each one: open files, active file, cursors, chosen connections, and the text of tabs without a file | No |
 | `<user config>/dbterm/history/<workspace hash>.jsonl` | Time, connection, SQL, duration, error | No |
 
 `<user config>` is the folder that Go returns from `os.UserConfigDir()`. On Windows it is `%AppData%`.
@@ -111,7 +111,7 @@ The app connects to the current connection when it opens a workspace, and when t
 ## 5. SQL files
 
 - The Files panel shows all `.sql` files in the workspace, in folders. It skips folders that start with a dot, `node_modules`, `AppData`, `go/pkg`, and folders that it cannot read. `f5` loads the list again.
-- The user can create, open, edit and save files. Each open file has a tab. An asterisk shows unsaved text.
+- The user can create, open, edit and save files. Each open file has a tab. A dot shows unsaved text. A new tab needs no file: the user can run its SQL at once, and the first save asks for the name. The app keeps its text for the next start.
 - The editor has undo and redo. The Bubbles text area has neither, so the app keeps text snapshots.
 
 ### The text must stay the same
@@ -161,6 +161,7 @@ Outside the editor, these keys run nothing. The app shows "Go to the editor firs
 - If a line is only a part of a longer statement, the app asks first. Example: the line `DELETE FROM users` with `WHERE id = 1` on the next line **(call)**.
 - A run from the Files panel asks first. The question shows the file, the connection and the number of statements **(call)**.
 - Statements run in order. The run stops at the first error. The app shows the statement number and the line, and moves the cursor there.
+- If a PostgreSQL statement fails in a transaction that the same run started, the app rolls the transaction back. A transaction of an earlier run stays, and the user decides.
 - Earlier statements stay committed after an error, unless a transaction is open: from a `BEGIN` in the file, or from an earlier run.
 - Each statement has its own result. `[` and `]` move between results. The app keeps the last 50.
 - One run is active on each connection. `esc` in the Results panel, or `alt+x` anywhere, cancels it. The same keys cancel a write, an export and the load of a table.
@@ -264,7 +265,10 @@ The app refuses a write while the user has an open transaction. The user can set
 | `f6`, or `tab` outside the editor | Go to the next panel |
 | `f7` / `f8` | Make the panel smaller or larger |
 | `ctrl+b` | Hide or show the side bar |
-| `ctrl+s` / `ctrl+n` | Save / new file |
+| `ctrl+s` / `ctrl+n` | Save / new SQL tab |
+| `alt+n` | New SQL tab, connection or folder |
+| `alt+c` / `alt+r` | Commit / roll back the open transaction |
+| `f9` | Disconnect |
 | `ctrl+pgup` / `ctrl+pgdown` | Previous / next tab |
 | `alt+w` | Close the tab |
 | `ctrl+z` / `ctrl+y` | Undo / redo |
@@ -288,7 +292,7 @@ The app refuses a write while the user has an open transaction. The user can set
 
 The connection list, the connection form and the text area of the editor have more keys. The help shows them all.
 
-Autocomplete opens only with `ctrl+space`. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment. It puts reserved words in quotes, and it does not open a connection.
+Autocomplete opens while the user types, and with `ctrl+space`. `tab` accepts. `enter` accepts only if the user opened the list or selected an item, so a new line never changes a name. It offers SQL keywords, tables and views, and the columns of tables in the current statement. `schema.` offers the tables of a PostgreSQL schema, and `alias.` offers the columns of a table. It offers nothing in a string or a comment. It puts reserved words in quotes, and it does not open a connection.
 
 ## 11. Structure
 
