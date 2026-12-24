@@ -202,6 +202,11 @@ func (s *Store) ImportConnections(root string) (string, error) {
 				c.Path = filepath.Join(w.Root, filepath.FromSlash(c.Path))
 			}
 			old := c.Name
+			// Two folders often have the same connection with a different name.
+			if i := slices.IndexFunc(all.Connections, func(o Connection) bool { o.Name = c.Name; return o == c }); i >= 0 {
+				names[old] = all.Connections[i].Name
+				continue
+			}
 			for i := 1; ; i++ {
 				other, used := all.Find(c.Name)
 				if !used {

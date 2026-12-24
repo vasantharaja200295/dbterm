@@ -511,22 +511,37 @@ func TestConnOrder(t *testing.T) {
 	a.tab().SetText("-- @conn local\n" + text)
 	conn("local")
 	send(a, "ctrl+t")
-	const refused = "This file uses @conn %s. Change the comment to use a different connection."
+	const refused = "This file uses @conn %s. A different connection opens in its own tab."
 	if got := dialogText(a); got != fmt.Sprintf(refused, "local") {
 		t.Error(got)
 	}
+	file := a.active
+	back := func() { // the pick does not replace the comment, and leaves the tab
+		t.Helper()
+		if a.active == file || a.tab().Text() == a.tabs[file].Text() {
+			t.Error("the pick changes the tab of the file")
+		}
+		a.active = file
+	}
 	send(a, "down", "enter")
-	conn("local") // the pick does not replace the comment
+	conn("other")
+	back()
+	conn("local")
 
 	// With a problem in the comment, the list opens. The user can add the
 	// connection there, but a pick does not replace the comment.
 	for comment, want := range map[string]string{"-- @conn nope": fmt.Sprintf(refused, "nope"), "-- @conn: other": "The @conn comment is not valid. Use: -- @conn name"} {
 		a.tab().SetText(comment + "\n" + text)
-		before := fmt.Sprint(a.choices, a.picked)
+		before := a.choices[a.tab().connKey]
 		send(a, "ctrl+t")
+		if got := dialogText(a); got != want {
+			t.Error(got)
+		}
 		shows(t, a, "local (sqlite)", "a New")
 		send(a, "down", "enter")
-		if a.msg != want || a.dialog != nil || a.current() != "" || fmt.Sprint(a.choices, a.picked) != before {
+		conn("other")
+		back()
+		if a.dialog != nil || a.current() != "" || a.choices[a.tab().connKey] != before {
 			t.Errorf("%s: %q %q %v", comment, a.msg, a.current(), a.choices)
 		}
 	}

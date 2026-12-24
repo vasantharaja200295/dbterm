@@ -20,8 +20,8 @@ import (
 var mongoHints = []hint{{"enter", "Open"}, {"right", "Fields"}, {"n", "New"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"m", "Diagram"}, {"p", "Performance"},
 	{"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"ctrl+b", "Hide"}}
 
-// openDatabases is the number of databases that the tree opens by itself.
-const openDatabases = 3
+// openedDatabases is the number of databases that the tree opens by itself.
+const openedDatabases = 3
 
 // closeDatabases closes the nodes of a long tree, except the database of the
 // connection.
@@ -30,7 +30,7 @@ func (a *App) closeDatabases(s *schemaPanel, tables []db.Table, home string) {
 	for _, t := range tables {
 		seen[t.Schema] = true
 	}
-	if len(seen) <= openDatabases {
+	if len(seen) <= openedDatabases {
 		return
 	}
 	if s.toggled == nil {
@@ -57,7 +57,12 @@ func (a *App) manage(conn string, f func(ctx context.Context) (string, error)) t
 			if s := a.conns[conn]; s == nil || s.mg == nil {
 				return nil
 			}
-			return a.loadTables(conn)
+			return tea.Batch(a.loadTables(conn), a.eachPane(conn, func(p pane) tea.Cmd {
+				if p, ok := p.(*dbsPane); ok {
+					p.stale = true // it loads if the user looks at it
+				}
+				return nil
+			}))
 		}
 	})
 }
@@ -103,23 +108,7 @@ func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, 
 		if locked() {
 			break
 		}
-		if coll != nil {
-			text := "This deletes the collection " + cleanCell(database+"."+coll.Name) + " with all its documents and indexes. You cannot undo this."
-			if coll.View {
-				text = "This deletes the view " + cleanCell(database+"."+coll.Name) + ". The documents stay in their collection."
-			}
-			a.askTyped("Drop a collection", text, coll.Name, func() tea.Cmd {
-				return a.manage(conn, func(ctx context.Context) (string, error) {
-					return "Dropped " + coll.Name, mg.Drop(ctx, database, coll.Name)
-				})
-			})
-			break
-		}
-		a.askTyped("Drop a database", "This deletes the database "+cleanCell(database)+" with ALL its collections. You cannot undo this.", database, func() tea.Cmd {
-			return a.manage(conn, func(ctx context.Context) (string, error) {
-				return "Dropped " + database, mg.DropDatabase(ctx, database)
-			})
-		})
+		a.askDrop(conn, database, coll)
 	case "R":
 		if coll == nil {
 			a.msg = "MongoDB cannot rename a database"
@@ -141,6 +130,29 @@ func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, 
 		return nil, false
 	}
 	return nil, true
+}
+
+// askDrop deletes a collection, or the database if coll is nil. The user must
+// type the name.
+func (a *App) askDrop(conn, database string, coll *db.Table) {
+	mg := a.conns[conn].mg
+	if coll == nil {
+		a.askTyped("Drop a database", "This deletes the database "+cleanCell(database)+" with ALL its collections. You cannot undo this.", database, func() tea.Cmd {
+			return a.manage(conn, func(ctx context.Context) (string, error) {
+				return "Dropped " + database, mg.DropDatabase(ctx, database)
+			})
+		})
+		return
+	}
+	name, text := coll.Name, "This deletes the collection "+cleanCell(database+"."+coll.Name)+" with all its documents and indexes. You cannot undo this."
+	if coll.View {
+		text = "This deletes the view " + cleanCell(database+"."+name) + ". The documents stay in their collection."
+	}
+	a.askTyped("Drop a collection", text, name, func() tea.Cmd {
+		return a.manage(conn, func(ctx context.Context) (string, error) {
+			return "Dropped " + name, mg.Drop(ctx, database, name)
+		})
+	})
 }
 
 // askNewCollection asks for a collection. A new database starts to exist with

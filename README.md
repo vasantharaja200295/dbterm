@@ -83,7 +83,8 @@ For PostgreSQL, the app does not read the `PG*` variables or `.pgpass`.
 The app starts with the home screen. It shows your saved connections, and connects to nothing before you pick one. `esc` goes on without a connection.
 `alt+0`, or a click on the name `dbterm` at the top left, shows the home screen again. If you start the app with a file, there is no home screen.
 
-An open file keeps its own connection. If you pick a different one on the home screen, the app shows an empty tab for it.
+Each tab has its own connection. A new tab gets the connection of the tab that you see.
+If you pick a different connection on the home screen or with `ctrl+t`, a text for the other kind of database stays on its connection, and the app shows a different tab. An SQL tab can move to a different SQL connection with `ctrl+t`.
 After the home screen, the app also connects when you change to a tab with a different connection. If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
 
 If a connect fails, a short message shows at the top right. Press `i` in the Schema panel or on the home screen for the full error.
@@ -140,7 +141,7 @@ A comment before the first statement of a file selects its connection:
 SELECT * FROM orders;
 ```
 
-Without this comment, the file uses your choice from `ctrl+t`, or else `default`.
+Without this comment, the file uses your choice from `ctrl+t`, or else `default`. If `default` is an SQL connection, a `.js` file uses the current MongoDB connection.
 If you start dbterm with a SQLite file, that file takes the place of `default`.
 
 The app reads all comments before the first statement. Only this form is valid: `-- @conn name`.
@@ -200,6 +201,10 @@ The Schema panel shows the databases with their collections. It does not show `a
 | `D` | Drop the collection or the database. You must type its name |
 | `R` / `i` | Rename / show the sizes |
 | `m` / `p` | Diagram / performance of the server |
+
+### Databases tab
+
+The first tab of a MongoDB connection shows all collections with their sizes. `enter` opens a collection, `n` makes one, and `s` opens the shell.
 
 ### Collection tab
 

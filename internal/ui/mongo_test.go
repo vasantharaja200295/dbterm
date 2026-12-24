@@ -762,11 +762,10 @@ func TestMongoTabs(t *testing.T) {
 	}
 	shows(t, a, "1–3 of 3")
 
-	// The list makes a new tab, and the tab of the collection stays.
+	// A pick of the same connection changes nothing.
 	n := len(a.tabs)
-	send(a, "ctrl+t")
-	send(a, "enter")
-	if len(a.tabs) != n+1 || a.pane() != nil || a.current() != "m2" {
+	send(a, "ctrl+t", "enter")
+	if len(a.tabs) != n || a.pane() != pane(p) || a.current() != "m2" {
 		t.Error(len(a.tabs), a.current())
 	}
 	send(a, "ctrl+t", "d", "y")

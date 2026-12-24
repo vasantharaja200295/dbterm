@@ -40,19 +40,41 @@ func (a *App) leaveHome() {
 
 // useConn shows the main screen with the connection. An open file keeps its own
 // connection, so the app can need a different tab.
-func (a *App) useConn(name string) {
+func (a *App) useConn(name string) tea.Cmd {
 	a.home, a.picked = nil, name
-	if a.current() != name {
-		i := slices.IndexFunc(a.tabs, func(t *tab) bool { return t.temp && t.pane == nil && t.Text() == "" })
-		if i >= 0 {
-			a.active = i
-		} else {
-			a.newTemp()
-		}
-		a.choose(a.tab().connKey, name)
+	cmd := a.showConn(name)
+	if a.pane() == nil {
+		a.focusOn(schemaID)
 	}
-	a.focusOn(schemaID)
 	a.resize()
+	return cmd
+}
+
+// showConn shows a tab of the connection: the active one, or an other one that
+// is open, or a new one. The tabs with text keep their connections.
+func (a *App) showConn(name string) tea.Cmd {
+	for _, t := range a.tabs {
+		if t.temp && t.pane == nil && t.Text() == "" { // an empty tab has nothing to keep
+			a.choose(t.connKey, name)
+		}
+	}
+	c, _ := a.lookup(name)
+	mongo := c.Driver == "mongodb"
+	if t := a.tab(); t != nil && a.current() == name && !(mongo && t.pane == nil && t.Text() == "") {
+		return nil
+	}
+	if mongo {
+		return a.openDatabases(name)
+	}
+	for i, t := range a.tabs {
+		if conn, _ := a.connFor(t); conn == name {
+			a.active = i
+			return nil
+		}
+	}
+	a.newTemp()
+	a.choose(a.tab().connKey, name)
+	return nil
 }
 
 func (a *App) homeKey(k string) tea.Cmd {
@@ -80,7 +102,7 @@ func (a *App) homeKey(k string) tea.Cmd {
 		h.want = name
 		d, cmd := a.conn(name)
 		if d != nil {
-			a.useConn(name)
+			return a.useConn(name)
 		} else if s := a.conns[name]; s != nil && cmd == nil { // it opens already, so it can ask now
 			s.quiet, s.input = false, a.inputs
 		}
@@ -94,13 +116,22 @@ func (a *App) homeKey(k string) tea.Cmd {
 			return nil
 		}
 		return a.askLost(name, "Edit the connection "+head(name, 30), func() tea.Cmd { return a.openForm(name) })
+	case "d", "delete":
+		if name == "" {
+			return nil
+		}
+		if why := a.busy(name); why != "" {
+			a.note(why)
+			return nil
+		}
+		a.askDelete(name)
 	case "i":
 		a.showDetails(name)
 	}
 	return nil
 }
 
-var homeHints = []hint{{"enter", "Connect"}, {"a", "New connection"}, {"e", "Edit"}, {"o", "Open a folder"}, {"esc", "Skip"}, {"f1", "Help"}, {"ctrl+q", "Quit"}}
+var homeHints = []hint{{"enter", "Connect"}, {"a", "New connection"}, {"e", "Edit"}, {"d", "Delete"}, {"o", "Open a folder"}, {"esc", "Skip"}, {"f1", "Help"}, {"ctrl+q", "Quit"}}
 
 // homeScreen draws the logo and the saved connections in the middle.
 func (a *App) homeScreen() []string {

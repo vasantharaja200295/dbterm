@@ -831,6 +831,13 @@ func (a *App) opened(m openedMsg) {
 			return
 		}
 		t.connKey = a.choiceKey(t.file.Path)
+		// A script cannot run on a default connection for SQL. It takes the
+		// current one, if that fits.
+		if c, _ := a.lookup(a.standard()); a.choices[t.connKey] == "" && wrongFile(c, t.file.Path) != "" {
+			if now, ok := a.lookup(a.current()); ok && wrongFile(now, t.file.Path) == "" {
+				a.choose(t.connKey, now.Name)
+			}
+		}
 		// An empty temporary tab was only a place to type.
 		a.tabs = slices.DeleteFunc(a.tabs, func(t *tab) bool { return t.temp && t.pane == nil && t.Text() == "" && len(t.undo) == 0 })
 		a.active = max(min(a.active, len(a.tabs)-1), 0)
@@ -1077,8 +1084,12 @@ func (a *App) tempName(name string) string {
 // newTemp opens a new temporary tab. The user can run SQL in it, and give it a
 // name with a save.
 func (a *App) newTemp() {
+	conn := a.current()
 	t := a.tempTab(a.tempName("untitled-1"))
-	delete(a.choices, t.connKey) // of an old tab with this name
+	delete(a.choices, t.connKey)            // of an old tab with this name
+	if conn != "" && conn != a.standard() { // the user stays on the connection
+		a.choose(t.connKey, conn)
+	}
 	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, editorID
 	a.resize()

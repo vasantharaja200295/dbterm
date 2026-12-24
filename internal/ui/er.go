@@ -43,7 +43,6 @@ type erPane struct {
 
 // openDiagram handles m in the tree: it shows the schema of the row.
 func (a *App) openDiagram(conn string, rows []node, at int) tea.Cmd {
-	s := &a.conns[conn].schema
 	schema := ""
 	for i := at; i >= 0; i-- {
 		if rows[i].table != nil {
@@ -55,7 +54,11 @@ func (a *App) openDiagram(conn string, rows []node, at int) tea.Cmd {
 			break
 		}
 	}
-	p := &erPane{conn: conn, schema: schema, mongo: s.mongo}
+	return a.showDiagram(conn, schema)
+}
+
+func (a *App) showDiagram(conn, schema string) tea.Cmd {
+	p := &erPane{conn: conn, schema: schema, mongo: a.conns[conn].mg != nil}
 	if !a.openPane(p) {
 		return nil
 	}

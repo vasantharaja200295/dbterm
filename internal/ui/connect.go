@@ -83,26 +83,12 @@ func (a *App) askConn() {
 		a.listConns("", "")
 		return
 	}
-	if t.pane != nil { // the tab belongs to its connection, so a pick makes a new tab
-		a.listConns(t.connKey, "")
-		pick := a.dialog.pick
-		a.dialog.pick = func(i int) tea.Cmd {
-			a.newTemp()
-			key := t.connKey
-			old := a.choices[key]
-			cmd := pick(i)
-			a.choose(a.tab().connKey, a.choices[key])
-			a.choose(key, old)
-			return cmd
-		}
-		return
-	}
 	fixed := ""
 	name, err := sqltext.ConnName(t.Text())
 	if err != nil {
 		fixed = err.Error()
 	} else if name != "" {
-		fixed = "This file uses @conn " + name + ". Change the comment to use a different connection."
+		fixed = "This file uses @conn " + name + ". A different connection opens in its own tab."
 	}
 	// The user can still add and edit connections in the list.
 	a.listConns(t.connKey, fixed)
@@ -139,19 +125,18 @@ func (a *App) listConns(key, fixed string) {
 		}
 	}
 	d.pick = func(i int) tea.Cmd {
-		if fixed != "" {
-			a.note(fixed)
-			return nil
-		}
 		a.picked = all[i].Name
-		if key != "" {
+		var show tea.Cmd
+		if t := a.tab(); t != nil && key == t.connKey && (fixed != "" || t.pane != nil || all[i].Driver == "mongodb" && t.temp && t.Text() == "" || wrongText(all[i], a, t)) {
+			show = a.showConn(a.picked) // the text of this tab stays on its connection
+		} else if key != "" {
 			a.choose(key, a.picked)
 		}
 		if a.Auto && a.current() == a.picked { // the user asked for it, so it can ask for a password
 			_, cmd := a.conn(a.picked)
-			return cmd
+			return tea.Batch(show, cmd)
 		}
-		return nil
+		return show
 	}
 	// change calls f with the name, if the user can change connection i.
 	change := func(f func(name string) tea.Cmd) func(int) tea.Cmd {
@@ -188,6 +173,13 @@ func (a *App) listConns(key, fixed string) {
 		},
 	}
 	a.dialog = d
+}
+
+// wrongText tells if the text of the tab is for the other kind of database.
+func wrongText(to workspace.Connection, a *App, t *tab) bool {
+	name, _ := a.connFor(t)
+	from, ok := a.lookup(name)
+	return ok && t.Text() != "" && (from.Driver == "mongodb") != (to.Driver == "mongodb") || wrongFile(to, t.file.Path) != ""
 }
 
 // askDisconnect closes a connection. It asks first if the user loses something.

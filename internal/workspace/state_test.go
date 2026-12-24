@@ -327,3 +327,32 @@ func TestImportConnections(t *testing.T) {
 		t.Error("an empty file")
 	}
 }
+
+// Two folders can have the same connection with different names.
+func TestImportSameSettings(t *testing.T) {
+	s := OpenStore(t.TempDir())
+	one, two := t.TempDir(), t.TempDir()
+	for root, name := range map[string]string{one: "Local-DB", two: "Local DB"} {
+		path := OldFile(root)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		text := "default = \"" + name + "\"\n[[connection]]\nname = \"" + name + "\"\ndriver = \"postgres\"\nuser = \"u\"\ndatabase = \"d\"\n"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(root, State{Conns: map[string]string{"a.sql": name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ImportConnections(one); err != nil {
+		t.Fatal(err)
+	}
+	w, err := Load(two, s.ConnectionsFile())
+	if err != nil || len(w.Connections) != 1 || w.Connections[0].Name != "Local-DB" {
+		t.Fatal(w, err)
+	}
+	if state := s.Load(two); state.Conns["a.sql"] != "Local-DB" || state.Default != "" {
+		t.Errorf("%+v", state)
+	}
+}

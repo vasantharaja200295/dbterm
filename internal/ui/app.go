@@ -764,11 +764,11 @@ func (a *App) connected(m connMsg) tea.Cmd {
 		}
 		return tell
 	}
-	if a.home != nil && a.home.want == m.name {
-		a.useConn(m.name)
-	}
 	s.db, s.mg = m.db, m.mg
 	cmds := []tea.Cmd{a.loadTables(m.name), a.paneConnected(m.name)}
+	if a.home != nil && a.home.want == m.name {
+		cmds = append(cmds, a.useConn(m.name))
+	}
 	if waits {
 		cmds = append([]tea.Cmd{a.start(s.run, s)}, cmds...)
 	}
