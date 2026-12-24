@@ -86,6 +86,9 @@ func goColl(t *testing.T, a *App, name string) *collPane {
 // fillEditor puts the text in the open editor and accepts it.
 func fillEditor(t *testing.T, a *App, text string) {
 	t.Helper()
+	if a.dialog != nil && (a.dialog.doc != nil || a.dialog.sheet != nil) {
+		send(a, "ctrl+t")
+	}
 	if a.dialog == nil || a.dialog.edit == nil {
 		t.Fatalf("no editor\n%s", screen(a))
 	}
@@ -161,10 +164,13 @@ func TestMongoDocuments(t *testing.T) {
 		t.Fatal(path)
 	}
 	send(a, "enter")
-	shows(t, a, "Edit items.0.sku", "Type: string")
-	fillEditor(t, a, "bad")
-	shows(t, a, "bad is not defined")
-	fillEditor(t, a, `"new"`)
+	shows(t, a, "Edit document", "Field", "sku")
+	if f := a.dialog.doc; f.rows[f.at].name != "sku" || f.col != cellValue {
+		t.Fatal(f.rows[f.at], f.col)
+	}
+	send(a, "ctrl+a")
+	typeKeys(a, "new")
+	send(a, "ctrl+s")
 	shows(t, a, "Changed 1 document", `sku: "new"`)
 	send(a, "f")
 	if got := p.inputs[qFilter].Text(); got != `{ _id: { $in: [1, 2] }, "items.sku": "new" }` {
@@ -500,8 +506,14 @@ func TestMongoTree(t *testing.T) {
 	send(a, "i")
 	shows(t, a, "Collections     1", "Index size")
 	send(a, "esc", "n")
-	fillEditor(t, a, `{ database: "ui_tree", collection: "logs", capped: true, size: 4096 }`)
-	shows(t, a, "Made ui_tree.logs", "logs")
+	shows(t, a, "Create a collection", "Database", "ui_tree", "normal")
+	fillSheet(t, a, "Collection", "logs")
+	pickRow(t, a, "Kind", "capped")
+	send(a, "enter")
+	shows(t, a, "needs a size in bytes")
+	fillSheet(t, a, "Size", "4096")
+	send(a, "enter")
+	shows(t, a, "Made ui_tree.logs", "No documents")
 	node("logs")
 	send(a, "R")
 	a.dialog.value = ""

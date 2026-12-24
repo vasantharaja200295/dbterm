@@ -197,14 +197,15 @@ The Schema panel shows the databases with their collections. It does not show `a
 |---|---|
 | `enter` | Open the collection in a tab |
 | `right` | Show the fields of a sample, and the indexes |
-| `n` | New collection, time series, view or database |
+| `n` / `N` | Form for a new collection / a new database |
 | `D` | Drop the collection or the database. You must type its name |
 | `R` / `i` | Rename / show the sizes |
 | `m` / `p` | Diagram / performance of the server |
 
 ### Databases tab
 
-The first tab of a MongoDB connection shows all collections with their sizes. `enter` opens a collection, `n` makes one, and `s` opens the shell.
+The first tab of a MongoDB connection shows all collections with their sizes. `enter` opens a collection, and `s` opens the shell. `N` makes a database, and `n` a collection.
+The form also makes time series, capped and clustered collections, and views. MongoDB has no empty database, so the form asks for the first collection too.
 
 ### Collection tab
 
@@ -220,7 +221,19 @@ You can write a filter as in the shell, for example `{ created: { $gt: new Date(
 | Validation | Write rules (`e`), or generate them from a sample (`g`). `t` finds documents that fail |
 
 `ctrl+s` saves a query or a pipeline with a name. `alt+h` shows the saved and the recent ones.
-In the editor of a document, a number such as `5` is an int. Write `Double(5)`, `Long("5")` or `Decimal128("5")` for a different type.
+`a` adds a document, and `e` edits one. The form shows each field with its name, type and value:
+
+| Key | Action |
+|---|---|
+| `tab` | Next cell. After the last value, it adds a field |
+| `space` on a type | List of the types |
+| `ctrl+n` / `ctrl+o` | Add a field after this one / in the object or array |
+| `ctrl+d` | Delete the field |
+| `ctrl+t` | Show the document as a text, and back |
+| `ctrl+s` | Save |
+
+In the text, a number such as `5` is an int. Write `Double(5)`, `Long("5")` or `Decimal128("5")` for a different type. An array adds more than one document.
+A document with more than 400 fields opens as a text.
 
 ### Shell
 
@@ -231,6 +244,15 @@ The variables stay until you disconnect. `use shop` and `show dbs` also work.
 // @conn docs
 const week = new Date(Date.now() - 7 * 864e5)
 db.orders.find({ created: { $gt: week } }).sort({ total: -1 }).limit(10)
+```
+
+There is no `CREATE TABLE`: a database and a collection start to exist with the first document.
+
+```js
+use shop
+db.users.insertOne({ name: "Meera", age: 28 })
+db.users.updateOne({ name: "Meera" }, { $set: { age: 29 } })
+db.users.createIndex({ name: 1 })
 ```
 
 The Files panel shows `.js` and `.mongodb` files. Below a folder with `package.json`, it shows only names such as `seed.mongodb.js`, because the other files are a part of a program.

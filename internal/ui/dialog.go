@@ -24,8 +24,11 @@ type dialog struct {
 	cancel func() tea.Cmd             // runs in Update if the user gives no text; can be nil
 	secret bool                       // show dots
 
-	form *form
-	edit *cellEdit
+	form  *form
+	edit  *cellEdit
+	sheet *sheet
+	doc   *docForm
+	back  *dialog // shows again after esc or no; can be nil
 
 	hints []hint // the keys of the dialog; nil means the usual ones
 	page  int    // the visible rows of the list, from the last draw
@@ -103,6 +106,12 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	if d.edit != nil {
 		return a.cellKey(d.edit, m)
 	}
+	if d.sheet != nil {
+		return a.sheetKey(d.sheet, m)
+	}
+	if d.doc != nil {
+		return a.docKey(d.doc, m)
+	}
 	if d.body != nil && d.act == nil {
 		switch k {
 		case "enter", "esc", "ctrl+q":
@@ -144,7 +153,7 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 				return d.pick(d.shown[d.cursor])
 			}
 		case "esc", "ctrl+q", "ctrl+t":
-			a.dialog = nil
+			a.dialog = d.back
 		case "backspace":
 			if d.search != nil {
 				_, size := utf8.DecodeLastRuneInString(d.value)
@@ -180,6 +189,7 @@ func (a *App) dialogKey(m tea.KeyPressMsg) tea.Cmd {
 	if d.onYes {
 		return d.act()
 	}
+	a.dialog = d.back
 	return nil
 }
 
@@ -227,7 +237,7 @@ func (c *canvas) keys(hs []hint) {
 func (a *App) drawDialog(lines []string) {
 	d := a.dialog
 	width := modalWidth(a.width)
-	if d.body != nil || d.edit != nil {
+	if d.body != nil || d.edit != nil || d.doc != nil || d.sheet != nil {
 		width = wideWidth(a.width)
 	}
 	c := &canvas{a: a, w: width - 4}
@@ -266,6 +276,14 @@ func (d *dialog) draw(c *canvas, h int) string {
 	}
 	if d.edit != nil {
 		d.edit.draw(c)
+		return d.title
+	}
+	if d.sheet != nil {
+		d.sheet.draw(c, h)
+		return d.title
+	}
+	if d.doc != nil {
+		d.doc.draw(c, h)
 		return d.title
 	}
 	c.add(wrap(d.question, w, h-4)...)

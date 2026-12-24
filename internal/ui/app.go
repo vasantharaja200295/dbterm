@@ -849,6 +849,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case a.dialog != nil && a.dialog.edit != nil && a.dialog.edit.tab == m.tab:
 			a.dialog.edit.note = m.tab.paste(m.text)
+		case a.dialog != nil && a.dialog.inputCell() == m.tab:
+			a.note(m.tab.paste(oneLine(m.text)))
+			a.dialog.touched()
 		}
 	case connMsg:
 		cmd = a.connected(m)
@@ -1023,6 +1026,11 @@ func (a *App) paste(s string) {
 	case a.quitting || a.width > 0 && a.small():
 	case a.dialog != nil && a.dialog.edit != nil:
 		a.dialog.edit.note = a.dialog.edit.tab.paste(s)
+	case a.dialog != nil && (a.dialog.sheet != nil || a.dialog.doc != nil):
+		if t := a.dialog.inputCell(); t != nil {
+			a.note(t.paste(oneLine(s)))
+			a.dialog.touched()
+		}
 	case a.dialog != nil && a.dialog.form != nil:
 		f := a.dialog.form
 		if f.at == fPassword {

@@ -690,6 +690,8 @@ func TestHelp(t *testing.T) {
 		"collparts.go": {"Collection tab", "Schema part", "Indexes part", "Validation part"},
 		"perf.go":      {"Performance tab"},
 		"overview.go":  {"Databases tab"},
+		"sheet.go":     {"Forms of MongoDB"},
+		"docform.go":   {"Form of a document"},
 		"home.go":      {"Home screen"},
 		"er.go":        {"Diagram tab"},
 		"pane.go":      {"Query bar"},

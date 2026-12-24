@@ -731,7 +731,7 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 	case "]":
 		return p.step(a, 1)
 	case "a":
-		return p.askInsert(a, "{\n  \n}")
+		return p.askInsert(a, bson.D{{Key: "_id", Value: bson.NewObjectID()}, {Key: "", Value: ""}})
 	case "U", "D":
 		return p.askMany(a, k == "D")
 	case "x":
@@ -777,7 +777,7 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 			a.msg = "The document has text that is not valid UTF-8. The editor cannot keep it exact."
 			return nil
 		}
-		return p.askInsert(a, mdb.Format(clone))
+		return p.askInsert(a, append(bson.D{{Key: "_id", Value: bson.NewObjectID()}}, clone...))
 	case "e", "enter", "d":
 		if why := p.editable(a); why != "" || p.kind == "timeseries" {
 			if k == "enter" {
@@ -808,10 +808,8 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 						return "Deleted 1 document", c.Delete(ctx, p.database, p.coll, now)
 					})
 				})
-			case path != nil:
-				p.editValue(a, now, path)
 			default:
-				p.editDoc(a, now)
+				p.editDoc(a, now, path)
 			}
 		})
 	}
@@ -874,50 +872,31 @@ func document(text string) (bson.D, string) {
 	return d, ""
 }
 
-func (p *collPane) editDoc(a *App, old bson.D) {
+// editDoc edits the document. path is the field for the cursor, or nil.
+func (p *collPane) editDoc(a *App, old bson.D, path []string) {
 	if !mdb.Exact(old) {
 		a.note("Not editable: the document has text that is not valid UTF-8. The editor cannot keep it exact.")
 		return
 	}
-	a.editText("Edit document", p.ns()+"  _id: "+mdb.Line(mdb.Get(old, "_id")), mdb.Format(old), p, func(text string) (tea.Cmd, string) {
-		now, why := document(text)
-		if why != "" {
-			return nil, why
-		}
-		if mdb.Line(now) == mdb.Line(old) {
+	save := func(now bson.D) (tea.Cmd, string) {
+		if sameValue(now, old) {
 			a.note("The document did not change")
 			return nil, ""
 		}
 		return p.replace(a, old, now), ""
+	}
+	a.docEditor("Edit document", p.ns()+"  _id: "+mdb.Line(mdb.Get(old, "_id")), "Save", old, path, p, save, func(text string) (tea.Cmd, string) {
+		now, why := document(text)
+		if why != "" {
+			return nil, why
+		}
+		return save(now)
 	})
 }
 
 func (p *collPane) replace(a *App, old, now bson.D) tea.Cmd {
 	return p.write(a, func(ctx context.Context, c *mdb.Client) (string, error) {
 		return "Changed 1 document", c.Replace(ctx, p.database, p.coll, old, now)
-	})
-}
-
-// editValue edits one field.
-func (p *collPane) editValue(a *App, old bson.D, path []string) {
-	value, ok := valueAt(old, path)
-	if !ok {
-		a.note("The document changed. Press f5.")
-		return
-	}
-	if mdb.Encrypted(value) || !mdb.Exact(value) {
-		a.note("dbterm cannot change an encrypted value, or text that is not valid UTF-8")
-		return
-	}
-	a.editText("Edit "+strings.Join(path, "."), "Type: "+mdb.TypeName(value)+". Text needs quotes.", mdb.Format(value), p, func(text string) (tea.Cmd, string) {
-		v, err := mdb.Eval(text)
-		if err != nil {
-			return nil, err.Error()
-		}
-		if mdb.Line(v) == mdb.Line(value) {
-			return nil, ""
-		}
-		return p.replace(a, old, withValue(old, path, v).(bson.D)), ""
 	})
 }
 
@@ -940,66 +919,46 @@ func valueAt(v any, path []string) (any, bool) {
 	return nil, false
 }
 
-// withValue returns a copy with a new value at the path.
-func withValue(v any, path []string, now any) any {
-	if len(path) == 0 {
-		return now
-	}
-	switch v := v.(type) {
-	case bson.D:
-		out := slices.Clone(v)
-		for i, e := range out {
-			if e.Key == path[0] {
-				out[i].Value = withValue(e.Value, path[1:], now)
-				break
-			}
-		}
-		return out
-	case bson.A:
-		out := slices.Clone(v)
-		if i, err := strconv.Atoi(path[0]); err == nil && i < len(out) {
-			out[i] = withValue(out[i], path[1:], now)
-		}
-		return out
-	}
-	return v
-}
-
-// askInsert opens the editor for a new document. An array adds more than one.
-func (p *collPane) askInsert(a *App, text string) tea.Cmd {
+// askInsert opens the form for a new document that starts with d.
+func (p *collPane) askInsert(a *App, d bson.D) tea.Cmd {
 	if why := p.editable(a); why != "" {
 		a.msg = why
 		return nil
 	}
-	a.editText("Add documents to "+p.coll, "One document { … }, or more in an array [ … ]. Without an _id, it gets a new ObjectId.", text, p, func(text string) (tea.Cmd, string) {
-		v, err := mdb.Eval(text)
-		if err != nil {
-			return nil, err.Error()
-		}
-		var docs []bson.D
-		switch v := v.(type) {
-		case bson.D:
-			docs = []bson.D{v}
-		case bson.A:
-			for i, e := range v {
-				d, ok := e.(bson.D)
-				if !ok {
-					return nil, fmt.Sprintf("Item %d is not a document", i+1)
-				}
-				docs = append(docs, d)
-			}
-		}
-		if len(docs) == 0 {
-			return nil, "Give a document"
-		}
+	insert := func(docs []bson.D) tea.Cmd {
 		return p.write(a, func(ctx context.Context, c *mdb.Client) (string, error) {
 			n, err := c.Insert(ctx, p.database, p.coll, docs, true)
 			if err != nil && n > 0 {
 				err = fmt.Errorf("%w\nThe first %s are added.", err, count(int(n), "document"))
 			}
 			return "Added " + count(int(n), "document"), err
-		}), ""
-	})
+		})
+	}
+	a.docEditor("Add a document to "+p.coll, "As text, you can also add more than one document: [ { … }, { … } ]", "Add", d, nil, p,
+		func(d bson.D) (tea.Cmd, string) { return insert([]bson.D{d}), "" },
+		func(text string) (tea.Cmd, string) {
+			v, err := mdb.Eval(text)
+			if err != nil {
+				return nil, err.Error()
+			}
+			var docs []bson.D
+			switch v := v.(type) {
+			case bson.D:
+				docs = []bson.D{v}
+			case bson.A:
+				for i, e := range v {
+					d, ok := e.(bson.D)
+					if !ok {
+						return nil, fmt.Sprintf("Item %d is not a document", i+1)
+					}
+					docs = append(docs, d)
+				}
+			}
+			if len(docs) == 0 {
+				return nil, "Give a document"
+			}
+			return insert(docs), ""
+		})
 	return nil
 }
 

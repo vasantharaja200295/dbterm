@@ -147,7 +147,7 @@ func (p *dbsPane) show(rows []dbRow) {
 func (p *dbsPane) drawTop(a *App, r rect, _ bool) []string {
 	s := &strip{a: a, x: r.x, y: r.y, w: r.w}
 	s.add("", " ", nil)
-	for _, b := range [][2]string{{"New collection", "n"}, {"Open shell", "s"}, {"Performance", "p"}, {"Diagram", "m"}, {"Refresh", "f5"}} {
+	for _, b := range [][2]string{{"New database", "N"}, {"New collection", "n"}, {"Open shell", "s"}, {"Performance", "p"}, {"Diagram", "m"}, {"Refresh", "f5"}} {
 		s.add(th.button, " "+b[0]+" ", func() tea.Cmd { a.focus = resultsID; return p.key(a, keyPress(b[1]), true) })
 		s.add("", " ", nil)
 	}
@@ -171,7 +171,7 @@ func (p *dbsPane) drawMain(a *App, r rect, _ bool) []string {
 	case !p.loaded:
 		return wrap("Loading…", r.w, r.h)
 	case len(p.tables) == 0:
-		a.zone(r, func(int, int) tea.Cmd { a.focusOn(resultsID); return p.key(a, keyPress("n"), true) }, nil)
+		a.zone(r, func(int, int) tea.Cmd { a.focusOn(resultsID); return p.key(a, keyPress("N"), true) }, nil)
 		return emptyView("This server has no databases yet. Click here, or press n, to make the first one", r.w, r.h)
 	}
 	a.gridZone(&p.grid, r, resultsID, func() tea.Cmd { return a.key(keyPress("enter")) })
@@ -179,7 +179,7 @@ func (p *dbsPane) drawMain(a *App, r rect, _ bool) []string {
 }
 
 func (p *dbsPane) hints(bool) []hint {
-	return []hint{{"enter", "Open"}, {"n", "New collection"}, {"s", "Shell"}, {"i", "Info"}, {"D", "Drop"}, {"p", "Performance"}, {"m", "Diagram"}, {"f5", "Refresh"}, {"alt+0", "Home"}}
+	return []hint{{"enter", "Open"}, {"N", "New database"}, {"n", "New collection"}, {"s", "Shell"}, {"i", "Info"}, {"D", "Drop"}, {"p", "Performance"}, {"m", "Diagram"}, {"f5", "Refresh"}, {"alt+0", "Home"}}
 }
 
 func (p *dbsPane) key(a *App, m tea.KeyPressMsg, _ bool) tea.Cmd {
@@ -199,10 +199,13 @@ func (p *dbsPane) key(a *App, m tea.KeyPressMsg, _ bool) tea.Cmd {
 		database = at.Schema
 	}
 	switch k {
-	case "n":
+	case "n", "N":
 		if c.ReadOnly {
 			a.msg = "The connection is read-only"
 			return nil
+		}
+		if k == "N" {
+			database = ""
 		}
 		a.askNewCollection(p.conn, database)
 		return nil

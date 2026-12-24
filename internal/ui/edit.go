@@ -242,8 +242,9 @@ type cellEdit struct {
 	// For a text with more than one line: save gets the text at ctrl+s. If it
 	// returns a reason, the editor stays open and shows it.
 	save func(text string) (cmd tea.Cmd, why string)
-	head string    // tells what the text is
-	pane *collPane // the names for the autocomplete list are from this; can be nil
+	head string                         // tells what the text is
+	form func(text string) (why string) // shows the text as a form; can be nil
+	pane *collPane                      // the names for the autocomplete list are from this; can be nil
 }
 
 // newCellEdit returns the editor, or tells why it cannot keep the text exact.
@@ -286,6 +287,8 @@ func (a *App) cellKey(e *cellEdit, m tea.KeyPressMsg) (cmd tea.Cmd) {
 		a.dialog = nil
 	case k == "ctrl+space":
 		return a.openComplete()
+	case k == "ctrl+t" && e.form != nil:
+		e.note = e.form(e.tab.Text())
 	case k == "ctrl+s" && e.save != nil:
 		d := a.dialog
 		if cmd, e.note = e.save(e.tab.Text()); e.note == "" && a.dialog == d {
@@ -346,6 +349,9 @@ func (e *cellEdit) draw(c *canvas) {
 	hs := []hint{{"enter", "Accept"}, {"esc", "Cancel"}}
 	if !e.oneLine() {
 		hs = []hint{{"ctrl+s", "Accept"}, {"enter", "New line"}, {"esc", "Cancel"}}
+	}
+	if e.form != nil {
+		hs = append(hs, hint{"ctrl+t", "As form"})
 	}
 	c.keys(hs)
 }

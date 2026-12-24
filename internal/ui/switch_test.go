@@ -103,8 +103,19 @@ func TestDatabasesPane(t *testing.T) {
 	send(a, "alt+0")
 	pickHome(t, a, "m")
 	send(a, "n")
-	fillEditor(t, a, `{ database: "ui_switch", collection: "first" }`)
-	shows(t, a, "Made ui_switch.first", "│ first")
+	send(a, "esc", "N")
+	shows(t, a, "Create a database")
+	fillSheet(t, a, "Database", "ui_switch")
+	fillSheet(t, a, "Collection", "first")
+	send(a, "enter")
+	shows(t, a, "Made ui_switch.first")
+	for i, x := range a.tabs {
+		if _, ok := x.pane.(*dbsPane); ok {
+			a.active = i
+		}
+	}
+	send(a, "f5")
+	shows(t, a, "│ first")
 	p := a.pane().(*dbsPane)
 	p.grid.row = slices.IndexFunc(p.tables, func(x dbRow) bool { return x.table.Name == "first" })
 	send(a, "alt+4", "enter")
@@ -113,7 +124,7 @@ func TestDatabasesPane(t *testing.T) {
 	}
 	send(a, "ctrl+pgup")
 	for a.pane() != pane(p) {
-		send(a, "ctrl+pgup")
+		send(a, "ctrl+pgdown")
 	}
 	send(a, "alt+4", "D")
 	typeText(a, "first")

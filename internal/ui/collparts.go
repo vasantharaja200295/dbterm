@@ -337,8 +337,9 @@ func (p *collPane) indexKey(a *App, k string) tea.Cmd {
 	return nil
 }
 
-func (p *collPane) askIndex(a *App) {
-	const text = `{
+// indexText is the form of an index as a text. An empty text gets examples.
+func (p *collPane) indexText(a *App, text string) {
+	const example = `{
   key: { field: 1 },  // 1, -1, "text", "2dsphere", "hashed"; "$**" for all fields
   // unique: true,
   // sparse: true,
@@ -348,6 +349,9 @@ func (p *collPane) askIndex(a *App) {
   // collation: { locale: "en" },
   // name: "my_index",
 }`
+	if text == "" {
+		text = example
+	}
 	a.editText("Create an index on "+p.coll, "Remove // to use an option.", text, p, func(text string) (tea.Cmd, string) {
 		d, why := document(text)
 		if why != "" {
@@ -363,12 +367,16 @@ func (p *collPane) askIndex(a *App) {
 				options = append(options, e)
 			}
 		}
-		a.note("The server makes the index…")
-		return p.write(a, func(ctx context.Context, c *mdb.Client) (string, error) {
-			start := time.Now()
-			err := c.CreateIndex(ctx, p.database, p.coll, keys, options)
-			return fmt.Sprintf("Made the index in %.1f s", time.Since(start).Seconds()), err
-		}), ""
+		return p.createIndex(a, keys, options), ""
+	})
+}
+
+func (p *collPane) createIndex(a *App, keys, options bson.D) tea.Cmd {
+	a.note("The server makes the index…")
+	return p.write(a, func(ctx context.Context, c *mdb.Client) (string, error) {
+		start := time.Now()
+		err := c.CreateIndex(ctx, p.database, p.coll, keys, options)
+		return fmt.Sprintf("Made the index in %.1f s", time.Since(start).Seconds()), err
 	})
 }
 

@@ -144,6 +144,8 @@ func (a *App) suggestScript(c *completion, tables []db.Table) suggestion {
 	p, _ := a.pane().(*collPane)
 	if a.dialog != nil && a.dialog.edit != nil {
 		p = a.dialog.edit.pane
+	} else if a.dialog != nil && a.dialog.sheet != nil {
+		p = a.dialog.sheet.pane
 	}
 	inShell := p == nil && a.dialog == nil
 	if inShell {

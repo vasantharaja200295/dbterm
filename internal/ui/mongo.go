@@ -17,7 +17,7 @@ import (
 	"dbterm/internal/mdb"
 )
 
-var mongoHints = []hint{{"enter", "Open"}, {"right", "Fields"}, {"n", "New"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"m", "Diagram"}, {"p", "Performance"},
+var mongoHints = []hint{{"enter", "Open"}, {"right", "Fields"}, {"n", "New collection"}, {"N", "New database"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"m", "Diagram"}, {"p", "Performance"},
 	{"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"ctrl+b", "Hide"}}
 
 // openedDatabases is the number of databases that the tree opens by itself.
@@ -43,6 +43,11 @@ func (a *App) closeDatabases(s *schemaPanel, tables []db.Table, home string) {
 
 // manage runs a change of a database or a collection, and loads the tree again.
 func (a *App) manage(conn string, f func(ctx context.Context) (string, error)) tea.Cmd {
+	return a.manageThen(conn, f, func() tea.Cmd { return nil })
+}
+
+// manageThen is manage with a step after a change without an error.
+func (a *App) manageThen(conn string, f func(ctx context.Context) (string, error), then func() tea.Cmd) tea.Cmd {
 	ctx := a.ctx
 	a.writes.Add(1)
 	return work(func() func() tea.Cmd {
@@ -57,7 +62,7 @@ func (a *App) manage(conn string, f func(ctx context.Context) (string, error)) t
 			if s := a.conns[conn]; s == nil || s.mg == nil {
 				return nil
 			}
-			return tea.Batch(a.loadTables(conn), a.eachPane(conn, func(p pane) tea.Cmd {
+			return tea.Batch(then(), a.loadTables(conn), a.eachPane(conn, func(p pane) tea.Cmd {
 				if p, ok := p.(*dbsPane); ok {
 					p.stale = true // it loads if the user looks at it
 				}
@@ -100,7 +105,10 @@ func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, 
 		return a.openColl(conn, n.table.Schema, n.table.Name, n.table.Kind), true
 	case "p":
 		return a.openPerf(conn), true
-	case "n":
+	case "n", "N":
+		if k == "N" {
+			database = ""
+		}
 		if !locked() {
 			a.askNewCollection(conn, database)
 		}
@@ -155,38 +163,15 @@ func (a *App) askDrop(conn, database string, coll *db.Table) {
 	})
 }
 
-// askNewCollection asks for a collection. A new database starts to exist with
-// its first collection.
-func (a *App) askNewCollection(conn, database string) {
-	text := fmt.Sprintf(`{
-  database: %s,  // a new name makes a new database
-  collection: "",
-  // capped: true, size: 1048576, max: 1000,
-  // timeseries: { timeField: "at", metaField: "sensor", granularity: "minutes" },
-  // expireAfterSeconds: 86400,
-  // clusteredIndex: { key: { _id: 1 }, unique: true },
-  // collation: { locale: "en" },
-  // viewOn: "collection", pipeline: [],
-}`, mdb.Quote(database))
-	a.editText("New collection", "Remove // to use an option.", text, nil, func(text string) (tea.Cmd, string) {
-		d, why := document(text)
-		if why != "" {
-			return nil, why
-		}
-		database, _ := mdb.Get(d, "database").(string)
-		coll, _ := mdb.Get(d, "collection").(string)
-		if database == "" || coll == "" {
-			return nil, "Give a name for the database and for the collection"
-		}
-		options := slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "database" || e.Key == "collection" })
-		s := a.conns[conn]
-		if s == nil || s.mg == nil {
-			return nil, "The connection is closed"
-		}
-		return a.manage(conn, func(ctx context.Context) (string, error) {
-			return "Made " + database + "." + coll, s.mg.CreateCollection(ctx, database, coll, options)
-		}), ""
-	})
+// createCollection makes a collection and opens it in a tab.
+func (a *App) createCollection(conn, database, coll, kind string, options bson.D) (tea.Cmd, string) {
+	s := a.conns[conn]
+	if s == nil || s.mg == nil {
+		return nil, "The connection is closed"
+	}
+	return a.manageThen(conn, func(ctx context.Context) (string, error) {
+		return "Made " + database + "." + coll, s.mg.CreateCollection(ctx, database, coll, options)
+	}, func() tea.Cmd { return a.openColl(conn, database, coll, kind) }), ""
 }
 
 // mongoInfo shows the numbers of a database or a collection.

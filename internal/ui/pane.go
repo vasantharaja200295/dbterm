@@ -118,6 +118,9 @@ func (a *App) textTab() *tab {
 		if e := a.dialog.edit; e != nil && e.save != nil {
 			return e.tab
 		}
+		if s := a.dialog.sheet; s != nil && s.pane != nil {
+			return s.at.in
+		}
 		return nil
 	case a.focus != editorID:
 		return nil
@@ -130,6 +133,8 @@ func (a *App) textTab() *tab {
 // textKey gives a key to the text of textTab.
 func (a *App) textKey(m tea.KeyPressMsg) tea.Cmd {
 	switch {
+	case a.dialog != nil && a.dialog.sheet != nil:
+		return a.dialog.sheet.at.typed(m)
 	case a.dialog != nil:
 		cmd, note := a.dialog.edit.tab.key(m)
 		a.dialog.edit.note = note
