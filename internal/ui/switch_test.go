@@ -3,6 +3,7 @@ package ui
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -206,4 +207,33 @@ func TestHomeDelete(t *testing.T) {
 		t.Error(a.w.Connections)
 	}
 	hides(t, a, "postgres ")
+}
+
+// ctrl+s saves the file in each panel, and tells it.
+func TestSaveInAllPanels(t *testing.T) {
+	a := twoApp(t, `db.a.insertOne({ _id: 1 })`)
+	send(a, "alt+0")
+	pickHome(t, a, "m")
+	openTabs(a, "s.js")
+	path := filepath.Join(a.w.Root, "s.js")
+	s := &a.view().schema
+	s.cursor = slices.IndexFunc(s.rows(), func(n node) bool { return n.table != nil && n.table.Name == "a" && n.table.Schema == "ui_switch" })
+	send(a, "alt+1", "enter") // the documents are below the file now
+	for i, panel := range []string{"alt+1", "alt+2", "alt+3", "alt+4"} {
+		text := "db.a.find() // " + strconv.Itoa(i)
+		a.tab().SetText(text)
+		send(a, panel, "ctrl+s")
+		if got := disk(t, path); got != text || a.dialog != nil {
+			t.Errorf("%s: the file has %q", panel, got)
+		}
+		shows(t, a, "Saved s.js")
+	}
+	send(a, "alt+4", "/")
+	a.tab().SetText("db.a.find()")
+	mouseOn(t, a, " Save ", 2)
+	if got := disk(t, path); got != "db.a.find()" {
+		t.Errorf("the button: %q", got)
+	}
+	send(a, "alt+4", "esc", "s") // this key saves the filter
+	shows(t, a, "nothing to save")
 }

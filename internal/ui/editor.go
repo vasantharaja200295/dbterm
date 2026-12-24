@@ -947,8 +947,11 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 			func() tea.Cmd { return a.save(t, true) })
 	case err != nil:
 		a.note("Save failed: " + reason(err))
-	case errors.Is(statErr, fs.ErrNotExist): // a new file
-		return a.loadFiles()
+	default:
+		a.note("Saved " + cleanCell(head(filepath.Base(t.file.Path), 60)))
+		if errors.Is(statErr, fs.ErrNotExist) { // a new file
+			return a.loadFiles()
+		}
 	}
 	return nil
 }

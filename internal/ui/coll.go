@@ -820,7 +820,9 @@ func (p *collPane) queryKey(a *App, m tea.KeyPressMsg) tea.Cmd {
 	case "alt+h":
 		p.showSaved(a)
 	case "ctrl+s":
-		p.askSave(a)
+		if !p.inline { // below the editor, this key saves the file
+			p.askSave(a)
+		}
 	case "esc":
 		if !p.stop() {
 			p.toDocs(a)

@@ -227,7 +227,7 @@ You can write a filter as in the shell, for example `{ created: { $gt: new Date(
 | Indexes | See the size and the use of each index. Create (`a`), hide (`h`) and drop (`d`) |
 | Validation | Write rules (`e`), or generate them from a sample (`g`). `t` finds documents that fail |
 
-`ctrl+s` saves a query or a pipeline with a name. `alt+h` shows the saved and the recent ones.
+`s` saves a query or a pipeline with a name. In a collection tab, `ctrl+s` does the same. Below the editor, `ctrl+s` always saves your file. `alt+h` shows the saved and the recent ones.
 `a` adds a document, and `e` edits one. The form shows each field with its name, type and value:
 
 | Key | Action |

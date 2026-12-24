@@ -984,10 +984,6 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "f9":
 		return a.askDisconnect(a.current())
 	case "ctrl+s":
-		if p := a.inlineColl(); p != nil && a.focus == resultsID {
-			p.askSave(a)
-			return nil
-		}
 		if t := a.tab(); t != nil {
 			return a.save(t, false)
 		}
