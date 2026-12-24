@@ -4,6 +4,14 @@ dbterm is a database tool for the terminal. It works with PostgreSQL, MySQL and 
 You can run SQL from `.sql` files, look at the schema and the table data, edit rows and export results.
 The window must be 80 x 20 or larger.
 
+![An SQL file with its result, the schema, and the file list](docs/images/query.png)
+
+| | |
+|---|---|
+| ![Row edits](docs/images/edit.png)<br>**Row edits:** a changed cell and a row to delete, before you write them | ![Autocomplete list](docs/images/complete.png)<br>**Autocomplete:** the columns of the table |
+
+The screenshots show sample data in the [bebo](https://github.com/vasantharaja200295/bebo) terminal.
+
 ## Build
 
 You need Go 1.26 or later. You do not need a C compiler.
