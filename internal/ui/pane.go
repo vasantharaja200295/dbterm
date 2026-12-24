@@ -65,6 +65,9 @@ func (a *App) openPane(p pane) (open bool) {
 
 // paneTakesTab tells if tab moves in the lower box of the pane.
 func (a *App) paneTakesTab() bool {
+	if p := a.inlineColl(); p != nil && a.focus == resultsID {
+		return p.typing
+	}
 	p, ok := a.pane().(*collPane)
 	return ok && a.focus == resultsID && p.part == partSchema && p.schema.s != nil
 }
@@ -77,6 +80,9 @@ func (a *App) eachPane(conn string, f func(pane) tea.Cmd) tea.Cmd {
 				cmds = append(cmds, f(t.pane))
 			}
 		}
+	}
+	if s := a.conns[conn]; s != nil && s.coll != nil {
+		cmds = append(cmds, f(s.coll))
 	}
 	return tea.Batch(cmds...)
 }
@@ -122,6 +128,8 @@ func (a *App) textTab() *tab {
 			return s.at.in
 		}
 		return nil
+	case a.focus == resultsID && a.inlineColl() != nil && a.inlineColl().typing:
+		return a.inlineColl().input()
 	case a.focus != editorID:
 		return nil
 	case a.pane() != nil:
@@ -139,6 +147,8 @@ func (a *App) textKey(m tea.KeyPressMsg) tea.Cmd {
 		cmd, note := a.dialog.edit.tab.key(m)
 		a.dialog.edit.note = note
 		return cmd
+	case a.focus == resultsID && a.inlineColl() != nil:
+		return a.inlineColl().key(a, m, false)
 	case a.pane() != nil:
 		return a.pane().key(a, m, false)
 	}
@@ -174,7 +184,6 @@ func (a *App) drawInput(t *tab, name, hint string, r rect, focused bool, click f
 	}
 	at := rect{r.x + nameW, r.y, w, 1}
 	a.zone(rect{r.x, r.y, r.w, 1}, func(x, y int) tea.Cmd {
-		a.focusOn(editorID)
 		click()
 		if x >= nameW {
 			a.clickText(t, x-nameW, y, at)

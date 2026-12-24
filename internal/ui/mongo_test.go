@@ -71,7 +71,7 @@ func goColl(t *testing.T, a *App, name string) *collPane {
 	for i, n := range s.rows() {
 		if n.table != nil && n.table.Name == name && n.table.Schema == a.view().mg.Home() {
 			s.cursor = i
-			send(a, "alt+1", "enter")
+			send(a, "alt+1", "enter", "t") // the documents, and then the tab with all parts
 			p, _ := a.pane().(*collPane)
 			if p == nil || p.coll != name {
 				t.Fatal("the collection did not open", a.msg)
@@ -222,13 +222,13 @@ func TestMongoDocuments(t *testing.T) {
 	send(a, "y")
 	shows(t, a, "Matched 15, changed 15", "No document matches")
 	p.inputs[qFilter].setText(`{ status: "closed" }`)
-	send(a, "/", "enter", "esc", "D")
+	send(a, "/", "enter", "esc", "X")
 	shows(t, a, "Delete 15 documents", "cannot undo")
 	send(a, "y")
 	shows(t, a, "Deleted 15 documents")
 
 	p.inputs[qFilter].setText("")
-	send(a, "/", "enter", "esc", "D")
+	send(a, "/", "enter", "esc", "X")
 	shows(t, a, "ALL documents")
 	send(a, "esc", "p")
 	shows(t, a, "Query plan", "Documents read", "full collection", "COLLSCAN")
@@ -254,7 +254,7 @@ func TestMongoDocuments(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(data), "_id,status,total,items,address.city\n") {
 		t.Errorf("%.80s %v", data, err)
 	}
-	send(a, "m")
+	send(a, "I")
 	typeKeys(a, "orders.csv")
 	send(a, "enter")
 	shows(t, a, "Start the import", "Column total", "number")
@@ -547,7 +547,7 @@ func TestMongoTree(t *testing.T) {
 func TestMongoReadOnlyApp(t *testing.T) {
 	a := mongoApp(t, "ui_read", `db.a.insertOne({ _id: 1 })`, "read_only = true")
 	goColl(t, a, "a")
-	for _, k := range []string{"e", "a", "d", "c", "U", "D", "m"} {
+	for _, k := range []string{"e", "a", "d", "c", "U", "X", "I", "n", "N", "R", "D"} {
 		send(a, k)
 		if a.dialog != nil || !strings.Contains(a.msg, "read-only") {
 			t.Errorf("%s: %q %v", k, a.msg, a.dialog)
@@ -561,7 +561,7 @@ func TestMongoReadOnlyApp(t *testing.T) {
 func TestMongoPerformance(t *testing.T) {
 	a := mongoApp(t, "ui_perf", `db.a.insertOne({ _id: 1 })`)
 	send(a, "alt+1")
-	_, cmd := a.Update(keyMsg("p"))
+	_, cmd := a.Update(keyMsg("P"))
 	p := a.pane().(*perfPane)
 	// The reads never end, so the test runs only some of them.
 	for range 3 {
@@ -604,6 +604,24 @@ func TestMongoPerformance(t *testing.T) {
 func TestMongoScreenSize(t *testing.T) {
 	a := mongoApp(t, "ui_size", `db.orders.insertMany([{ _id: 1, name: "日本語 \x1b[31mred", long: "x".repeat(500), a: [1, [2, { b: 3 }]] }, { _id: 2, "\x1b[31m": 1 }]); db.runCommand({ collMod: "orders", validator: { name: { $ne: 5 } } })`)
 	p := goColl(t, a, "orders")
+	tabs := a.tabs
+	for _, size := range [][2]int{{80, 20}, {100, 30}, {200, 60}, {81, 21}} { // below the editor
+		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		a.tabs, a.active = tabs[:1], 0
+		for _, k := range []string{"alt+4", "v", "v", "v", "/", "x", "esc", "alt+3", "alt+4"} {
+			send(a, k)
+			lines := strings.Split(screen(a), "\n")
+			if len(lines) != size[1] {
+				t.Fatalf("%v below the editor %s: %d lines", size, k, len(lines))
+			}
+			for _, line := range lines {
+				if w := widths.StringWidth(line); w != size[0] {
+					t.Fatalf("%v below the editor %s: width %d %q", size, k, w, line)
+				}
+			}
+		}
+	}
+	a.tabs, a.active = tabs, len(tabs)-1
 	p.agg.stages = []stage{{op: "$match", body: "{ }"}, {op: "$sort", body: "{ _id: 1 }", off: true}}
 	for _, size := range [][2]int{{80, 20}, {100, 30}, {200, 60}, {81, 21}} {
 		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
@@ -685,8 +703,8 @@ func TestScriptFiles(t *testing.T) {
 		t.Error(got)
 	}
 	root := t.TempDir()
-	for _, name := range []string{"a.sql", "b.js", "app/package.json", "app/index.js", "app/seed.mongodb.js", "x.txt"} {
-		write(t, filepath.Join(root, filepath.FromSlash(name)), "1")
+	for _, name := range []string{"a.sql", "b.js", "app/package.json", "app/index.js", "app/seed.mongodb.js", "x.txt", "page.js"} {
+		write(t, filepath.Join(root, filepath.FromSlash(name)), map[bool]string{true: "import x from 'y'", false: "db.a.find()"}[name == "page.js"])
 	}
 	files, err := load(t, root).SQLFiles()
 	if err != nil || strings.Join(files, " ") != "a.sql app/seed.mongodb.js b.js" {
@@ -713,7 +731,13 @@ func mouseOn(t *testing.T, a *App, text string, dx int) {
 func TestMongoMouse(t *testing.T) {
 	a := mongoApp(t, "ui_mouse", `db.a.insertMany([{ _id: 1, x: { y: 1 } }, { _id: 2 }]); db.b.insertOne({ _id: 9 })`)
 	mouseOn(t, a, "a  2", 0)
-	p, _ := a.pane().(*collPane)
+	p := a.inlineColl()
+	if p == nil {
+		t.Fatal(screen(a))
+	}
+	shows(t, a, "ui_mouse.a", "+ Add document")
+	mouseOn(t, a, " More… ", 2)
+	p, _ = a.pane().(*collPane)
 	if p == nil {
 		t.Fatal(screen(a))
 	}

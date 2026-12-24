@@ -39,41 +39,23 @@ func (a *App) leaveHome() {
 }
 
 // useConn shows the main screen with the connection.
-func (a *App) useConn(name string) tea.Cmd {
+func (a *App) useConn(name string) {
 	a.home, a.picked = nil, name
-	cmd := a.showConn(name)
+	a.showConn(name)
 	if a.pane() == nil {
 		a.focusOn(schemaID)
 	}
 	a.resize()
-	return cmd
 }
 
-// showConn shows what belongs to the kind of the connection: the databases of
-// MongoDB, or a text for SQL. The open files stay as they are.
-func (a *App) showConn(name string) tea.Cmd {
-	c, _ := a.lookup(name)
-	t := a.tab()
+// showConn shows a text if the active tab belongs to a different connection. The
+// work is the same for all databases: the code above, and the result below.
+func (a *App) showConn(name string) {
 	if p := a.pane(); p != nil {
-		if conn, _ := p.of(); conn == name {
-			return nil
+		if conn, _ := p.of(); conn != name {
+			a.showText()
 		}
 	}
-	if c.Driver == "mongodb" {
-		if t != nil && t.pane == nil && workspace.IsScript(t.file.Path) {
-			return nil
-		}
-		return a.openDatabases(name)
-	}
-	if t == nil || t.pane == nil {
-		return nil
-	}
-	if i := slices.IndexFunc(a.tabs, func(t *tab) bool { return t.pane == nil }); i >= 0 {
-		a.active = i
-	} else {
-		a.newTemp()
-	}
-	return nil
 }
 
 func (a *App) homeKey(k string) tea.Cmd {
@@ -101,7 +83,7 @@ func (a *App) homeKey(k string) tea.Cmd {
 		h.want = name
 		d, cmd := a.conn(name)
 		if d != nil {
-			return a.useConn(name)
+			a.useConn(name)
 		} else if s := a.conns[name]; s != nil && cmd == nil { // it opens already, so it can ask now
 			s.quiet, s.input = false, a.inputs
 		}

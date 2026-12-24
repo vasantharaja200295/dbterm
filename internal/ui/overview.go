@@ -12,8 +12,8 @@ import (
 	"dbterm/internal/mdb"
 )
 
-// dbsPane is the first tab of a MongoDB connection: all databases with their
-// collections and sizes.
+// dbsPane shows all databases of a MongoDB connection with their collections
+// and sizes.
 type dbsPane struct {
 	conn          string
 	tables        []dbRow
@@ -147,7 +147,7 @@ func (p *dbsPane) show(rows []dbRow) {
 func (p *dbsPane) drawTop(a *App, r rect, _ bool) []string {
 	s := &strip{a: a, x: r.x, y: r.y, w: r.w}
 	s.add("", " ", nil)
-	for _, b := range [][2]string{{"New database", "N"}, {"New collection", "n"}, {"Open shell", "s"}, {"Performance", "p"}, {"Diagram", "m"}, {"Refresh", "f5"}} {
+	for _, b := range [][2]string{{"New database", "N"}, {"New collection", "n"}, {"Open shell", "s"}, {"Performance", "P"}, {"Diagram", "m"}, {"Refresh", "f5"}} {
 		s.add(th.button, " "+b[0]+" ", func() tea.Cmd { a.focus = resultsID; return p.key(a, keyPress(b[1]), true) })
 		s.add("", " ", nil)
 	}
@@ -179,7 +179,7 @@ func (p *dbsPane) drawMain(a *App, r rect, _ bool) []string {
 }
 
 func (p *dbsPane) hints(bool) []hint {
-	return []hint{{"enter", "Open"}, {"N", "New database"}, {"n", "New collection"}, {"s", "Shell"}, {"i", "Info"}, {"D", "Drop"}, {"p", "Performance"}, {"m", "Diagram"}, {"f5", "Refresh"}, {"alt+0", "Home"}}
+	return []hint{{"enter", "Open"}, {"N", "New database"}, {"n", "New collection"}, {"s", "Shell"}, {"i", "Info"}, {"D", "Drop"}, {"P", "Performance"}, {"m", "Diagram"}, {"f5", "Refresh"}, {"alt+0", "Home"}}
 }
 
 func (p *dbsPane) key(a *App, m tea.KeyPressMsg, _ bool) tea.Cmd {
@@ -191,29 +191,19 @@ func (p *dbsPane) key(a *App, m tea.KeyPressMsg, _ bool) tea.Cmd {
 		}
 		return nil
 	}
-	c, _ := a.lookup(p.conn)
 	var at *db.Table
 	database := ""
 	if len(p.tables) > 0 {
 		at = &p.tables[p.grid.row].table
 		database = at.Schema
 	}
+	if cmd, done := a.mongoKey(p.conn, database, at, k); done {
+		return cmd
+	}
 	switch k {
-	case "n", "N":
-		if c.ReadOnly {
-			a.msg = "The connection is read-only"
-			return nil
-		}
-		if k == "N" {
-			database = ""
-		}
-		a.askNewCollection(p.conn, database)
-		return nil
 	case "s":
 		a.newTemp()
 		return nil
-	case "p":
-		return a.openPerf(p.conn)
 	}
 	if at == nil {
 		return nil
@@ -221,19 +211,9 @@ func (p *dbsPane) key(a *App, m tea.KeyPressMsg, _ bool) tea.Cmd {
 	switch k {
 	case "enter":
 		return a.openColl(p.conn, at.Schema, at.Name, at.Kind)
-	case "i":
-		return a.mongoInfo(p.conn, at.Schema, at)
-	case "m":
-		return a.showDiagram(p.conn, at.Schema)
 	case "y":
 		a.msg = "Copied"
 		return copyText(mdb.Text(at.Schema + "." + at.Name))
-	case "D", "delete":
-		if c.ReadOnly {
-			a.msg = "The connection is read-only"
-			return nil
-		}
-		a.askDrop(p.conn, at.Schema, at)
 	default:
 		p.grid.key(k, max(p.grid.page, 1))
 	}

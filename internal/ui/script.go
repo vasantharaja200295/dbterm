@@ -141,7 +141,7 @@ func (a *App) suggestScript(c *completion, tables []db.Table) suggestion {
 			s.items = append(s.items, candidate{name: name, text: name, kind: kindKeyword, order: order, what: what})
 		}
 	}
-	p, _ := a.pane().(*collPane)
+	p := a.activeColl()
 	if a.dialog != nil && a.dialog.edit != nil {
 		p = a.dialog.edit.pane
 	} else if a.dialog != nil && a.dialog.sheet != nil {

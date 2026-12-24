@@ -17,7 +17,7 @@ import (
 	"dbterm/internal/mdb"
 )
 
-var mongoHints = []hint{{"enter", "Open"}, {"right", "Fields"}, {"n", "New collection"}, {"N", "New database"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"m", "Diagram"}, {"p", "Performance"},
+var mongoHints = []hint{{"enter", "Documents"}, {"a", "Add document"}, {"n", "New collection"}, {"N", "New database"}, {"m", "Diagram"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"b", "All databases"}, {"P", "Performance"},
 	{"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"ctrl+b", "Hide"}}
 
 // openedDatabases is the number of databases that the tree opens by itself.
@@ -76,7 +76,6 @@ func (a *App) manageThen(conn string, f func(ctx context.Context) (string, error
 // the keys that all trees have.
 func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, done bool) {
 	n := rows[at]
-	mg := a.conns[conn].mg
 	// The database of the row, and its collection if the row belongs to one.
 	database, coll := "", (*db.Table)(nil)
 	for i := at; i >= 0 && database == ""; i-- {
@@ -90,52 +89,86 @@ func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, 
 	if n.kind == nodeSchema {
 		coll = nil
 	}
-	c, _ := a.lookup(conn)
-	locked := func() bool {
-		if c.ReadOnly {
-			a.msg = "The connection is read-only"
-		}
-		return c.ReadOnly
-	}
-	switch k {
-	case "enter":
+	if k == "enter" {
 		if n.table == nil {
 			return nil, false
 		}
 		return a.openColl(conn, n.table.Schema, n.table.Name, n.table.Kind), true
-	case "p":
-		return a.openPerf(conn), true
-	case "n", "N":
-		if k == "N" {
-			database = ""
+	}
+	return a.mongoKey(conn, database, coll, k)
+}
+
+// mongoKey handles the keys for databases and collections, which work in all
+// panels. The database and the collection can be empty: then the ones of the
+// tree count. done is false for a key that has no meaning here.
+func (a *App) mongoKey(conn, database string, coll *db.Table, k string) (cmd tea.Cmd, done bool) {
+	switch k {
+	case "a", "b", "i", "m", "n", "D", "N", "P", "R", "delete":
+	default:
+		return nil, false
+	}
+	s := a.conns[conn]
+	if s == nil || s.mg == nil {
+		return nil, false
+	}
+	if database == "" && k != "N" {
+		if rows := s.schema.rows(); len(rows) > 0 {
+			return a.mongoSchemaKey(conn, k, rows, max(min(s.schema.cursor, len(rows)-1), 0))
 		}
-		if !locked() {
-			a.askNewCollection(conn, database)
+	}
+	switch c, _ := a.lookup(conn); k {
+	case "a", "n", "N", "R", "D", "delete":
+		if c.ReadOnly {
+			a.msg = "The connection is read-only"
+			return nil, true
 		}
-	case "D", "delete":
-		if locked() {
-			break
-		}
-		a.askDrop(conn, database, coll)
-	case "R":
+	}
+	need := func() bool {
 		if coll == nil {
-			a.msg = "MongoDB cannot rename a database"
+			a.msg = "Select a collection first"
+		}
+		return coll != nil
+	}
+	switch k {
+	case "a":
+		if need() {
+			cmd := a.openColl(conn, database, coll.Name, coll.Kind)
+			return tea.Batch(cmd, s.coll.newDocument(a)), true
+		}
+	case "b":
+		return a.openDatabases(conn), true
+	case "P":
+		return a.openPerf(conn), true
+	case "m":
+		if database == "" {
+			a.msg = "There are no databases yet. Press N to make one."
 			break
 		}
-		if !locked() {
-			a.askText("Rename", "New name for "+cleanCell(database+"."+coll.Name)+":", coll.Name, func(name string) tea.Cmd {
-				if name == "" || name == coll.Name {
+		return a.showDiagram(conn, database), true
+	case "N":
+		a.askNewCollection(conn, "")
+	case "n":
+		a.askNewCollection(conn, database)
+	case "D", "delete":
+		if database != "" {
+			a.askDrop(conn, database, coll)
+		}
+	case "R":
+		if need() {
+			from, mg := coll.Name, s.mg
+			a.askText("Rename", "New name for "+cleanCell(database+"."+from)+":", from, func(name string) tea.Cmd {
+				if name == "" || name == from {
 					return nil
 				}
 				return a.manage(conn, func(ctx context.Context) (string, error) {
-					return "The new name is " + name, mg.Rename(ctx, database, coll.Name, name)
+					return "The new name is " + name, mg.Rename(ctx, database, from, name)
 				})
 			})
 		}
 	case "i":
-		return a.mongoInfo(conn, database, coll), true
-	default:
-		return nil, false
+		if database != "" {
+			return a.mongoInfo(conn, database, coll), true
+		}
 	}
 	return nil, true
 }
@@ -487,4 +520,21 @@ func (i *activeImport) progress() string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return "Importing… " + groups(i.res.Inserted)
+}
+
+// startButtons are for the empty panel of a MongoDB connection, so that the user
+// sees what to do next. y is the row on the screen.
+func (a *App) startButtons(r rect, y int) string {
+	buttons := [][2]string{{"New database", "N"}, {"New collection", "n"}, {"Diagram", "m"}, {"All databases", "b"}}
+	w := -1
+	for _, b := range buttons {
+		w += widths.StringWidth(b[0]) + 3
+	}
+	s := &strip{a: a, x: r.x, y: y, w: r.w}
+	s.add("", strings.Repeat(" ", max((r.w-w)/2, 0)), nil)
+	for _, b := range buttons {
+		s.add(th.button, " "+b[0]+" ", func() tea.Cmd { a.focusOn(resultsID); return a.key(keyPress(b[1])) })
+		s.add("", " ", nil)
+	}
+	return s.end("", nil, 0)
 }

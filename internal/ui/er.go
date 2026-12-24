@@ -57,6 +57,25 @@ func (a *App) openDiagram(conn string, rows []node, at int) tea.Cmd {
 	return a.showDiagram(conn, schema)
 }
 
+// diagramKey shows the diagram of the current connection, from each panel.
+func (a *App) diagramKey() tea.Cmd {
+	name := a.current()
+	s := a.view()
+	if s.source() == nil {
+		a.msg = "Connect to a database first"
+		return nil
+	}
+	if p := a.activeColl(); p != nil && p.conn == name {
+		return a.showDiagram(name, p.database)
+	}
+	rows := s.schema.rows()
+	if len(rows) == 0 {
+		a.msg = "There are no tables yet"
+		return nil
+	}
+	return a.openDiagram(name, rows, max(min(s.schema.cursor, len(rows)-1), 0))
+}
+
 func (a *App) showDiagram(conn, schema string) tea.Cmd {
 	p := &erPane{conn: conn, schema: schema, mongo: a.conns[conn].mg != nil}
 	if !a.openPane(p) {

@@ -1020,6 +1020,11 @@ func (a *App) quitReasons() []string {
 			out = append(out, "The import into "+p.ns()+" will stop.")
 		}
 	}
+	for _, s := range a.conns {
+		if s.coll != nil && s.coll.imp != nil {
+			out = append(out, "The import into "+s.coll.ns()+" will stop.")
+		}
+	}
 	if len(writes) > 0 {
 		out = append(out, "The active write on "+strings.Join(writes, ", ")+" will stop. Check later if it is saved.")
 	}

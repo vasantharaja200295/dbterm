@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"dbterm/internal/db"
 	"dbterm/internal/mdb"
 	"dbterm/internal/workspace"
 )
@@ -52,14 +53,17 @@ const pageDocs = 20
 // collPane is a tab with one collection.
 type collPane struct {
 	conn, database, coll, kind string
-	part                       int
-	wait                       bool // it loads when the connection opens
-	stale                      bool // it loads when the user looks at it
-	ctx                        context.Context
-	cancel                     context.CancelFunc // stops the active read; nil without one
-	req                        int                // the number of the last read
-	busy                       string             // what the active read does, or ""
-	err                        string
+	// inline is the short form below the editor: only the documents and the
+	// filter. typing tells that the cursor is in the filter.
+	inline, typing bool
+	part           int
+	wait           bool // it loads when the connection opens
+	stale          bool // it loads when the user looks at it
+	ctx            context.Context
+	cancel         context.CancelFunc // stops the active read; nil without one
+	req            int                // the number of the last read
+	busy           string             // what the active read does, or ""
+	err            string
 
 	// The query bar, for Documents and Schema.
 	inputs [qCount]*tab
@@ -93,14 +97,89 @@ func newCollPane(conn, database, coll, kind string) *collPane {
 	return p
 }
 
-// openColl shows a collection in a tab.
+// openColl shows the documents of a collection below the editor, as the rows of
+// a table.
 func (a *App) openColl(conn, database, coll, kind string) tea.Cmd {
-	p := newCollPane(conn, database, coll, kind)
-	if !a.openPane(p) {
+	s := a.conns[conn]
+	if s == nil {
 		return nil
 	}
-	return p.load(a)
+	if s.coll != nil {
+		s.coll.close()
+	}
+	s.coll = newCollPane(conn, database, coll, kind)
+	s.coll.inline = true
+	if a.pane() != nil {
+		a.showText()
+	}
+	a.focus = resultsID
+	return s.coll.load(a)
 }
+
+// showText shows a tab with a text.
+func (a *App) showText() {
+	if i := slices.IndexFunc(a.tabs, func(t *tab) bool { return t.pane == nil }); i >= 0 {
+		a.active = i
+		a.resize()
+		return
+	}
+	a.newTemp()
+}
+
+// openTab shows the collection in its own tab, with all parts.
+func (p *collPane) openTab(a *App, part int) tea.Cmd {
+	t := newCollPane(p.conn, p.database, p.coll, p.kind)
+	for i := range t.inputs {
+		t.inputs[i] = newInput(p.inputs[i].Text())
+	}
+	t.q, t.part = p.q, part
+	if !a.openPane(t) {
+		if open, ok := a.pane().(*collPane); ok {
+			return open.show(a, part)
+		}
+		return nil
+	}
+	if part == partStages {
+		a.focus = editorID
+	}
+	return t.load(a)
+}
+
+// inlineColl returns the collection below the editor, or nil if something else
+// is there.
+func (a *App) inlineColl() *collPane {
+	if a.pane() != nil {
+		return nil
+	}
+	return a.view().coll
+}
+
+// activeColl returns the collection of the visible tab, or the one below the
+// editor if it has the focus.
+func (a *App) activeColl() *collPane {
+	if p, ok := a.pane().(*collPane); ok {
+		return p
+	}
+	if a.focus == resultsID {
+		return a.inlineColl()
+	}
+	return nil
+}
+
+// visible tells if the user sees the collection now.
+func (p *collPane) visible(a *App) bool { return a.pane() == pane(p) || a.inlineColl() == p }
+
+// toFilter moves the cursor to the filter.
+func (p *collPane) toFilter(a *App) {
+	if p.at = qFilter; p.inline {
+		p.typing, a.focus = true, resultsID
+	} else {
+		a.focus = editorID
+	}
+}
+
+// toDocs moves the cursor to the documents.
+func (p *collPane) toDocs(a *App) { p.typing, a.focus = false, resultsID }
 
 func (p *collPane) name() string         { return p.coll }
 func (p *collPane) of() (string, string) { return p.conn, p.ns() }
@@ -223,7 +302,7 @@ func (p *collPane) connected(a *App) tea.Cmd {
 
 func (p *collPane) changed(a *App) tea.Cmd {
 	p.indexed, p.ruled = false, false
-	if a.pane() != pane(p) {
+	if !p.visible(a) {
 		p.stale = true
 		return nil
 	}
@@ -269,6 +348,9 @@ func (p *collPane) load(a *App) tea.Cmd {
 
 // show changes the part.
 func (p *collPane) show(a *App, part int) tea.Cmd {
+	if p.inline {
+		return p.openTab(a, part)
+	}
 	if (p.kind == "view" || p.kind == "timeseries") && part == partIndexes && p.kind == "view" || p.kind == "view" && part == partRules {
 		a.msg = "A view has no indexes and no rules"
 		return nil
@@ -422,9 +504,9 @@ func (p *collPane) top(body int) int {
 	switch p.part {
 	case partDocs, partSchema:
 		if !p.more {
-			return 2 + gap
+			return 2 + gap + p.buttonRows()
 		}
-		return 7 + gap
+		return 7 + gap + p.buttonRows()
 	case partStages:
 		return min(max(len(p.agg.stages), 3)+2, max(body/2-4, 5)) + gap
 	}
@@ -460,6 +542,10 @@ func (p *collPane) drawTop(a *App, r rect, focused bool) []string {
 	rest := rect{r.x, r.y + len(rows), r.w, r.h - len(rows)}
 	switch p.part {
 	case partDocs, partSchema:
+		if p.part == partDocs {
+			rows = append(rows, p.docButtons(a, rest.x, rest.y, rest.w))
+			rest.y, rest.h = rest.y+1, rest.h-1
+		}
 		return append(rows, p.drawQuery(a, rest, focused)...)
 	case partStages:
 		return append(rows, p.drawStages(a, rest, focused)...)
@@ -470,7 +556,7 @@ func (p *collPane) drawTop(a *App, r rect, focused bool) []string {
 func (p *collPane) drawQuery(a *App, r rect, focused bool) []string {
 	const nameW = 11
 	input := func(i int, x, y, w int) string {
-		return a.drawInput(p.inputs[i], fit(" "+queryNames[i], nameW), queryTips[i], rect{x, y, w, 1}, focused && p.at == i, func() { p.at = i })
+		return a.drawInput(p.inputs[i], fit(" "+queryNames[i], nameW), queryTips[i], rect{x, y, w, 1}, focused && p.at == i, func() { p.toFilter(a); p.at = i })
 	}
 	buttons := func(y int) string {
 		find, more := " Find ", " Options "
@@ -481,12 +567,21 @@ func (p *collPane) drawQuery(a *App, r rect, focused bool) []string {
 			more = " Less "
 		}
 		s := &strip{a: a, x: r.x + r.w - 30, y: y, w: 30}
+		if p.inline {
+			more = " More… "
+		}
 		s.add("", " ", nil)
 		s.add(th.selected, find, func() tea.Cmd { return p.find(a) })
 		s.add("", " ", nil)
 		s.add(th.button, " Reset ", func() tea.Cmd { return p.reset(a) })
 		s.add("", " ", nil)
-		s.add(th.button, more, func() tea.Cmd { p.more = !p.more; p.at = qFilter; return nil })
+		s.add(th.button, more, func() tea.Cmd {
+			if p.inline {
+				return p.openTab(a, partDocs)
+			}
+			p.more, p.at = !p.more, qFilter
+			return nil
+		})
 		return s.end("", nil, 0)
 	}
 	line := input(qFilter, r.x, r.y, r.w-30)
@@ -574,7 +669,7 @@ func (p *collPane) drawMain(a *App, r rect, focused bool) []string {
 			break
 		}
 		if len(p.docs.docs) == 0 {
-			text := "No documents. Press a to add one, or m to import a file."
+			text := "No documents yet.\n\nA collection has no fixed fields: each document brings its own.\nPress a to add the first document, or I to import a file."
 			if len(p.q.Filter) > 0 {
 				text = "No document matches the filter."
 			}
@@ -613,8 +708,11 @@ func (p *collPane) hints(main bool) []hint {
 		}
 		return []hint{{"enter", find}, {"tab", "Next field"}, {"f4", "Options"}, {"ctrl+space", "Complete"}, {"alt+h", "Recent"}, {"ctrl+s", "Save"}, parts}
 	case p.part == partDocs:
-		return []hint{{"/", "Filter"}, {"e", "Edit"}, {"a", "Add"}, {"c", "Clone"}, {"d", "Delete"}, {"v", "View"}, {"[", "Back"}, {"]", "Next"}, {"f", "Add to filter"},
-			{"U", "Update all"}, {"D", "Delete all"}, {"p", "Plan"}, {"x", "Export"}, {"m", "Import"}, {"g", "Code"}, parts}
+		if p.inline {
+			parts = hint{"t", "Open in a tab"}
+		}
+		return []hint{{"a", "Add"}, {"e", "Edit"}, {"d", "Delete"}, {"/", "Filter"}, {"v", "View"}, {"[", "Back"}, {"]", "Next"}, parts, {"n", "New collection"}, {"m", "Diagram"},
+			{"c", "Clone"}, {"x", "Export"}, {"I", "Import"}, {"f", "Add to filter"}, {"p", "Plan"}, {"g", "Code"}, {"U", "Update all"}, {"X", "Delete all"}}
 	case p.part == partStages && !main:
 		return []hint{{"a", "Add stage"}, {"e", "Edit"}, {"space", "On/off"}, {"d", "Delete"}, {"K", "Up"}, {"J", "Down"}, {"ctrl+r", "Run"}, {"t", "Text"}, {"s", "Save"}, {"o", "Open"},
 			{"w", "Make view"}, {"p", "Plan"}, {"x", "Export"}, {"g", "Code"}, {"O", "Options"}, parts}
@@ -650,6 +748,9 @@ func (p *collPane) key(a *App, m tea.KeyPressMsg, main bool) tea.Cmd {
 		}
 		return p.load(a)
 	}
+	if p.inline && p.typing {
+		main = false
+	}
 	if s := a.conns[p.conn]; main && k == "enter" && (s == nil || s.mg == nil) {
 		return p.load(a)
 	}
@@ -664,7 +765,7 @@ func (p *collPane) key(a *App, m tea.KeyPressMsg, main bool) tea.Cmd {
 		if p.part == partIndexes || p.part == partRules || p.part == partStages {
 			p.part = partDocs
 		}
-		p.at, a.focus = qFilter, editorID
+		p.toFilter(a)
 		if p.docs == nil && p.part == partDocs {
 			return p.load(a)
 		}
@@ -700,11 +801,19 @@ func (p *collPane) queryKey(a *App, m tea.KeyPressMsg) tea.Cmd {
 		if p.at < last {
 			p.at++
 		} else {
-			a.focus = resultsID
+			p.toDocs(a)
 		}
 	case "shift+tab", "up":
 		p.at = max(p.at-1, 0)
 	case "f4":
+		if p.inline { // the tab has room for them
+			cmd := p.openTab(a, partDocs)
+			if t, ok := a.pane().(*collPane); ok {
+				t.more = true
+				t.toFilter(a)
+			}
+			return cmd
+		}
 		if p.more = !p.more; !p.more {
 			p.at = qFilter
 		}
@@ -714,7 +823,7 @@ func (p *collPane) queryKey(a *App, m tea.KeyPressMsg) tea.Cmd {
 		p.askSave(a)
 	case "esc":
 		if !p.stop() {
-			a.focus = resultsID
+			p.toDocs(a)
 		}
 	default:
 		cmd, note := p.inputs[p.at].key(m)
@@ -731,13 +840,17 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 	case "]":
 		return p.step(a, 1)
 	case "a":
-		return p.askInsert(a, bson.D{{Key: "_id", Value: bson.NewObjectID()}, {Key: "", Value: ""}})
-	case "U", "D":
-		return p.askMany(a, k == "D")
+		return p.newDocument(a)
+	case "U", "X":
+		return p.askMany(a, k == "X")
+	case "t":
+		if p.inline {
+			return p.openTab(a, partDocs)
+		}
 	case "x":
 		p.askExportDocs(a)
 		return nil
-	case "m":
+	case "I":
 		p.askImport(a)
 		return nil
 	case "p":
@@ -751,6 +864,9 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 	case "s", "ctrl+s":
 		p.askSave(a)
 		return nil
+	}
+	if cmd, done := a.mongoKey(p.conn, p.database, &db.Table{Schema: p.database, Name: p.coll, Kind: p.kind, View: p.kind == "view"}, k); done {
+		return cmd
 	}
 	d := p.docs
 	if d == nil || len(d.docs) == 0 {
@@ -1052,7 +1168,7 @@ func (p *collPane) addFilter(a *App, path []string, value any) {
 		names = append(names, part)
 	}
 	p.setFilter(filter, strings.Join(names, "."), value)
-	a.focus = editorID
+	p.toFilter(a)
 	a.msg = "Press enter to find"
 }
 
@@ -1240,4 +1356,48 @@ func (p *collPane) showSaved(a *App) {
 	}
 	d.filter()
 	a.dialog = d
+}
+
+// newDocument opens the form for a new document.
+func (p *collPane) newDocument(a *App) tea.Cmd {
+	return p.askInsert(a, bson.D{{Key: "_id", Value: bson.NewObjectID()}, {Key: "", Value: ""}})
+}
+
+func (p *collPane) buttonRows() int {
+	if p.part == partDocs {
+		return 1
+	}
+	return 0
+}
+
+// docButtons is a line with the main actions for documents.
+func (p *collPane) docButtons(a *App, x, y, w int) string {
+	s := &strip{a: a, x: x, y: y, w: w}
+	s.add("", " ", nil)
+	buttons := [][2]string{{"+ Add document", "a"}, {"Import", "I"}}
+	if p.docs != nil && len(p.docs.docs) > 0 {
+		buttons = [][2]string{{"+ Add document", "a"}, {"Edit", "e"}, {"Delete", "d"}, {"Import", "I"}, {"Export", "x"}}
+	}
+	for i, b := range buttons {
+		style := th.button
+		if i == 0 {
+			style = th.selected
+		}
+		s.add(style, " "+b[0]+" ", func() tea.Cmd { p.toDocs(a); return p.key(a, keyPress(b[1]), true) })
+		s.add("", " ", nil)
+	}
+	return s.end("", nil, 0)
+}
+
+// drawInline draws the filter, the buttons and the documents below the editor.
+func (p *collPane) drawInline(a *App, r rect, focused bool) []string {
+	if r.h <= 5 { // a low panel shows only the documents
+		return p.drawMain(a, r, focused)
+	}
+	rows := append(p.drawQuery(a, rect{r.x, r.y, r.w, 1}, focused && p.typing), p.docButtons(a, r.x, r.y+1, r.w))
+	if r.h >= 12 {
+		rows = append(rows, strings.Repeat(" ", r.w))
+	}
+	n := len(rows)
+	return append(rows, p.drawMain(a, rect{r.x, r.y + n, r.w, r.h - n}, focused && !p.typing)...)
 }

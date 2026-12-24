@@ -672,7 +672,7 @@ func TestHelp(t *testing.T) {
 
 	// Each key that a handler reads, and the groups of the help that show it.
 	groups := map[string][]string{
-		"app.go":       {"All panels", "Editor", "Workspace list"},
+		"app.go":       {"Files", "All panels", "Editor", "Workspace list"},
 		"complete.go":  {"Autocomplete list"},
 		"connect.go":   {"Connection list"},
 		"dialog.go":    {"Dialogs", "Connection list"},
@@ -682,10 +682,10 @@ func TestHelp(t *testing.T) {
 		"form.go":      {"Connection form"},
 		"grid.go":      {"Results", "Result of the MongoDB shell"},
 		"runner.go":    {"Editor"},
-		"schema.go":    {"Schema", "Schema with MongoDB"},
-		"mongo.go":     {"Schema with MongoDB"},
+		"schema.go":    {"Schema", "MongoDB, in all panels except the editor"},
+		"mongo.go":     {"MongoDB, in all panels except the editor"},
 		"docview.go":   {"Result of the MongoDB shell", "Results"},
-		"coll.go":      {"Collection tab", "Query bar", "Documents", "Saved queries"},
+		"coll.go":      {"Collection tab", "Query bar", "Documents", "Saved queries", "MongoDB, in all panels except the editor"},
 		"agg.go":       {"Collection tab", "Aggregations"},
 		"collparts.go": {"Collection tab", "Schema part", "Indexes part", "Validation part"},
 		"perf.go":      {"Performance tab"},

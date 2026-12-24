@@ -62,7 +62,8 @@ type connState struct {
 
 	export *activeExport // the active export, or nil
 
-	docs *docView // the documents or the text of a MongoDB run, or nil
+	docs *docView  // the documents or the text of a MongoDB run, or nil
+	coll *collPane // the collection in place of the run, or nil
 }
 
 type connMsg struct {
@@ -420,18 +421,29 @@ func (a *App) askSwitch() {
 
 // askNew shows what the user can make or open.
 func (a *App) askNew() {
+	c, _ := a.lookup(a.current())
+	mongo := c.Driver == "mongodb"
 	acts := []func() tea.Cmd{
 		func() tea.Cmd { a.newTemp(); return nil },
 		func() tea.Cmd { return a.openForm("") },
 		func() tea.Cmd { a.askFolder(""); return nil },
 	}
 	file := "SQL file"
-	if c, _ := a.lookup(a.current()); c.Driver == "mongodb" {
-		file = "MongoDB shell"
+	if mongo {
+		file = "MongoDB shell file"
 	}
 	a.dialog = &dialog{title: "New", question: "What do you want to add?",
 		items: []string{icons.file + file, icons.conn + "Connection", icons.workspace + "Workspace: open a folder"},
 		pick:  func(i int) tea.Cmd { return acts[i]() }}
+	if mongo && a.view().mg != nil {
+		for _, x := range [][2]string{{"Collection", "n"}, {"Database", "N"}} {
+			a.dialog.items = append(a.dialog.items, icons.table+x[0])
+			acts = append(acts, func() tea.Cmd {
+				cmd, _ := a.mongoKey(a.current(), "", nil, x[1])
+				return cmd
+			})
+		}
+	}
 }
 
 // askFolder asks for the folder of a different workspace.
@@ -740,7 +752,7 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	s.db, s.mg = m.db, m.mg
 	cmds := []tea.Cmd{a.loadTables(m.name), a.paneConnected(m.name)}
 	if a.home != nil && a.home.want == m.name {
-		cmds = append(cmds, a.useConn(m.name))
+		a.useConn(m.name)
 	}
 	if waits {
 		cmds = append([]tea.Cmd{a.start(s.run, s)}, cmds...)
@@ -839,7 +851,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.err != nil:
 			a.note("Cannot read the clipboard: " + m.err.Error())
-		case a.pane() != nil && a.pane().input() == m.tab:
+		case a.pane() != nil && a.pane().input() == m.tab || a.inlineColl() != nil && a.inlineColl().input() == m.tab:
 			if refused := m.tab.paste(oneLine(m.text)); refused != "" {
 				a.note(refused)
 			}
@@ -895,6 +907,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if late := a.checkComplete(msg); late != nil {
 		cmd = tea.Batch(cmd, late)
 	}
+	if p := a.inlineColl(); p != nil && !a.quitting {
+		if late := p.look(a); late != nil {
+			cmd = tea.Batch(cmd, late)
+		}
+	}
 	if p := a.pane(); p != nil && !a.quitting {
 		if late := p.look(a); late != nil {
 			cmd = tea.Batch(cmd, late)
@@ -930,7 +947,8 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	if a.home != nil {
 		return a.homeKey(k)
 	}
-	if k == "f1" || k == "?" && a.focus != editorID {
+	typing := a.textTab() != nil
+	if k == "f1" || k == "?" && a.focus != editorID && !typing {
 		a.showHelp()
 		return nil
 	}
@@ -939,6 +957,8 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return a.askQuit()
 	case "alt+0":
 		a.goHome()
+	case "alt+m":
+		return a.diagramKey()
 	case "f6":
 		a.focusOn((a.focus + 1) % panelCount)
 	case "shift+f6":
@@ -964,6 +984,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "f9":
 		return a.askDisconnect(a.current())
 	case "ctrl+s":
+		if p := a.inlineColl(); p != nil && a.focus == resultsID {
+			p.askSave(a)
+			return nil
+		}
 		if t := a.tab(); t != nil {
 			return a.save(t, false)
 		}
@@ -976,7 +1000,7 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+o":
 		a.askSwitch()
 	case "alt+h":
-		if p, ok := a.pane().(*collPane); ok && a.focus >= editorID {
+		if p := a.activeColl(); p != nil && a.focus >= editorID {
 			p.showSaved(a)
 			return nil
 		}
@@ -995,12 +1019,17 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			a.focusOn((a.focus + step) % panelCount)
 			return nil
 		}
-		if a.pane() == nil && a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
+		if a.pane() == nil && a.activeColl() == nil && a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
 			a.msg = "Go to the editor first (alt+3)"
 			return nil
 		}
 		switch a.focus {
 		case filesID:
+			if s := a.view(); s.mg != nil && k != "r" {
+				if cmd, done := a.mongoKey(a.current(), "", nil, k); done {
+					return cmd
+				}
+			}
 			return a.filesKey(k)
 		case schemaID:
 			return a.schemaKey(k)
@@ -1012,6 +1041,21 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		case resultsID:
 			if p := a.pane(); p != nil {
 				return p.key(a, m, true)
+			}
+			if p := a.inlineColl(); p != nil {
+				if k == "ctrl+space" && p.typing {
+					return a.openComplete()
+				}
+				cmd := p.key(a, m, true)
+				if p.typing && a.inlineColl() == p {
+					cmd = tea.Batch(cmd, a.autoComplete(m))
+				}
+				return cmd
+			}
+			if s := a.view(); s.mg != nil && s.docs == nil {
+				if cmd, done := a.mongoKey(a.current(), "", nil, k); done {
+					return cmd
+				}
 			}
 			return a.resultsKey(k)
 		}
@@ -1047,6 +1091,8 @@ func (a *App) paste(s string) {
 			a.dialog.filter()
 		}
 	case a.home != nil:
+	case a.focus == resultsID && a.textTab() != nil:
+		a.msg = a.textTab().paste(oneLine(s))
 	case a.focus == editorID && a.pane() != nil:
 		if t := a.pane().input(); t != nil {
 			a.msg = t.paste(oneLine(s))

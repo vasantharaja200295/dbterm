@@ -63,12 +63,12 @@ func (a *App) askConn() {
 	}
 	d.pick = func(i int) tea.Cmd {
 		a.picked = all[i].Name
-		show := a.showConn(a.picked)
+		a.showConn(a.picked)
 		if a.Auto { // the user asked for it, so it can ask for a password
 			_, cmd := a.conn(a.picked)
-			return tea.Batch(show, cmd)
+			return cmd
 		}
-		return show
+		return nil
 	}
 	// change calls f with the name, if the user can change connection i.
 	change := func(f func(name string) tea.Cmd) func(int) tea.Cmd {

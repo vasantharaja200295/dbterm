@@ -106,7 +106,7 @@ func TestMongoDiagram(t *testing.T) {
 	shows(t, a, "3 collections  2 relations", "items.product_id", "╭─ users", "├─n─", "n─┤", "1─┤")
 	t.Log("\n" + screen(a))
 	send(a, "enter")
-	if p, ok := a.pane().(*collPane); !ok || p.coll == "" {
+	if p := a.inlineColl(); p == nil || p.coll == "" {
 		t.Error("enter does not open the collection")
 	}
 }

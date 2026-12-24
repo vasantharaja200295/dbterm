@@ -3,7 +3,7 @@
 dbterm is a database tool for the terminal. It works with PostgreSQL, MySQL, SQLite and MongoDB.
 You can run SQL from `.sql` files, look at the schema and the table data, edit rows and export results.
 With a MongoDB connection, the screens change: you work with documents, pipelines and a JavaScript shell. See [MongoDB](#mongodb).
-For all databases, `m` in the Schema panel shows an [ER diagram](#er-diagram).
+For all databases, **Diagram** in the top bar shows an [ER diagram](#er-diagram).
 The window must be 80 x 20 or larger.
 
 ![An SQL file with its result, the schema, and the file list](docs/images/query.png)
@@ -193,28 +193,35 @@ The form moves the user and the password to their fields at once. The password g
 
 The Schema panel shows the databases with their collections. It does not show `admin`, `config` and `local`, except if the address names one of them.
 
-| Key in Schema | Action |
+You work with MongoDB as with SQL: the code is in the editor, and the result is below it.
+A click on a collection, or `enter`, shows its documents below the editor. There you can filter (`/`), add (`a`), edit (`e`) and delete (`d`) documents.
+
+These keys work in all panels, except while you type in the editor or in a filter:
+
+| Key | Action |
 |---|---|
-| `enter` | Open the collection in a tab |
-| `right` | Show the fields of a sample, and the indexes |
+| `a` | Add a document to the collection |
 | `n` / `N` | Form for a new collection / a new database |
 | `D` | Drop the collection or the database. You must type its name |
 | `R` / `i` | Rename / show the sizes |
-| `m` / `p` | Diagram / performance of the server |
+| `m` / `P` | Diagram / performance of the server |
+| `b` | All databases with their sizes |
 
 ### Databases tab
 
-The first tab of a MongoDB connection shows all collections with their sizes. `enter` opens a collection, and `s` opens the shell. `N` makes a database, and `n` a collection.
+`b` shows all collections with their sizes. `enter` opens a collection, and `s` opens the shell. `N` makes a database, and `n` a collection.
 The form also makes time series, capped and clustered collections, and views. MongoDB has no empty database, so the form asks for the first collection too.
 
 ### Collection tab
+
+`t`, or the button **More…**, opens the collection in its own tab with all its parts.
 
 `f3`, or `1` to `5`, changes the part. `/` goes to the filter, and `f4` shows Project, Sort, Collation, Hint, Skip, Limit and Max time.
 You can write a filter as in the shell, for example `{ created: { $gt: new Date(Date.now() - 864e5) } }`.
 
 | Part | What you can do |
 |---|---|
-| Documents | See them as a list, as JSON or as a table (`v`). Edit a value (`enter`) or a document (`e`). Add (`a`), clone (`c`) and delete (`d`). Change (`U`) or delete (`D`) all documents of the filter. See the query plan (`p`), and get the query as code for 8 languages (`g`). Export (`x`) and import (`m`) |
+| Documents | See them as a list, as JSON or as a table (`v`). Edit a value (`enter`) or a document (`e`). Add (`a`), clone (`c`) and delete (`d`). Change (`U`) or delete (`X`) all documents of the filter. See the query plan (`p`), and get the query as code for 8 languages (`g`). Export (`x`) and import (`I`) |
 | Aggregations | Add stages (`a`), move them, and switch them off. The lower box shows the documents after the selected stage. `ctrl+r` runs the full pipeline. `w` makes a view |
 | Schema | See the types and the values of each field in a sample of 1000 documents. `f` adds a value to the filter |
 | Indexes | See the size and the use of each index. Create (`a`), hide (`h`) and drop (`d`) |
@@ -255,7 +262,7 @@ db.users.updateOne({ name: "Meera" }, { $set: { age: 29 } })
 db.users.createIndex({ name: 1 })
 ```
 
-The Files panel shows `.js` and `.mongodb` files. Below a folder with `package.json`, it shows only names such as `seed.mongodb.js`, because the other files are a part of a program.
+The Files panel shows `.mongodb` files, and `.js` files that are empty or have a command for MongoDB. Below a folder with `package.json`, it shows only names such as `seed.mongodb.js`, because the other files are a part of a program.
 
 ### Performance
 
@@ -263,7 +270,7 @@ The tab shows the operations, the network and the busy collections, with one rea
 
 ## ER diagram
 
-Press `m` in the Schema panel. The arrows select a table, and `enter` opens it. `f` shows all fields, and `x` saves the diagram as an SVG file for the browser.
+Press `alt+m`, or click **Diagram** in the top bar. The arrows select a table, and `enter` opens it. `f` shows all fields, and `x` saves the diagram as an SVG file for the browser.
 The lines come from the foreign keys. MongoDB has none, so dbterm finds fields whose values are the `_id` of a different collection. It reads a sample of 100 documents, so a relation can be missing.
 With `a` and `d` you add or remove a line. This changes only the diagram, and not the database.
 

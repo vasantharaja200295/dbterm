@@ -169,6 +169,9 @@ func (s *schemaPanel) detailRows(depth int, key string) []node {
 		rows = append(rows, node{depth: depth, text: text, kind: kind})
 	}
 	d := s.details[key]
+	if s.mongo && d != nil && !d.loading && d.err == "" && len(d.table.Columns) == 0 {
+		add(depth, "No fields yet: press a to add a document", nodeText)
+	}
 	switch {
 	case d == nil || d.loading:
 		add(depth, "Loading…", nodeText)
@@ -382,10 +385,8 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	rows := s.rows()
 	s.key(k, len(rows), a.areas().schema.h)
 	if len(rows) == 0 {
-		if s.mongo && k == "n" {
-			a.askNewCollection(name, "")
-		}
-		return nil
+		cmd, _ := a.mongoKey(name, "", nil, k)
+		return cmd
 	}
 	n := rows[s.cursor]
 	if k == "m" {
@@ -455,7 +456,7 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 	case len(s.tables) == 0 && c.state.db != nil && c.state.db.TxOpen():
 		return wrap("No tables.\nA transaction is open. New tables show after COMMIT.", w, h)
 	case len(s.tables) == 0 && s.mongo:
-		return wrap("No collections yet.\nPress n to make one.", w, h)
+		return wrap("No databases yet.\nPress N to make one.", w, h)
 	case len(s.tables) == 0:
 		return wrap("No tables", w, h)
 	}

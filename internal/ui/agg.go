@@ -249,7 +249,7 @@ func (p *collPane) stagesKey(a *App, k string, main bool) tea.Cmd {
 	}
 	i := g.cursor
 	switch k {
-	case "a", "i":
+	case "a":
 		return p.addStage(a)
 	case "t":
 		p.stagesText(a)

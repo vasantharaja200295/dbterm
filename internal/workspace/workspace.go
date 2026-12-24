@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -167,6 +168,21 @@ func IsScript(path string) bool {
 	return ext == ".js" || ext == ".mongodb"
 }
 
+// shellText finds text for the MongoDB shell.
+var shellText = regexp.MustCompile(`(?m)^[ \t]*(use[ \t]+["']?\w|show[ \t]+(dbs|databases|collections))|\bdb\s*\.\s*(\w+\s*\.\s*)?(aggregate|bulkWrite|count|create|delete|distinct|drop|find|get|insert|replace|runCommand|update)|@conn\b`)
+
+// isShell reads the start of a .js file. Most of them belong to programs and web
+// pages, and the list must not show these. A file that is empty is new.
+func isShell(fsys fs.FS, path string) bool {
+	f, err := fsys.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	start, err := io.ReadAll(io.LimitReader(f, 32<<10))
+	return err == nil && (len(bytes.TrimSpace(start)) == 0 || shellText.Match(start))
+}
+
 // clearly tells that the name of the file is only for MongoDB.
 func clearly(path string) bool {
 	path = strings.ToLower(path)
@@ -183,7 +199,8 @@ func SkipFolder(path string) bool {
 
 // SQLFiles returns the .sql files and the MongoDB scripts of the workspace,
 // relative to the root, with "/". It skips the folders of SkipFolder, and
-// folders that it cannot read. Below a package.json, a .js file is a part of a
+// folders that it cannot read. It also skips a .js file without a command for
+// MongoDB. Below a package.json, a .js file is a part of a
 // program, so it needs a name that is only for MongoDB.
 func (w *Workspace) SQLFiles() ([]string, error) {
 	// WalkDir on a DirFS follows a root that is a link or a junction.
@@ -212,6 +229,9 @@ func sqlFiles(root string, fsys fs.FS) ([]string, error) {
 			programs = append(programs, strings.TrimSuffix(path, d.Name()))
 		}
 		if !isSQL(path) && !IsScript(path) {
+			return nil
+		}
+		if IsScript(path) && !clearly(path) && !isShell(fsys, path) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {

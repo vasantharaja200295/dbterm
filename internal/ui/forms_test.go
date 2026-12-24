@@ -99,7 +99,7 @@ func TestCollectionForm(t *testing.T) {
 		if a.dialog != nil {
 			t.Fatalf("%s: %s", c.name, a.dialog.sheet.note)
 		}
-		if p, ok := a.pane().(*collPane); !ok || p.coll != c.name {
+		if p := a.inlineColl(); p == nil || p.coll != c.name {
 			t.Errorf("%s does not open", c.name)
 		}
 		if got := options(c.name); !strings.HasPrefix(got, c.want) {

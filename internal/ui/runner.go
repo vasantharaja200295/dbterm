@@ -389,6 +389,10 @@ func (a *App) startRun(r *run) tea.Cmd {
 		s.table.cancel()
 	}
 	s.table = tableView{}
+	if s.coll != nil {
+		s.coll.close()
+		s.coll = nil
+	}
 	s.grid.SetResult(db.Result{})
 	s.run = r
 	r.ctx, r.cancel = context.WithCancel(a.ctx)
@@ -457,7 +461,10 @@ func (a *App) endTx(sql string) tea.Cmd {
 // stops one thing.
 func (a *App) cancelRun(others bool) tea.Cmd {
 	s, here := a.view(), a.current()
-	if p, ok := a.pane().(*collPane); ok && p.stop() {
+	if p := a.activeColl(); p != nil && p.stop() {
+		return nil
+	}
+	if p := a.inlineColl(); p != nil && p.stop() {
 		return nil
 	}
 	switch {
@@ -524,7 +531,7 @@ func (a *App) runNews(r *run) tea.Cmd {
 	// Read the end first: after it, no result comes.
 	ended, err := r.state()
 	first, total := r.bounds()
-	visible := s.table.name == "" // a newer table stays
+	visible := s.table.name == "" && s.coll == nil // a newer table stays
 	if visible && total > 0 && r.at < first {
 		s.show(first)
 	}

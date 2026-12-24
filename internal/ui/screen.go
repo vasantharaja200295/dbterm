@@ -267,6 +267,7 @@ func (a *App) topBar(c shownConn) string {
 		{icons.runFile, runFile, inEditor("f5")},
 		{icons.stop, "Stop", a.press("alt+x")},
 		{icons.save, "Save", a.press("ctrl+s")},
+		{icons.schema, "Diagram", a.press("alt+m")},
 		{icons.conn, "Connections", a.press("ctrl+t")},
 		{icons.history, "History", a.press("alt+h")},
 		{icons.help, "Help", a.press("f1")},
@@ -489,13 +490,23 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 		rows := pad(p.drawMain(a, r.grid, a.focus == resultsID), r.grid.w, r.grid.h)
 		return frame(p.title(a), r.results.w, r.results.h, a.focus == resultsID, rows)
 	}
-	rows := c.resultsView(r.grid.w, r.grid.h, a.focus == resultsID)
+	var rows []string
+	if s.coll == nil {
+		rows = c.resultsView(r.grid.w, r.grid.h, a.focus == resultsID)
+	}
 	if s.docs != nil && s.table.name == "" {
 		at := r.grid
 		at.y, at.h = at.y+1, at.h-1
 		s.docs.zones(a, at, resultsID)
 		return frame(icons.results+c.resultsTitle(), r.results.w, r.results.h, a.focus == resultsID, rows)
 	}
+	if p := s.coll; p != nil {
+		at := r.grid
+		a.zone(at, func(int, int) tea.Cmd { p.toDocs(a); return nil }, nil)
+		rows := pad(p.drawInline(a, at, a.focus == resultsID), at.w, at.h)
+		return frame(strings.Replace(p.title(a), "Documents", cleanCell(p.ns()), 1), r.results.w, r.results.h, a.focus == resultsID, rows)
+	}
+	start := s.mg != nil && s.run == nil && s.table.name == "" && len(rows)+2 <= r.grid.h
 	line := 0 // the first line of the grid
 	if s.table.name == "" {
 		line = 1 // the SQL is above it
@@ -534,6 +545,9 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 		}
 		return nil
 	})
+	if start { // after the zone of the panel, so that the buttons are above it
+		rows = append(rows, strings.Repeat(" ", r.grid.w), a.startButtons(r.grid, r.grid.y+len(rows)+1))
+	}
 	return frame(icons.results+c.resultsTitle(), r.results.w, r.results.h, a.focus == resultsID, rows)
 }
 
@@ -558,6 +572,8 @@ func (a *App) legend(c shownConn) string {
 	switch p, view := a.pane(), c.state; {
 	case p != nil && a.focus >= editorID:
 		keys = p.hints(a.focus == resultsID)
+	case a.focus == resultsID && view.coll != nil:
+		keys = view.coll.hints(!view.coll.typing)
 	case a.focus == schemaID && view.mg != nil:
 		keys = mongoHints
 	case a.focus == resultsID && view.docs != nil && view.table.name == "":
