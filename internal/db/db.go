@@ -23,6 +23,8 @@ type Config struct {
 	User, Database string
 	Path, TLS      string
 	ReadOnly       bool
+	// These are only for MongoDB. URI has no login. SSH is user@host:port.
+	URI, SSH, SSHKey, Proxy string
 }
 
 var (
@@ -179,6 +181,8 @@ func (d *DB) join(ctx context.Context) (context.Context, func()) {
 type Table struct {
 	Schema, Name string
 	View         bool
+	Kind         string // of a MongoDB collection: collection, view or timeseries
+	Rows         int64  // of a MongoDB collection; -1 is unknown
 	Columns      []Column
 	Indexes      []Index
 	ForeignKeys  []ForeignKey

@@ -29,3 +29,15 @@ services:
       test: mysqladmin ping -h 127.0.0.1 --protocol=tcp
       interval: 1s
       retries: 120
+  mongo:
+    image: mongo:9.0.9
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: dbterm
+      MONGO_INITDB_ROOT_PASSWORD: *password
+    ports: ["127.0.0.1:57017:27017"]
+    tmpfs: [/data/db]
+    healthcheck: # with the user, because the setup server has no TCP address for others
+      test: mongosh --quiet --host 127.0.0.1 --username dbterm --password "$$MONGO_INITDB_ROOT_PASSWORD" --eval "db.runCommand({ping:1}).ok" | grep -q 1
+      interval: 2s
+      timeout: 10s
+      retries: 60

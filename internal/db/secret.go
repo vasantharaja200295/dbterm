@@ -19,6 +19,10 @@ const secretService = "dbterm"
 // that connect to the same place have the same key. The key is a hash, because
 // Windows ignores the letter case of a name, and the length has a limit.
 func SecretKey(c Config) string {
+	if c.Driver == "mongodb" {
+		a, _ := ParseAddress(c.URI)
+		return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q %t %q %q %q", c.Driver, a.SRV, a.HostList(), c.User, a.AuthDB())))
+	}
 	c = withDefaults(c)
 	// The quotes keep the values apart.
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q", c.Driver, lowerHost(c.Host), c.Port, c.User, c.Database)))

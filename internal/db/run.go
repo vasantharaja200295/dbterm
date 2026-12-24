@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"dbterm/internal/sqltext"
 )
 
@@ -34,6 +36,10 @@ type Result struct {
 	Affected int64
 	Elapsed  time.Duration
 	Err      error
+	// Docs and Text are the output of the MongoDB shell.
+	Docs    []bson.D
+	HasDocs bool
+	Text    string
 	// AppDates tells that a date column has the format of the app, not the
 	// stored text.
 	AppDates bool
