@@ -258,12 +258,6 @@ func secretKey(c db.Config) string {
 	return ""
 }
 
-// refusedError puts the cause first. The text of the driver starts with the
-// other tries of the connect, and a small panel shows only the start.
-func refusedError(err error) error {
-	return fmt.Errorf("The server refused the password.\n%w", err)
-}
-
 // storeWrite returns the command for a write to the credential store. The
 // writes run one after the other, and a quit waits for them. The system can
 // show its own window, so no call of the store runs in Update.

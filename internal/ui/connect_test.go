@@ -461,7 +461,7 @@ func TestPasswordQuestion(t *testing.T) {
 	if evil.got() != "" || c.dialog != nil || len(evil.passwords) != 1 {
 		t.Error(evil.passwords, screen(c))
 	}
-	shows(t, c, "The server refused", "authentication failed")
+	shows(t, c, "Wrong user name")
 }
 
 // The user sees where the password goes, also with bad values.
@@ -608,7 +608,7 @@ func TestRefusedPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(a, "f5")
-	if got := strings.Join(a.shown().resultsView(200, 10, false), "\n"); !strings.Contains(got, "password authentication failed") || a.dialog != nil {
+	if got := strings.Join(a.shown().resultsView(200, 10, false), "\n"); !strings.Contains(got, "Wrong user name or password") || a.dialog != nil {
 		t.Error(got)
 	}
 	send(a, "f5")
@@ -637,9 +637,9 @@ func TestTestConnection(t *testing.T) {
 	send(a, "ctrl+t", "a")
 	fill(a, "", "", "127.0.0.1", s.port, "app", "shop")
 	send(a, "ctrl+t") // no password
-	shows(t, a, "The server refused the password", "SQLSTATE 28P01")
+	shows(t, a, "Wrong user name or password")
 	typeText(a, secret)
-	hides(t, a, "SQLSTATE")
+	hides(t, a, "Wrong user name")
 	send(a, "ctrl+t")
 	shows(t, a, "Connected")
 	send(a, "backspace")
@@ -682,7 +682,7 @@ func TestTestConnection(t *testing.T) {
 	shows(t, a, "Connected")
 	typeText(a, "x")
 	send(a, "ctrl+t")
-	shows(t, a, "open database")
+	shows(t, a, "Cannot open the file")
 	if _, err := os.Stat(filepath.Join(a.w.Root, "local.dbx")); err == nil {
 		t.Error("the test makes a file")
 	}
@@ -1167,7 +1167,7 @@ func TestTestReadsStore(t *testing.T) {
 	a.dialog.form.at = fPassword
 	typeText(a, "typed")
 	send(a, "ctrl+t")
-	shows(t, a, "The server refused the password")
+	shows(t, a, "Wrong user name or password")
 	settle(a, late)
 	shows(t, a, "•••••")
 	hides(t, a, "••••••")
@@ -1242,12 +1242,12 @@ func TestNoEntryKeepsPassword(t *testing.T) {
 	s.code = "28000"
 	send(a, "f5")
 	got := strings.Join(a.shown().resultsView(200, 10, false), "\n")
-	if !strings.Contains(got, "no pg_hba.conf entry") || strings.Contains(got, "refused the password") {
+	if !strings.Contains(got, "does not accept this user") || strings.Contains(got, "Wrong user name") {
 		t.Error(got)
 	}
 	send(a, "ctrl+t", "e", "ctrl+t")
-	shows(t, a, "28000")
-	hides(t, a, "refused the password")
+	shows(t, a, "does not accept this user")
+	hides(t, a, "Wrong user name")
 	send(a, "esc")
 	s.mu.Lock()
 	s.code = ""

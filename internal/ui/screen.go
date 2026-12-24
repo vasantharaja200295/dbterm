@@ -131,7 +131,12 @@ func (a *App) render() string {
 		}
 		return fit("Make the window larger (80 x 20 or more). ctrl+q quits.", a.width)
 	}
-	lines := a.screen()
+	var lines []string
+	if a.home != nil {
+		lines = a.homeScreen()
+	} else {
+		lines = a.screen()
+	}
 	if a.dialog != nil {
 		for i, line := range lines { // the dialog stands out
 			lines[i] = paint(th.border, ansi.Strip(line))
@@ -141,6 +146,9 @@ func (a *App) render() string {
 	}
 	if a.comp != nil {
 		a.popup(lines)
+	}
+	if a.toast != nil {
+		a.drawToast(lines)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -215,7 +223,7 @@ func (a *App) topBar(c shownConn) string {
 	inEditor := func(k string) func() tea.Cmd {
 		return func() tea.Cmd { a.focus = editorID; return a.key(keyPress(k)) }
 	}
-	s.add(th.badge, " "+icons.app+"dbterm ", a.press("f1"))
+	s.add(th.badge, " "+icons.app+"dbterm ", a.press("alt+0"))
 	s.add(th.bar, "  "+icons.workspace+safe(filepath.Base(a.w.Root), 20)+"   ", a.press("ctrl+o"))
 
 	state, name := th.muted, "No connection"
@@ -653,7 +661,7 @@ func (a *App) status(c shownConn) string {
 				msg = " │" + msg
 			}
 		}
-	} else if t := a.tab(); t != nil && t.pane == nil {
+	} else if t := a.tab(); t != nil && t.pane == nil && a.home == nil {
 		if place = fmt.Sprintf(" Ln %d, Col %d ", t.ta.Line()+1, t.ta.Column()+1); free <= len(place) {
 			place = ""
 		}

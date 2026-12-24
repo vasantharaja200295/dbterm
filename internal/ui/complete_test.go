@@ -689,6 +689,7 @@ func TestHelp(t *testing.T) {
 		"agg.go":       {"Collection tab", "Aggregations"},
 		"collparts.go": {"Collection tab", "Schema part", "Indexes part", "Validation part"},
 		"perf.go":      {"Performance tab"},
+		"home.go":      {"Home screen"},
 		"er.go":        {"Diagram tab"},
 		"pane.go":      {"Query bar"},
 	}

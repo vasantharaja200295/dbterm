@@ -80,8 +80,13 @@ The app saves the password in the credential store of the system, not in a file.
 If the store is not available, the app asks for the password in each session.
 For PostgreSQL, the app does not read the `PG*` variables or `.pgpass`.
 
-The app connects to the current connection when it starts, and when you change the tab or the connection.
-If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
+The app starts with the home screen. It shows your saved connections, and connects to nothing before you pick one. `esc` goes on without a connection.
+`alt+0`, or a click on the name `dbterm` at the top left, shows the home screen again. If you start the app with a file, there is no home screen.
+
+An open file keeps its own connection. If you pick a different one on the home screen, the app shows an empty tab for it.
+After the home screen, the app also connects when you change to a tab with a different connection. If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
+
+If a connect fails, a short message shows at the top right. Press `i` in the Schema panel or on the home screen for the full error.
 
 `f9`, or `x` in the connection list, disconnects. The app then connects again only when you ask for it.
 

@@ -45,9 +45,10 @@ type connState struct {
 	mg      *mdb.Client // nil if the connection is not open, or if it is not MongoDB
 	opening bool
 	req     int
-	input   int  // App.inputs at the last action that needs the connection
-	quiet   bool // the app connects by itself, so it does not ask for a password
-	locked  bool // the connect needs a password
+	input   int   // App.inputs at the last action that needs the connection
+	quiet   bool  // the app connects by itself, so it does not ask for a password
+	locked  bool  // the connect needs a password
+	failed  error // of the last connect, or nil
 
 	schema    schemaPanel
 	schemaOld bool // the open transaction changes the schema
@@ -132,6 +133,8 @@ type App struct {
 	picked  string            // the last ctrl+t choice
 
 	// The sizes of the panels, which the user can change. 0 is the default.
+	home   *homeView // the home screen, or nil
+	toast  *toast    // the message over the screen, or nil
 	layout workspace.Layout
 	hidden bool   // the side bar
 	zones  []zone // what the mouse can click, from the last draw
@@ -563,7 +566,7 @@ type autoState struct {
 // workspace or a connection. It never asks for a password by itself.
 func (a *App) connectAuto() tea.Cmd {
 	now := autoState{a.tab(), a.w, a.picked}
-	if !a.Auto || a.quitting || a.auto == now {
+	if !a.Auto || a.quitting || a.home != nil || a.auto == now {
 		return nil
 	}
 	a.auto = now
@@ -667,7 +670,7 @@ func (a *App) conn(name string) (source, tea.Cmd) {
 	delete(a.off, name)
 	m, ctx := connMsg{name: name, req: a.next(), cfg: a.config(c)}, a.ctx
 	s.req, s.opening, s.input, s.quiet, s.locked = m.req, true, a.inputs, false, false
-	s.schema.loading, s.schema.err = true, ""
+	s.schema.loading, s.schema.err, s.failed = true, "", nil
 	key := secretKey(m.cfg)
 	if key == "" {
 		return nil, m.open(ctx)
@@ -747,14 +750,22 @@ func (a *App) connected(m connMsg) tea.Cmd {
 				delete(a.passwords, key)
 				a.refused[key] = true
 			}
-			m.err = refusedError(m.err)
 		}
+		m.err = shortError(m.cfg, m.err)
+		s.failed = m.err
 		s.schema.loading, s.schema.err = false, m.err.Error()
+		if a.home != nil && a.home.want == m.name {
+			a.home.want = ""
+		}
+		tell := a.showToast(m.name, m.err.Error())
 		if waits {
 			s.run.end(m.err)
-			return a.runNews(s.run)
+			return tea.Batch(tell, a.runNews(s.run))
 		}
-		return nil
+		return tell
+	}
+	if a.home != nil && a.home.want == m.name {
+		a.useConn(m.name)
 	}
 	s.db, s.mg = m.db, m.mg
 	cmds := []tea.Cmd{a.loadTables(m.name), a.paneConnected(m.name)}
@@ -940,6 +951,9 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	if a.dialog != nil {
 		return a.dialogKey(m)
 	}
+	if a.home != nil {
+		return a.homeKey(k)
+	}
 	if k == "f1" || k == "?" && a.focus != editorID {
 		a.showHelp()
 		return nil
@@ -947,6 +961,8 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	switch k {
 	case "ctrl+q":
 		return a.askQuit()
+	case "alt+0":
+		a.goHome()
 	case "f6":
 		a.focusOn((a.focus + 1) % panelCount)
 	case "shift+f6":
@@ -1049,6 +1065,7 @@ func (a *App) paste(s string) {
 			a.dialog.cursor = 0
 			a.dialog.filter()
 		}
+	case a.home != nil:
 	case a.focus == editorID && a.pane() != nil:
 		if t := a.pane().input(); t != nil {
 			a.msg = t.paste(oneLine(s))

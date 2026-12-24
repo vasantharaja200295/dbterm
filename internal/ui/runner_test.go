@@ -435,7 +435,7 @@ func TestConnectFails(t *testing.T) {
 	}
 	send(a, "f5")
 	hides(t, a, "running")
-	if got := strings.Join(a.shown().resultsView(70, 10, false), "\n"); !strings.Contains(got, "open database") {
+	if got := strings.Join(a.shown().resultsView(70, 10, false), "\n"); !strings.Contains(got, "Cannot open the file") {
 		t.Error(got)
 	}
 	if err := os.Rename(path+".x", path); err != nil {

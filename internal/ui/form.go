@@ -486,8 +486,8 @@ func (a *App) testForm(f *form) tea.Cmd {
 			sourceOf(d, mg).Close()
 		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("The server did not answer in %v", testLimit)
-		} else if passwordRefused(err) {
-			err = refusedError(err)
+		} else {
+			err = shortError(cfg, err)
 		}
 		m.err = err
 		return m

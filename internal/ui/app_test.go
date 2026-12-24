@@ -312,7 +312,7 @@ path = "late.db"
 `)
 	a := start(t, load(t, root), "", "")
 	send(a, "alt+1", "enter")
-	if !strings.Contains(a.view().schema.err, "open database") || !strings.Contains(screen(a), "press enter to") {
+	if !strings.Contains(a.view().schema.err, "Cannot open the file") || !strings.Contains(screen(a), "press enter to") {
 		t.Fatal(screen(a))
 	}
 	makeDB(t, filepath.Join(root, "late.db"), `CREATE TABLE later (id INTEGER)`)

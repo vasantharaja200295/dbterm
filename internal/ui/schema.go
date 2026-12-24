@@ -362,6 +362,9 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	}
 	s := &a.view().schema
 	if !s.loaded {
+		if k == "i" {
+			a.showDetails(name)
+		}
 		if k != "enter" {
 			return nil
 		}
@@ -436,7 +439,11 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 	case c.Name == "":
 		return wrap("No connection.\nClick, or press ctrl+t.", w, h)
 	case s.err != "":
-		return wrap(s.err+"\nClick or press enter to try again", w, h)
+		next := "\nClick or press enter to try again."
+		if c.state.failed != nil {
+			next += "\nPress i for details."
+		}
+		return wrap(s.err+next, w, h)
 	case c.state.opening:
 		return wrap("Connecting…", w, h)
 	case s.loading && !s.loaded:

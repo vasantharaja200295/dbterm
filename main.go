@@ -49,6 +49,7 @@ func run(args []string) int {
 	app := ui.New(w, openFile, sqlitePath, store)
 	app.Tell(note)
 	app.Auto = true
+	app.ShowHome()
 	if _, err := tea.NewProgram(app, tea.WithFilter(filter)).Run(); err != nil {
 		return fail(1, err.Error())
 	}
