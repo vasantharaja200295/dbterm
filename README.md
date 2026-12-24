@@ -1,7 +1,9 @@
 # dbterm
 
-dbterm is a database tool for the terminal. It works with PostgreSQL, MySQL and SQLite.
+dbterm is a database tool for the terminal. It works with PostgreSQL, MySQL, SQLite and MongoDB.
 You can run SQL from `.sql` files, look at the schema and the table data, edit rows and export results.
+With a MongoDB connection, the screens change: you work with documents, pipelines and a JavaScript shell. See [MongoDB](#mongodb).
+For all databases, `m` in the Schema panel shows an [ER diagram](#er-diagram).
 The window must be 80 x 20 or larger.
 
 ![An SQL file with its result, the schema, and the file list](docs/images/query.png)
@@ -28,7 +30,7 @@ This makes the program file `dbterm` (`dbterm.exe` on Windows).
 |---|---|
 | `dbterm` | Open the current folder as a workspace |
 | `dbterm <folder>` | Open this folder as a workspace |
-| `dbterm query.sql` | Open the folder of the file, then the file in the editor |
+| `dbterm query.sql` | Open the folder of the file, then the file in the editor. This also works with a `.js` file |
 | `dbterm app.db` | Open the current folder with a temporary connection to this SQLite file |
 
 With a SQLite file, the app does not restore or save the open tabs.
@@ -101,7 +103,7 @@ max_rows = 1000
 
 [[connection]]
 name = "shop"
-driver = "postgres"      # postgres, mysql or sqlite
+driver = "postgres"      # postgres, mysql, sqlite or mongodb
 host = "localhost"
 port = 5432
 user = "app"
@@ -113,6 +115,13 @@ read_only = false
 name = "local"
 driver = "sqlite"
 path = "C:/data/app.db"  # a relative path starts at the open workspace
+
+[[connection]]
+name = "docs"
+driver = "mongodb"
+uri = "mongodb://localhost:27017/shop?authSource=admin"  # without a login
+user = "app"
+ssh = "me@gateway"       # optional; also ssh_key and proxy
 ```
 
 The app does not accept an unknown key in this file.
@@ -164,6 +173,68 @@ The list of keywords, types, functions, tables and columns opens after two lette
 While a transaction is open, the top bar has **Commit** (`alt+c`) and **Roll back** (`alt+r`). New tables show in the Schema panel after the commit.
 In PostgreSQL, an error in a transaction blocks all later statements until a rollback. If the failed run started the transaction, the app rolls it back. If an earlier run started it, you decide.
 
+## MongoDB
+
+### Connection
+
+In the connection form, set the driver to `mongodb`. Paste the address in **Address**, for example `mongodb+srv://user:password@cluster0.example.net/shop`.
+The form moves the user and the password to their fields at once. The password goes to the credential store, and never to a file.
+
+- **Login:** the default is SCRAM. X.509, LDAP and AWS keys also work.
+- **TLS:** `default` does what the address says. `require` checks the certificate, and `insecure` does not.
+- **SSH server:** dbterm uses the SSH agent or your key files. The server must be in `known_hosts`, so connect one time with `ssh` first.
+- **Proxy:** SOCKS5 or HTTP, without a login.
+
+The Schema panel shows the databases with their collections. It does not show `admin`, `config` and `local`, except if the address names one of them.
+
+| Key in Schema | Action |
+|---|---|
+| `enter` | Open the collection in a tab |
+| `right` | Show the fields of a sample, and the indexes |
+| `n` | New collection, time series, view or database |
+| `D` | Drop the collection or the database. You must type its name |
+| `R` / `i` | Rename / show the sizes |
+| `m` / `p` | Diagram / performance of the server |
+
+### Collection tab
+
+`f3`, or `1` to `5`, changes the part. `/` goes to the filter, and `f4` shows Project, Sort, Collation, Hint, Skip, Limit and Max time.
+You can write a filter as in the shell, for example `{ created: { $gt: new Date(Date.now() - 864e5) } }`.
+
+| Part | What you can do |
+|---|---|
+| Documents | See them as a list, as JSON or as a table (`v`). Edit a value (`enter`) or a document (`e`). Add (`a`), clone (`c`) and delete (`d`). Change (`U`) or delete (`D`) all documents of the filter. See the query plan (`p`), and get the query as code for 8 languages (`g`). Export (`x`) and import (`m`) |
+| Aggregations | Add stages (`a`), move them, and switch them off. The lower box shows the documents after the selected stage. `ctrl+r` runs the full pipeline. `w` makes a view |
+| Schema | See the types and the values of each field in a sample of 1000 documents. `f` adds a value to the filter |
+| Indexes | See the size and the use of each index. Create (`a`), hide (`h`) and drop (`d`) |
+| Validation | Write rules (`e`), or generate them from a sample (`g`). `t` finds documents that fail |
+
+`ctrl+s` saves a query or a pipeline with a name. `alt+h` shows the saved and the recent ones.
+In the editor of a document, a number such as `5` is an int. Write `Double(5)`, `Long("5")` or `Decimal128("5")` for a different type.
+
+### Shell
+
+A tab with a MongoDB connection is a shell for JavaScript with the functions of `mongosh`. All run keys are the same as for SQL.
+The variables stay until you disconnect. `use shop` and `show dbs` also work.
+
+```js
+// @conn docs
+const week = new Date(Date.now() - 7 * 864e5)
+db.orders.find({ created: { $gt: week } }).sort({ total: -1 }).limit(10)
+```
+
+The Files panel shows `.js` and `.mongodb` files. Below a folder with `package.json`, it shows only names such as `seed.mongodb.js`, because the other files are a part of a program.
+
+### Performance
+
+The tab shows the operations, the network and the busy collections, with one read each second. `K` stops an operation. The user needs the rights for `serverStatus`, `top` and `currentOp`.
+
+## ER diagram
+
+Press `m` in the Schema panel. The arrows select a table, and `enter` opens it. `f` shows all fields, and `x` saves the diagram as an SVG file for the browser.
+The lines come from the foreign keys. MongoDB has none, so dbterm finds fields whose values are the `_id` of a different collection. It reads a sample of 100 documents, so a relation can be missing.
+With `a` and `d` you add or remove a line. This changes only the diagram, and not the database.
+
 ## Row edits
 
 Open a table with `enter` in the Schema panel, or run a `SELECT` from one table.
@@ -196,7 +267,9 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 - The connection form does not accept a host with `://` or `@`, because such a text often has a password.
 - A stored password goes only to the same driver, host, port, user and database.
 - A missing SQLite file is an error. The app does not make an empty database.
-- `read_only = true` stops row edits, and the database session does not accept writes.
+- `read_only = true` stops row edits, and the database session does not accept writes. For MongoDB, dbterm permits only a list of commands that read.
+- MongoDB: dbterm writes a document only if it did not change after you opened it. It asks before each delete, each change of many documents, and each pipeline with `$out` or `$merge`.
+- MongoDB: a preview of a pipeline never runs a stage that writes.
 
 ## Files that the app writes
 
@@ -204,7 +277,8 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 |---|---|
 | `<config>/dbterm/connections.toml` | Connections, only after you save one or the app copies them from an older version |
 | `<config>/dbterm/state.json` | For each recent workspace: open files, cursors and chosen connections. For all: panel sizes, and the text of tabs without a file |
-| `<config>/dbterm/history/<hash>.jsonl` | The SQL that you ran |
+| `<config>/dbterm/history/<hash>.jsonl` | The SQL and the shell commands that you ran |
+| `<config>/dbterm/mongodb.json` | Saved and recent MongoDB queries, and your changes to diagrams |
 | Your `.sql` files | Only when you save |
 | Export files | At the path that you give |
 
@@ -235,6 +309,12 @@ Passwords are in Windows Credential Manager, the macOS Keychain or the Linux Sec
 13. SQLite dates in a `SELECT` result show in the format of the app. The table view shows the stored text. An export has the stored text for a table, and for a `SELECT` that the app runs again.
 14. SQLite: foreign keys are on. Thus a script that makes a new table, copies the rows and drops the old table can delete rows of other tables through `ON DELETE CASCADE`. Run `PRAGMA foreign_keys = OFF` before such a script, outside a transaction.
 15. MySQL: a `CALL` shows only its first result.
+16. MongoDB: Kerberos and field encryption do not work, because they need a C compiler. Encrypted values show as `encrypted`, and you cannot change them. There is no Atlas Search and no login with a browser.
+17. MongoDB shell: there are no sessions, no transactions, no change streams, no `await` at the top level and no `load()`. A whole number is an int, also if the server has a double. The engine puts names such as `"1"` first in a document, and the other editors of the app do not.
+18. MongoDB: the app keeps 64 MB of documents at most from one run, one pipeline or one sample.
+19. MongoDB: pages use `skip`, so a page can repeat a document if the data changes. Sort by a unique field to prevent this.
+20. MongoDB: a CSV file has no types. Use canonical JSON to keep them. An import does not go back after an error.
+21. The key of an SSH connection cannot have a passphrase. Add such a key to the SSH agent.
 
 ## Tests
 
@@ -243,7 +323,7 @@ go test ./...
 ```
 
 This runs the unit tests and the SQLite tests.
-The PostgreSQL and MySQL tests use the databases of `compose.yaml` (ports 55432 and 53306). You need Docker.
+The PostgreSQL, MySQL and MongoDB tests use the databases of `compose.yaml` (ports 55432, 53306 and 57017). You need Docker.
 
 ```sh
 docker compose up -d --wait

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,7 +31,7 @@ func mongoApp(t *testing.T, database, setup string, more ...string) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	drop := func() { admin.DropDatabase(t.Context(), database) }
+	drop := func() { admin.DropDatabase(context.Background(), database) }
 	drop()
 	ss, err := mdb.Split(setup)
 	if err != nil {
@@ -53,9 +54,10 @@ func mongoApp(t *testing.T, database, setup string, more ...string) *App {
 		if send(a, "ctrl+q"); a.dialog != nil {
 			send(a, "y")
 		}
-		c, err := mdb.Open(t.Context(), cfg, "te st:/?#@%&=;")
+		// The context of the test is over now.
+		c, err := mdb.Open(context.Background(), cfg, "te st:/?#@%&=;")
 		if err == nil {
-			c.DropDatabase(t.Context(), database)
+			c.DropDatabase(context.Background(), database)
 			c.Close()
 		}
 	})
@@ -67,7 +69,7 @@ func goColl(t *testing.T, a *App, name string) *collPane {
 	t.Helper()
 	s := &a.view().schema
 	for i, n := range s.rows() {
-		if n.table != nil && n.table.Name == name {
+		if n.table != nil && n.table.Name == name && n.table.Schema == a.view().mg.Home() {
 			s.cursor = i
 			send(a, "alt+1", "enter")
 			p, _ := a.pane().(*collPane)
@@ -679,6 +681,98 @@ func TestScriptFiles(t *testing.T) {
 	for c, want := range map[string]bool{"sqlite": false, "mongodb": true} {
 		if (wrongFile(workspace.Connection{Driver: c}, "x.js") == "") != want || (wrongFile(workspace.Connection{Driver: c}, "x.sql") == "") == want {
 			t.Error(c)
+		}
+	}
+}
+
+func mouseOn(t *testing.T, a *App, text string, dx int) {
+	t.Helper()
+	for y, line := range strings.Split(screen(a), "\n") {
+		if i := strings.Index(line, text); i >= 0 {
+			clickAt(a, widths.StringWidth(line[:i])+dx, y)
+			return
+		}
+	}
+	t.Fatalf("no %q on the screen\n%s", text, screen(a))
+}
+
+func TestMongoMouse(t *testing.T) {
+	a := mongoApp(t, "ui_mouse", `db.a.insertMany([{ _id: 1, x: { y: 1 } }, { _id: 2 }]); db.b.insertOne({ _id: 9 })`)
+	mouseOn(t, a, "a  2", 0)
+	p, _ := a.pane().(*collPane)
+	if p == nil {
+		t.Fatal(screen(a))
+	}
+	mouseOn(t, a, "▸ x: Object", 0)
+	shows(t, a, "▾ x: Object", "y: 1")
+	mouseOn(t, a, `{ field: "value" }`, 1)
+	if a.focus != editorID {
+		t.Error("a click does not go to the filter")
+	}
+	typeKeys(a, "{ _id: 2 }")
+	mouseOn(t, a, " Find ", 2)
+	shows(t, a, "1–1 of 1")
+	mouseOn(t, a, " Aggregations ", 3)
+	if p.part != partStages {
+		t.Fatal(p.part)
+	}
+	p.agg.stages = []stage{{op: "$match", body: "{}"}, {op: "$limit", body: "1"}}
+	mouseOn(t, a, "[x] $limit", 1)
+	if !p.agg.stages[1].off || p.agg.cursor != 1 {
+		t.Error("a click does not switch the stage off")
+	}
+	mouseOn(t, a, " Indexes ", 3)
+	shows(t, a, "_id_")
+}
+
+func TestMongoTabs(t *testing.T) {
+	a := mongoApp(t, "ui_tabs", `db.a.insertOne({ _id: 1, bad: 1 }); db.b.insertOne({ _id: 9 })`)
+	p := goColl(t, a, "a")
+	goColl(t, a, "b")
+	if goColl(t, a, "a") != p || len(a.tabs) != 3 {
+		t.Error("the collection has two tabs")
+	}
+	// A run in the shell changes the data of a tab that is not visible.
+	a.active = 0
+	setSQL(a, "db.a.insertOne({ _id: 2 })|")
+	send(a, "ctrl+r")
+	if len(p.docs.docs) != 1 {
+		t.Fatal("the hidden tab loaded")
+	}
+	goColl(t, a, "a")
+	shows(t, a, "1–2 of 2")
+
+	// Text that is not UTF-8 would not stay the same.
+	mg := a.conns["m"].mg
+	if _, err := mg.Insert(t.Context(), "ui_tabs", "a", []bson.D{{{Key: "_id", Value: 0}, {Key: "s", Value: "a\xffb"}}}, true); err != nil {
+		t.Fatal(err)
+	}
+	send(a, "f5", "alt+4", "ctrl+end", "e")
+	if a.dialog != nil || !strings.Contains(a.msg, "UTF-8") {
+		t.Errorf("%q", a.msg)
+		a.dialog = nil
+	}
+
+	// A new name of the connection moves its tabs.
+	send(a, "ctrl+t", "e")
+	a.dialog.form.values[fName] = "m2"
+	send(a, "enter")
+	if p.conn != "m2" || a.current() != "m2" {
+		t.Error(p.conn, a.current())
+	}
+	shows(t, a, "1–3 of 3")
+
+	// The list makes a new tab, and the tab of the collection stays.
+	n := len(a.tabs)
+	send(a, "ctrl+t")
+	send(a, "enter")
+	if len(a.tabs) != n+1 || a.pane() != nil || a.current() != "m2" {
+		t.Error(len(a.tabs), a.current())
+	}
+	send(a, "ctrl+t", "d", "y")
+	for _, x := range a.tabs {
+		if x.pane != nil {
+			t.Error("a tab of the deleted connection stays")
 		}
 	}
 }

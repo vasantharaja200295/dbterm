@@ -41,6 +41,7 @@ type docView struct {
 	linesW int
 	page   int // the visible rows, from the last draw
 	grid   grid
+	filled bool // the grid has the documents
 }
 
 // docLine is one row of a list or of the JSON text.
@@ -68,6 +69,14 @@ func newDocView(docs []bson.D, mode docMode) *docView {
 	return v
 }
 
+// setPlace moves to the places of an older view of the same page.
+func (v *docView) setPlace(old *docView) {
+	v.open, v.cursor, v.top = old.open, old.cursor, old.top
+	if v.mode == docTable && len(v.docs) > 0 {
+		v.grid.goTo(place{old.grid.row, old.grid.col, old.grid.top, old.grid.left})
+	}
+}
+
 func hasFields(v any) bool {
 	switch v := v.(type) {
 	case bson.D:
@@ -84,6 +93,10 @@ func nodeKeyOf(doc int, path []string) string {
 
 // fillGrid makes the table: one column for each field of the documents.
 func (v *docView) fillGrid() {
+	if v.filled || v.mode != docTable {
+		return
+	}
+	v.filled = true
 	r := db.Result{}
 	index := map[string]int{}
 	for _, d := range v.docs {
@@ -108,6 +121,7 @@ func (v *docView) setMode(m docMode) {
 	d, _, _ := v.at()
 	v.mode, v.lines = m, nil
 	if m == docTable {
+		v.fillGrid()
 		v.grid.row = max(d, 0)
 		return
 	}

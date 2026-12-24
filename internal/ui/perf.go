@@ -61,6 +61,13 @@ func (p *perfPane) cancelRead() {
 	}
 }
 
+func (p *perfPane) look(*App) tea.Cmd { return nil }
+
+func (p *perfPane) moved(conn string) {
+	p.close()
+	p.conn, p.wait, p.at, p.rates, p.ops = conn, true, time.Time{}, map[string][]float64{}, nil
+}
+
 func (p *perfPane) connected(a *App) tea.Cmd {
 	if p.wait {
 		return p.start(a)

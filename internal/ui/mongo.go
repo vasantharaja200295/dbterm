@@ -104,7 +104,11 @@ func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, 
 			break
 		}
 		if coll != nil {
-			a.askTyped("Drop a collection", "This deletes the collection "+cleanCell(database+"."+coll.Name)+" with all its documents and indexes. You cannot undo this.", coll.Name, func() tea.Cmd {
+			text := "This deletes the collection " + cleanCell(database+"."+coll.Name) + " with all its documents and indexes. You cannot undo this."
+			if coll.View {
+				text = "This deletes the view " + cleanCell(database+"."+coll.Name) + ". The documents stay in their collection."
+			}
+			a.askTyped("Drop a collection", text, coll.Name, func() tea.Cmd {
 				return a.manage(conn, func(ctx context.Context) (string, error) {
 					return "Dropped " + coll.Name, mg.Drop(ctx, database, coll.Name)
 				})

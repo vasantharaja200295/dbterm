@@ -54,6 +54,7 @@ type collPane struct {
 	conn, database, coll, kind string
 	part                       int
 	wait                       bool // it loads when the connection opens
+	stale                      bool // it loads when the user looks at it
 	ctx                        context.Context
 	cancel                     context.CancelFunc // stops the active read; nil without one
 	req                        int                // the number of the last read
@@ -221,10 +222,25 @@ func (p *collPane) connected(a *App) tea.Cmd {
 }
 
 func (p *collPane) changed(a *App) tea.Cmd {
-	if a.pane() != pane(p) { // it loads again at the next look
-		p.docs, p.indexed, p.ruled = nil, false, false
+	p.indexed, p.ruled = false, false
+	if a.pane() != pane(p) {
+		p.stale = true
 		return nil
 	}
+	return p.load(a)
+}
+
+func (p *collPane) moved(conn string) {
+	p.stopRead()
+	p.req++
+	p.conn, p.busy, p.docs, p.agg.docs, p.schema.s, p.indexed, p.ruled, p.wait = conn, "", nil, nil, nil, false, false, true
+}
+
+func (p *collPane) look(a *App) tea.Cmd {
+	if !p.stale {
+		return nil
+	}
+	p.stale = false
 	return p.load(a)
 }
 
@@ -336,10 +352,7 @@ func (p *collPane) loadDocs(a *App) tea.Cmd {
 		p.docs = newDocView(docs, mode)
 		p.docs.first = offset
 		if old != nil && old.first == offset { // the same page again
-			p.docs.open, p.docs.cursor, p.docs.top = old.open, old.cursor, old.top
-			if len(docs) > 0 {
-				p.docs.grid.goTo(place{old.grid.row, old.grid.col, old.grid.top, old.grid.left})
-			}
+			p.docs.setPlace(old)
 		}
 		return nil
 	})
@@ -402,17 +415,24 @@ func (p *collPane) editable(a *App) string {
 }
 
 func (p *collPane) top(body int) int {
+	gap := 0
+	if body >= roomyBody {
+		gap = 1
+	}
 	switch p.part {
 	case partDocs, partSchema:
 		if !p.more {
-			return 2
+			return 2 + gap
 		}
-		return 7
+		return 7 + gap
 	case partStages:
-		return min(max(len(p.agg.stages), 3)+2, max(body/2-4, 5))
+		return min(max(len(p.agg.stages), 3)+2, max(body/2-4, 5)) + gap
 	}
 	return 1
 }
+
+// roomyBody is the height that has room for an empty row below the parts.
+const roomyBody = 26
 
 func (p *collPane) drawTop(a *App, r rect, focused bool) []string {
 	s := &strip{a: a, x: r.x, y: r.y, w: r.w}
@@ -431,11 +451,15 @@ func (p *collPane) drawTop(a *App, r rect, focused bool) []string {
 	info += p.ns() + " "
 	infoW := widths.StringWidth(cleanCell(info))
 	rows := []string{s.end("", func(s *strip) { s.add(th.muted, cleanCell(info), nil) }, infoW)}
+	if p.part != partIndexes && p.part != partRules && a.body() >= roomyBody {
+		rows = append(rows, strings.Repeat(" ", r.w))
+	}
+	rest := rect{r.x, r.y + len(rows), r.w, r.h - len(rows)}
 	switch p.part {
 	case partDocs, partSchema:
-		return append(rows, p.drawQuery(a, rect{r.x, r.y + 1, r.w, r.h - 1}, focused)...)
+		return append(rows, p.drawQuery(a, rest, focused)...)
 	case partStages:
-		return append(rows, p.drawStages(a, rect{r.x, r.y + 1, r.w, r.h - 1}, focused)...)
+		return append(rows, p.drawStages(a, rest, focused)...)
 	}
 	return rows
 }
@@ -746,6 +770,10 @@ func (p *collPane) docsKey(a *App, k string) tea.Cmd {
 		return nil
 	case "c":
 		clone := slices.DeleteFunc(slices.Clone(doc), func(e bson.E) bool { return e.Key == "_id" })
+		if !mdb.Exact(clone) {
+			a.msg = "The document has text that is not valid UTF-8. The editor cannot keep it exact."
+			return nil
+		}
 		return p.askInsert(a, mdb.Format(clone))
 	case "e", "enter", "d":
 		if why := p.editable(a); why != "" || p.kind == "timeseries" {
@@ -844,6 +872,10 @@ func document(text string) (bson.D, string) {
 }
 
 func (p *collPane) editDoc(a *App, old bson.D) {
+	if !mdb.Exact(old) {
+		a.note("Not editable: the document has text that is not valid UTF-8. The editor cannot keep it exact.")
+		return
+	}
 	a.editText("Edit document", p.ns()+"  _id: "+mdb.Line(mdb.Get(old, "_id")), mdb.Format(old), p, func(text string) (tea.Cmd, string) {
 		now, why := document(text)
 		if why != "" {
@@ -870,8 +902,8 @@ func (p *collPane) editValue(a *App, old bson.D, path []string) {
 		a.note("The document changed. Press f5.")
 		return
 	}
-	if mdb.Encrypted(value) {
-		a.note("dbterm cannot change an encrypted value")
+	if mdb.Encrypted(value) || !mdb.Exact(value) {
+		a.note("dbterm cannot change an encrypted value, or text that is not valid UTF-8")
 		return
 	}
 	a.editText("Edit "+strings.Join(path, "."), "Type: "+mdb.TypeName(value)+". Text needs quotes.", mdb.Format(value), p, func(text string) (tea.Cmd, string) {

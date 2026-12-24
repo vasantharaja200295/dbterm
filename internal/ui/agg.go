@@ -137,6 +137,17 @@ func (p *collPane) runStages(a *App) tea.Cmd {
 	}
 	run := func() tea.Cmd {
 		p.keepRecent(a, p.savedQuery(""))
+		if mdb.Writes(stages) { // a different read must not stop it
+			c, cmd := p.client(a)
+			if c == nil {
+				return cmd
+			}
+			a.note("The pipeline runs…")
+			return a.manage(p.conn, func(ctx context.Context) (string, error) {
+				_, _, err := c.Aggregate(ctx, p.database, p.coll, stages, g.options, 1)
+				return "The pipeline wrote its result", err
+			})
+		}
 		var docs []bson.D
 		var more bool
 		maxRows := a.w.MaxRows
@@ -145,10 +156,6 @@ func (p *collPane) runStages(a *App) tea.Cmd {
 			return err
 		}, func() tea.Cmd {
 			p.showAgg(docs, len(g.stages), true, more)
-			if mdb.Writes(stages) {
-				a.note("The pipeline wrote its result")
-				return a.loadTables(p.conn)
-			}
 			return nil
 		})
 	}

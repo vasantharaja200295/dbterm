@@ -208,6 +208,18 @@ var helpKeys = []helpGroup{
 		{"K delete", "Stop the operation"},
 		{"f5 ctrl+r", "Start the charts again"},
 	}},
+	{"Diagram tab", [][2]string{
+		{"up down left right", "Select the next table in this direction"},
+		{"shift+up shift+down shift+left shift+right", "Scroll"},
+		{"pgup pgdown home", "Scroll one page, or to the start"},
+		{"drag wheel", "Scroll"},
+		{"enter", "Open the collection, or the structure of the table"},
+		{"f", "Show all fields, or fewer"},
+		{"/", "Find a table"},
+		{"a d", "Add or remove a relation, only in the diagram"},
+		{"x ctrl+s", "Save the diagram as an SVG file"},
+		{"f5 ctrl+r", "Load again"},
+	}},
 	{"Saved queries", [][2]string{
 		{"enter", "Use the query"},
 		{"delete", "Delete the query"},

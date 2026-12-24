@@ -151,7 +151,7 @@ var OpNames = []string{"insert", "query", "update", "delete", "command", "getmor
 // Load reads the state of the server.
 func (c *Client) Load(ctx context.Context) (Load, error) {
 	l := Load{Ops: map[string]int64{}}
-	d, err := c.Command(ctx, "admin", bson.D{{Key: "serverStatus", Value: 1}, {Key: "repl", Value: 0}, {Key: "metrics", Value: 0}, {Key: "locks", Value: 0}, {Key: "wiredTiger", Value: 0}})
+	d, err := c.Command(ctx, "admin", bson.D{{Key: "serverStatus", Value: 1}, {Key: "repl", Value: 0}, {Key: "metrics", Value: 0}, {Key: "locks", Value: 0}, {Key: "wiredTiger", Value: 0}, {Key: "mem", Value: 1}})
 	if err != nil {
 		return l, err
 	}

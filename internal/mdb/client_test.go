@@ -1,6 +1,7 @@
 package mdb
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -17,7 +18,11 @@ import (
 
 const testPassword = "te st:/?#@%&=;"
 
-var testConfig = db.Config{Driver: "mongodb", URI: "mongodb://127.0.0.1:57017/?authSource=admin", User: "dbterm"}
+// DBTERM_TEST_MONGO is the address of a different server, for example an older one.
+var (
+	testServer = cmp.Or(os.Getenv("DBTERM_TEST_MONGO"), "127.0.0.1:57017")
+	testConfig = db.Config{Driver: "mongodb", URI: "mongodb://" + testServer + "/?authSource=admin", User: "dbterm"}
+)
 
 // open connects to the server of compose.yaml, with an empty database.
 func open(t *testing.T, database string) *Client {
@@ -185,7 +190,7 @@ func TestShell(t *testing.T) {
 		`class P { get v() { return 4 } }; new P().v`:                                       "4",
 		`print("a", 1, { b: 2 }); "end"`:                                                    "end",
 		`db.orders.find().map((o) => o._id).toArray()`:                                      "[1, 2, 3]",
-		`db.orders.getIndexes().length`:                                                     "1",
+		`db.orders.getIndexes()[0].name`:                                                    "_id_",
 		`db.orders.createIndex({ status: 1, total: -1 })`:                                   "status_1_total_-1",
 		`db.getCollectionNames()`:                                                           `["orders"]`,
 		`EJSON.stringify({ a: Long("5"), b: [1] }, { relaxed: false })`:                     `{"a":{"$numberLong":"5"},"b":[{"$numberInt":"1"}]}`,
@@ -273,7 +278,7 @@ func TestReadOnly(t *testing.T) {
 	w := open(t, "mdb_read")
 	last(t, w, `db.a.insertOne({ _id: 1 })`)
 	cfg := testConfig
-	cfg.URI, cfg.ReadOnly = "mongodb://127.0.0.1:57017/mdb_read?authSource=admin", true
+	cfg.URI, cfg.ReadOnly = "mongodb://"+testServer+"/mdb_read?authSource=admin", true
 	c, err := Open(t.Context(), cfg, testPassword)
 	if err != nil {
 		t.Fatal(err)

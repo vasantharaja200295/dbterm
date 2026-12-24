@@ -368,6 +368,9 @@ func (f *form) mongoConnection(c workspace.Connection) (workspace.Connection, bo
 	case v[fUser] == "" && (v[fLogin] == "ldap" || strings.HasPrefix(v[fLogin], "scram")):
 		f.refuse(fUser, "This login needs a user name.")
 		return c, false
+	case v[fLogin] == "ldap" && !a.SRV && v[fTLS] != "require" && v[fTLS] != "insecure" && v[fSSH] == "" && !strings.HasPrefix(a.Hosts, "localhost") && !strings.HasPrefix(a.Hosts, "127."):
+		f.refuse(fTLS, "This login sends the password as plain text. Set TLS to require.")
+		return c, false
 	case v[fLogin] == "x509" && a.Get("tlsCertificateKeyFile") == "":
 		f.refuse(fCert, "This login needs a certificate file.")
 		return c, false

@@ -83,6 +83,20 @@ func (a *App) askConn() {
 		a.listConns("", "")
 		return
 	}
+	if t.pane != nil { // the tab belongs to its connection, so a pick makes a new tab
+		a.listConns(t.connKey, "")
+		pick := a.dialog.pick
+		a.dialog.pick = func(i int) tea.Cmd {
+			a.newTemp()
+			key := t.connKey
+			old := a.choices[key]
+			cmd := pick(i)
+			a.choose(a.tab().connKey, a.choices[key])
+			a.choose(key, old)
+			return cmd
+		}
+		return
+	}
 	fixed := ""
 	name, err := sqltext.ConnName(t.Text())
 	if err != nil {
@@ -391,6 +405,17 @@ func (a *App) replaced(old string, c workspace.Connection) tea.Cmd {
 			if a.choices[key] = c.Name; c.Name == "" {
 				delete(a.choices, key)
 			}
+		}
+	}
+	for _, t := range slices.Clone(a.tabs) {
+		if t.pane == nil {
+			continue
+		}
+		if conn, _ := t.pane.of(); conn != old {
+			continue
+		}
+		if t.pane.moved(c.Name); c.Name == "" {
+			a.closeTab(t)
 		}
 	}
 	if a.local == old {

@@ -63,7 +63,7 @@ func (c *Client) Find(ctx context.Context, database, coll string, q Query, offse
 // Count counts the documents of the query.
 func (c *Client) Count(ctx context.Context, database, coll string, q Query) (int64, error) {
 	if len(q.Filter) == 0 && q.Skip == 0 && len(q.Hint) == 0 {
-		n, err := c.Estimate(ctx, database, coll)
+		n, err := c.estimate(ctx, database, coll, q.MaxTimeMS)
 		if q.Limit > 0 {
 			n = min(n, q.Limit)
 		}
@@ -105,7 +105,7 @@ func aggregate(coll string, stages bson.A, q Query) bson.D {
 
 // Aggregate runs a pipeline and reads limit documents at most.
 func (c *Client) Aggregate(ctx context.Context, database, coll string, stages bson.A, q Query, limit int) ([]bson.D, bool, error) {
-	return c.Read(ctx, database, aggregate(coll, stages, q), limit)
+	return c.ReadSome(ctx, database, aggregate(coll, stages, q), limit)
 }
 
 const (
@@ -147,7 +147,7 @@ func (c *Client) Sample(ctx context.Context, database, coll string, filter bson.
 		stages = append(stages, bson.D{{Key: "$match", Value: filter}})
 	}
 	stages = append(stages, bson.D{{Key: "$sample", Value: bson.D{{Key: "size", Value: n}}}})
-	docs, _, err := c.Read(ctx, database, aggregate(coll, stages, Query{MaxTimeMS: previewTime}), n)
+	docs, _, err := c.ReadSome(ctx, database, aggregate(coll, stages, Query{MaxTimeMS: previewTime}), n)
 	return docs, err
 }
 

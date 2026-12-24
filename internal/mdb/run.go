@@ -317,12 +317,13 @@ func (s *shell) show(v goja.Value, maxRows int, r *db.Result) error {
 			if cur, ok := in.(*shellCursor); ok {
 				defer cur.close()
 				r.HasDocs, r.Docs = true, []bson.D{}
+				size := 0
 				for {
 					ok, err := cur.peek(s.ctx)
 					if err != nil || !ok {
 						return err
 					}
-					if maxRows > 0 && len(r.Docs) == maxRows {
+					if size += len(cur.cur.Current); maxRows > 0 && len(r.Docs) == maxRows || size > readBytes && len(r.Docs) > 0 {
 						r.More = true
 						return nil
 					}

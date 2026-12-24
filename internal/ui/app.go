@@ -908,6 +908,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if late := a.checkComplete(msg); late != nil {
 		cmd = tea.Batch(cmd, late)
 	}
+	if p := a.pane(); p != nil && !a.quitting {
+		if late := p.look(a); late != nil {
+			cmd = tea.Batch(cmd, late)
+		}
+	}
 	if auto := a.connectAuto(); auto != nil {
 		cmd = tea.Batch(cmd, auto)
 	}

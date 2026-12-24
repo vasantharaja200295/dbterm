@@ -314,8 +314,30 @@ func (c *Client) Read(ctx context.Context, database string, cmd bson.D, limit in
 	return docs, more, err
 }
 
+// readBytes is the size of the documents that the app keeps from one answer.
+const readBytes = 64 << 20
+
+// ReadSome is Read, but it also stops at readBytes.
+func (c *Client) ReadSome(ctx context.Context, database string, cmd bson.D, limit int) (docs []bson.D, more bool, err error) {
+	docs = []bson.D{}
+	size := 0
+	err = c.each(ctx, database, cmd, func(raw bson.Raw, d bson.D) bool {
+		if size += len(raw); limit > 0 && len(docs) == limit || size > readBytes && len(docs) > 0 {
+			more = true
+			return false
+		}
+		docs = append(docs, d)
+		return true
+	})
+	return docs, more, err
+}
+
 // Each calls f for each document, until f returns false.
 func (c *Client) Each(ctx context.Context, database string, cmd bson.D, f func(bson.D) bool) error {
+	return c.each(ctx, database, cmd, func(_ bson.Raw, d bson.D) bool { return f(d) })
+}
+
+func (c *Client) each(ctx context.Context, database string, cmd bson.D, f func(bson.Raw, bson.D) bool) error {
 	ctx, done := c.join(ctx)
 	defer done()
 	cur, err := c.cursor(ctx, database, cmd)
@@ -328,7 +350,7 @@ func (c *Client) Each(ctx context.Context, database string, cmd bson.D, f func(b
 		if err := cur.Decode(&d); err != nil {
 			return err
 		}
-		if !f(d) {
+		if !f(cur.Current, d) {
 			return nil
 		}
 	}
@@ -453,7 +475,15 @@ func (c *Client) Tables(ctx context.Context) ([]db.Table, error) {
 
 // Estimate returns the number of documents from the metadata.
 func (c *Client) Estimate(ctx context.Context, database, coll string) (int64, error) {
-	out, err := c.Command(ctx, database, bson.D{{Key: "count", Value: coll}})
+	return c.estimate(ctx, database, coll, 0)
+}
+
+func (c *Client) estimate(ctx context.Context, database, coll string, maxTime int64) (int64, error) {
+	cmd := bson.D{{Key: "count", Value: coll}}
+	if maxTime > 0 { // a view counts all its documents
+		cmd = append(cmd, bson.E{Key: "maxTimeMS", Value: maxTime})
+	}
+	out, err := c.Command(ctx, database, cmd)
 	n, _ := asFloat(Get(out, "n"))
 	return int64(n), err
 }

@@ -22,6 +22,8 @@ type pane interface {
 	input() *tab              // the text with the cursor in the upper box, or nil
 	connected(a *App) tea.Cmd // the connection opened
 	changed(a *App) tea.Cmd   // a run in the shell can have changed the data
+	look(a *App) tea.Cmd      // runs after each message while the pane is active
+	moved(conn string)        // the connection has new settings or a new name
 	of() (conn, id string)    // what the pane shows
 	close()
 }

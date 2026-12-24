@@ -349,3 +349,15 @@ func JSON(d bson.D, canonical, pretty bool) string {
 	}
 	return string(bytes.ToValidUTF8(out, []byte(string(utf8.RuneError))))
 }
+
+// Exact tells if Format keeps the value. Text that is not UTF-8 does not stay
+// the same, so the user must not edit such a value.
+func Exact(v any) bool {
+	again, err := Parse(Format(v))
+	if err != nil {
+		return false
+	}
+	a, err1 := bson.Marshal(bson.D{{Key: "v", Value: v}})
+	b, err2 := bson.Marshal(bson.D{{Key: "v", Value: again}})
+	return err1 == nil && err2 == nil && bytes.Equal(a, b)
+}
