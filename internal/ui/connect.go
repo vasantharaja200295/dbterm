@@ -116,7 +116,7 @@ func (a *App) listConns(key, fixed string) {
 		if c.ReadOnly {
 			text += " READ-ONLY"
 		}
-		if s := a.conns[c.Name]; s != nil && s.db != nil {
+		if s := a.conns[c.Name]; s != nil && s.source() != nil {
 			text += "  ● connected"
 		}
 		d.items = append(d.items, cleanCell(text))
@@ -180,7 +180,7 @@ func (a *App) listConns(key, fixed string) {
 func (a *App) askDisconnect(name string) tea.Cmd {
 	s := a.conns[name]
 	switch {
-	case s == nil || s.db == nil && !s.opening:
+	case s == nil || s.source() == nil && !s.opening:
 		a.note("The connection is not open")
 		return nil
 	case s.running() || s.write != nil || s.export != nil:
@@ -238,7 +238,7 @@ const (
 
 // secretKey returns the key of the password, or "" if there is no server.
 func secretKey(c db.Config) string {
-	if c.Driver == "postgres" || c.Driver == "mysql" {
+	if c.Driver == "postgres" || c.Driver == "mysql" || c.Driver == "mongodb" && c.User != "" {
 		return db.SecretKey(c)
 	}
 	return ""
@@ -300,7 +300,7 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 	}
 	c, _ := a.lookup(m.name)
 	msg := connMsg{name: m.name, req: m.req, cfg: a.config(c), typed: true}
-	server, _ := db.ServerConfig(msg.cfg) // conn checked it
+	server, _ := serverConfig(msg.cfg) // conn checked it
 	question := "Password for this server:"
 	if a.refused[secretKey(msg.cfg)] {
 		question = "The server refused the last password. Password for this server:"
@@ -310,8 +310,13 @@ func (a *App) askPassword(m passwordMsg) tea.Cmd {
 	line := func(name, value string) string {
 		return "\n" + cut(name+cleanCell(head(value, 70)), min(a.width-4, 70))
 	}
-	question += line("User: ", server.User) + line("Database: ", server.Database) +
-		"\nPort: " + strconv.Itoa(server.Port) + "\nHost: " + cleanCell(head(server.Host, 70))
+	if server.Driver == "mongodb" {
+		address, _ := db.ParseAddress(server.URI)
+		question += line("User: ", server.User) + line("User database: ", address.AuthDB()) + "\nHost: " + cleanCell(head(address.Hosts, 70))
+	} else {
+		question += line("User: ", server.User) + line("Database: ", server.Database) +
+			"\nPort: " + strconv.Itoa(server.Port) + "\nHost: " + cleanCell(head(server.Host, 70))
+	}
 	a.dialog = &dialog{title: "Password", question: question, secret: true,
 		done: func(password string) tea.Cmd {
 			msg.password = password
@@ -402,10 +407,11 @@ func (a *App) replaced(old string, c workspace.Connection) tea.Cmd {
 	if s.table.cancel != nil {
 		s.table.cancel()
 	}
-	if s.db == nil {
+	d := s.source()
+	if d == nil {
 		return nil
 	}
-	return func() tea.Msg { s.db.Close(); return nil }
+	return func() tea.Msg { d.Close(); return nil }
 }
 
 // movePassword updates the passwords after a save. The connection old is now c.

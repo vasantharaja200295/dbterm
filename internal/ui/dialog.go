@@ -195,6 +195,7 @@ type canvas struct {
 	w     int
 	lines []string
 	zones []zone // the positions are in the dialog
+	text  rect   // the place of a text with a cursor
 }
 
 func (c *canvas) add(lines ...string) { c.lines = append(c.lines, lines...) }
@@ -247,6 +248,9 @@ func (a *App) drawDialog(lines []string) {
 	for _, z := range c.zones {
 		z.x, z.y = z.x+x+2, z.y+y+1+top
 		a.zones = append(a.zones, z)
+	}
+	if c.text.w > 0 {
+		a.textAt = rect{c.text.x + x + 2, c.text.y + y + 1 + top, c.text.w, c.text.h}
 	}
 	overlay(lines, []string{paint(th.accent, " ✕ ")}, x+width-5, y, 3)
 	a.zone(rect{x + width - 5, y, 3, 1}, func(int, int) tea.Cmd { return a.key(keyPress("esc")) }, nil)

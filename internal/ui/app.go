@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"dbterm/internal/db"
+	"dbterm/internal/mdb"
 	"dbterm/internal/workspace"
 )
 
@@ -40,7 +41,8 @@ const (
 // connect. It goes away if the user edits or deletes the connection, or switches
 // the workspace.
 type connState struct {
-	db      *db.DB // nil if the connection is not open
+	db      *db.DB      // nil if the connection is not open, or if it is MongoDB
+	mg      *mdb.Client // nil if the connection is not open, or if it is not MongoDB
 	opening bool
 	req     int
 	input   int  // App.inputs at the last action that needs the connection
@@ -58,6 +60,8 @@ type connState struct {
 	ask   *tableAsk    // an edit key that waits for the session, or nil
 
 	export *activeExport // the active export, or nil
+
+	docs *docView // the documents or the text of a MongoDB run, or nil
 }
 
 type connMsg struct {
@@ -67,7 +71,40 @@ type connMsg struct {
 	password string
 	typed    bool // the user gave the password for this connect
 	db       *db.DB
+	mg       *mdb.Client
 	err      error
+}
+
+// source is what the tree reads.
+type source interface {
+	Tables(ctx context.Context) ([]db.Table, error)
+	Table(ctx context.Context, schema, name string) (db.Table, error)
+	Close() error
+}
+
+func sourceOf(d *db.DB, mg *mdb.Client) source {
+	switch {
+	case d != nil:
+		return d
+	case mg != nil:
+		return mg
+	}
+	return nil
+}
+
+// source returns the open connection, or nil.
+func (s *connState) source() source { return sourceOf(s.db, s.mg) }
+
+// place is the database or the search path of the session, if it is not the one
+// of the connection.
+func (s *connState) place() string {
+	switch {
+	case s.db != nil:
+		return s.db.Moved()
+	case s.mg != nil && s.mg.Place() != s.mg.Home():
+		return s.mg.Place()
+	}
+	return ""
 }
 
 // App is the root model.
@@ -89,6 +126,7 @@ type App struct {
 	// quietWord tells that the user closed the list with esc. It stays closed
 	// until the next word.
 	quietWord bool
+	textAt    rect // the place of the text with the cursor, from the last draw
 
 	choices map[string]string // the ctrl+t choice for each file, by choiceKey
 	picked  string            // the last ctrl+t choice
@@ -409,8 +447,12 @@ func (a *App) askNew() {
 		func() tea.Cmd { return a.openForm("") },
 		func() tea.Cmd { a.askFolder(""); return nil },
 	}
+	file := "SQL file"
+	if c, _ := a.lookup(a.current()); c.Driver == "mongodb" {
+		file = "MongoDB shell"
+	}
 	a.dialog = &dialog{title: "New", question: "What do you want to add?",
-		items: []string{icons.file + "SQL file", icons.conn + "Connection", icons.workspace + "Workspace: open a folder"},
+		items: []string{icons.file + file, icons.conn + "Connection", icons.workspace + "Workspace: open a folder"},
 		pick:  func(i int) tea.Cmd { return acts[i]() }}
 }
 
@@ -485,6 +527,9 @@ func (a *App) switchTo(s session) tea.Cmd {
 	choices, temps := a.choices, []*tab{}
 	a.choices = nil
 	for _, t := range a.tabs {
+		if t.pane != nil {
+			t.pane.close()
+		}
 		if !t.temp || t.Text() == "" {
 			continue
 		}
@@ -597,19 +642,19 @@ func (a *App) lookup(name string) (workspace.Connection, bool) {
 
 func (a *App) config(c workspace.Connection) db.Config {
 	cfg := db.Config{Driver: c.Driver, Host: c.Host, Port: c.Port, User: c.User,
-		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly}
+		Database: c.Database, Path: c.Path, TLS: c.TLS, ReadOnly: c.ReadOnly, URI: c.URI, SSH: c.SSH, SSHKey: c.SSHKey, Proxy: c.Proxy}
 	if c.Driver == "sqlite" && c.Path != "" && !filepath.IsAbs(c.Path) {
 		cfg.Path = filepath.Join(a.w.Root, filepath.FromSlash(c.Path))
 	}
 	return cfg
 }
 
-// conn returns the open database. On first use it returns nil and the command
+// conn returns the open connection. On first use it returns nil and the command
 // that opens it. It returns nil, nil while the connection opens.
-func (a *App) conn(name string) (*db.DB, tea.Cmd) {
+func (a *App) conn(name string) (source, tea.Cmd) {
 	s := a.conns[name]
-	if s != nil && (s.db != nil || s.opening) {
-		return s.db, nil
+	if s != nil && (s.source() != nil || s.opening) {
+		return s.source(), nil
 	}
 	c, ok := a.lookup(name)
 	if !ok {
@@ -627,7 +672,7 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 	if key == "" {
 		return nil, m.open(ctx)
 	}
-	if _, m.err = db.ServerConfig(m.cfg); m.err != nil { // do not ask for a password
+	if _, m.err = serverConfig(m.cfg); m.err != nil { // do not ask for a password
 		return nil, func() tea.Msg { return m }
 	}
 	known := false
@@ -651,22 +696,43 @@ func (a *App) conn(name string) (*db.DB, tea.Cmd) {
 // open connects with the settings and the password of m.
 func (m connMsg) open(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
-		m.db, m.err = db.Open(ctx, m.cfg, m.password)
+		m.db, m.mg, m.err = openConn(ctx, m.cfg, m.password)
 		if m.err == nil && ctx.Err() != nil { // the app quits
-			m.db.Close()
-			m.db, m.err = nil, ctx.Err()
+			sourceOf(m.db, m.mg).Close()
+			m.db, m.mg, m.err = nil, nil, ctx.Err()
 		}
 		return m
 	}
 }
 
+// openConn opens a connection of each driver. One of the two results is nil.
+func openConn(ctx context.Context, cfg db.Config, password string) (*db.DB, *mdb.Client, error) {
+	if cfg.Driver == "mongodb" {
+		mg, err := mdb.Open(ctx, cfg, password)
+		return nil, mg, err
+	}
+	d, err := db.Open(ctx, cfg, password)
+	return d, nil, err
+}
+
+func serverConfig(cfg db.Config) (db.Config, error) {
+	if cfg.Driver == "mongodb" {
+		_, err := db.ParseAddress(cfg.URI)
+		return cfg, err
+	}
+	return db.ServerConfig(cfg)
+}
+
+func passwordRefused(err error) bool { return db.PasswordRefused(err) || mdb.PasswordRefused(err) }
+
 func (a *App) connected(m connMsg) tea.Cmd {
 	s := a.conns[m.name]
 	if a.quitting || s == nil || s.req != m.req {
-		if m.db == nil {
+		late := sourceOf(m.db, m.mg)
+		if late == nil {
 			return nil
 		}
-		return func() tea.Msg { m.db.Close(); return nil }
+		return func() tea.Msg { late.Close(); return nil }
 	}
 	s.opening = false
 	waits := s.running() && !s.run.started
@@ -676,7 +742,7 @@ func (a *App) connected(m connMsg) tea.Cmd {
 	pw, has := a.passwords[key]
 	newer := has && pw != m.password
 	if m.err != nil { // the next use tries again
-		if db.PasswordRefused(m.err) {
+		if passwordRefused(m.err) {
 			if !newer {
 				delete(a.passwords, key)
 				a.refused[key] = true
@@ -690,10 +756,10 @@ func (a *App) connected(m connMsg) tea.Cmd {
 		}
 		return nil
 	}
-	s.db = m.db
-	cmds := []tea.Cmd{a.loadTables(m.name)}
+	s.db, s.mg = m.db, m.mg
+	cmds := []tea.Cmd{a.loadTables(m.name), a.paneConnected(m.name)}
 	if waits {
-		cmds = []tea.Cmd{a.start(s.run, s.db), cmds[0]}
+		cmds = append([]tea.Cmd{a.start(s.run, s)}, cmds...)
 	}
 	if key != "" && (m.typed || !newer) {
 		a.passwords[key] = m.password
@@ -731,10 +797,10 @@ func (a *App) quit() tea.Cmd {
 // and waits for the given writes, for closeLimit at most.
 func (a *App) closeAll() func(...*sync.WaitGroup) {
 	a.stop()
-	var open []*db.DB
+	var open []source
 	for _, s := range a.conns {
-		if s.db != nil {
-			open = append(open, s.db)
+		if d := s.source(); d != nil {
+			open = append(open, d)
 		}
 	}
 	return func(writes ...*sync.WaitGroup) {
@@ -789,6 +855,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.err != nil:
 			a.note("Cannot read the clipboard: " + m.err.Error())
+		case a.pane() != nil && a.pane().input() == m.tab:
+			if refused := m.tab.paste(oneLine(m.text)); refused != "" {
+				a.note(refused)
+			}
 		case slices.Contains(a.tabs, m.tab):
 			if refused := m.tab.paste(m.text); refused != "" {
 				a.note(refused)
@@ -802,6 +872,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = a.askPassword(m)
 	case storeMsg:
 		a.storeNews(m)
+	case thenMsg:
+		if m.then != nil {
+			cmd = m.then()
+		}
 	case formSecretMsg:
 		m.form.stored = !m.form.changed
 	case testMsg:
@@ -850,14 +924,16 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	a.inputs++
-	if a.dialog != nil { // it hides the message, so keep that
-		return a.dialogKey(m)
+	if a.dialog == nil { // it hides the message, so keep that
+		a.msg = ""
 	}
-	a.msg = ""
 	if a.comp != nil {
 		if cmd, done := a.compKey(m); done {
 			return cmd
 		}
+	}
+	if a.dialog != nil {
+		return a.dialogKey(m)
 	}
 	if k == "f1" || k == "?" && a.focus != editorID {
 		a.showHelp()
@@ -903,6 +979,10 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+o":
 		a.askSwitch()
 	case "alt+h":
+		if p, ok := a.pane().(*collPane); ok && a.focus >= editorID {
+			p.showSaved(a)
+			return nil
+		}
 		return a.loadHistory()
 	case "ctrl+pgup", "ctrl+pgdown":
 		if n := len(a.tabs); n > 0 {
@@ -913,12 +993,12 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 			a.active = (a.active + step) % n
 		}
 	default:
-		if a.focus != editorID && (k == "tab" || k == "shift+tab") {
+		if a.focus != editorID && (k == "tab" || k == "shift+tab") && !a.paneTakesTab() {
 			step := map[string]panelID{"tab": 1, "shift+tab": panelCount - 1}[k]
 			a.focusOn((a.focus + step) % panelCount)
 			return nil
 		}
-		if a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
+		if a.pane() == nil && a.focus != editorID && (k == "ctrl+r" || k == "ctrl+enter" || k == "ctrl+l" || k == "f5" && a.focus == resultsID) {
 			a.msg = "Go to the editor first (alt+3)"
 			return nil
 		}
@@ -928,8 +1008,14 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 		case schemaID:
 			return a.schemaKey(k)
 		case editorID:
+			if p := a.pane(); p != nil {
+				return a.paneKey(p, m)
+			}
 			return tea.Batch(a.editorKey(m), a.autoComplete(m))
 		case resultsID:
+			if p := a.pane(); p != nil {
+				return p.key(a, m, true)
+			}
 			return a.resultsKey(k)
 		}
 	}
@@ -957,6 +1043,10 @@ func (a *App) paste(s string) {
 			a.dialog.value += cleanCell(strings.TrimSpace(s))
 			a.dialog.cursor = 0
 			a.dialog.filter()
+		}
+	case a.focus == editorID && a.pane() != nil:
+		if t := a.pane().input(); t != nil {
+			a.msg = t.paste(oneLine(s))
 		}
 	case a.focus == editorID && a.tab() != nil:
 		a.msg = a.tab().paste(s)

@@ -1,0 +1,489 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"dbterm/internal/db"
+	"dbterm/internal/mdb"
+)
+
+var mongoHints = []hint{{"enter", "Open"}, {"right", "Fields"}, {"n", "New"}, {"D", "Drop"}, {"R", "Rename"}, {"i", "Info"}, {"m", "Diagram"}, {"p", "Performance"},
+	{"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"ctrl+b", "Hide"}}
+
+// openDatabases is the number of databases that the tree opens by itself.
+const openDatabases = 3
+
+// closeDatabases closes the nodes of a long tree, except the database of the
+// connection.
+func (a *App) closeDatabases(s *schemaPanel, tables []db.Table, home string) {
+	seen := map[string]bool{}
+	for _, t := range tables {
+		seen[t.Schema] = true
+	}
+	if len(seen) <= openDatabases {
+		return
+	}
+	if s.toggled == nil {
+		s.toggled = map[string]bool{}
+	}
+	for name := range seen {
+		s.toggled["s\x00"+name] = name != home
+	}
+}
+
+// manage runs a change of a database or a collection, and loads the tree again.
+func (a *App) manage(conn string, f func(ctx context.Context) (string, error)) tea.Cmd {
+	ctx := a.ctx
+	a.writes.Add(1)
+	return work(func() func() tea.Cmd {
+		text, err := f(ctx)
+		a.writes.Done()
+		return func() tea.Cmd {
+			if err != nil {
+				a.note(oneLine(err.Error()))
+				return nil
+			}
+			a.note(text)
+			if s := a.conns[conn]; s == nil || s.mg == nil {
+				return nil
+			}
+			return a.loadTables(conn)
+		}
+	})
+}
+
+// mongoSchemaKey handles the keys that are only for MongoDB. done is false for
+// the keys that all trees have.
+func (a *App) mongoSchemaKey(conn, k string, rows []node, at int) (cmd tea.Cmd, done bool) {
+	n := rows[at]
+	mg := a.conns[conn].mg
+	// The database of the row, and its collection if the row belongs to one.
+	database, coll := "", (*db.Table)(nil)
+	for i := at; i >= 0 && database == ""; i-- {
+		if rows[i].table != nil && coll == nil && rows[i].depth < n.depth+1 {
+			coll = rows[i].table
+		}
+		if rows[i].kind == nodeSchema {
+			database = rows[i].text
+		}
+	}
+	if n.kind == nodeSchema {
+		coll = nil
+	}
+	c, _ := a.lookup(conn)
+	locked := func() bool {
+		if c.ReadOnly {
+			a.msg = "The connection is read-only"
+		}
+		return c.ReadOnly
+	}
+	switch k {
+	case "enter":
+		if n.table == nil {
+			return nil, false
+		}
+		return a.openColl(conn, n.table.Schema, n.table.Name, n.table.Kind), true
+	case "p":
+		return a.openPerf(conn), true
+	case "n":
+		if !locked() {
+			a.askNewCollection(conn, database)
+		}
+	case "D", "delete":
+		if locked() {
+			break
+		}
+		if coll != nil {
+			a.askTyped("Drop a collection", "This deletes the collection "+cleanCell(database+"."+coll.Name)+" with all its documents and indexes. You cannot undo this.", coll.Name, func() tea.Cmd {
+				return a.manage(conn, func(ctx context.Context) (string, error) {
+					return "Dropped " + coll.Name, mg.Drop(ctx, database, coll.Name)
+				})
+			})
+			break
+		}
+		a.askTyped("Drop a database", "This deletes the database "+cleanCell(database)+" with ALL its collections. You cannot undo this.", database, func() tea.Cmd {
+			return a.manage(conn, func(ctx context.Context) (string, error) {
+				return "Dropped " + database, mg.DropDatabase(ctx, database)
+			})
+		})
+	case "R":
+		if coll == nil {
+			a.msg = "MongoDB cannot rename a database"
+			break
+		}
+		if !locked() {
+			a.askText("Rename", "New name for "+cleanCell(database+"."+coll.Name)+":", coll.Name, func(name string) tea.Cmd {
+				if name == "" || name == coll.Name {
+					return nil
+				}
+				return a.manage(conn, func(ctx context.Context) (string, error) {
+					return "The new name is " + name, mg.Rename(ctx, database, coll.Name, name)
+				})
+			})
+		}
+	case "i":
+		return a.mongoInfo(conn, database, coll), true
+	default:
+		return nil, false
+	}
+	return nil, true
+}
+
+// askNewCollection asks for a collection. A new database starts to exist with
+// its first collection.
+func (a *App) askNewCollection(conn, database string) {
+	text := fmt.Sprintf(`{
+  database: %s,  // a new name makes a new database
+  collection: "",
+  // capped: true, size: 1048576, max: 1000,
+  // timeseries: { timeField: "at", metaField: "sensor", granularity: "minutes" },
+  // expireAfterSeconds: 86400,
+  // clusteredIndex: { key: { _id: 1 }, unique: true },
+  // collation: { locale: "en" },
+  // viewOn: "collection", pipeline: [],
+}`, mdb.Quote(database))
+	a.editText("New collection", "Remove // to use an option.", text, nil, func(text string) (tea.Cmd, string) {
+		d, why := document(text)
+		if why != "" {
+			return nil, why
+		}
+		database, _ := mdb.Get(d, "database").(string)
+		coll, _ := mdb.Get(d, "collection").(string)
+		if database == "" || coll == "" {
+			return nil, "Give a name for the database and for the collection"
+		}
+		options := slices.DeleteFunc(d, func(e bson.E) bool { return e.Key == "database" || e.Key == "collection" })
+		s := a.conns[conn]
+		if s == nil || s.mg == nil {
+			return nil, "The connection is closed"
+		}
+		return a.manage(conn, func(ctx context.Context) (string, error) {
+			return "Made " + database + "." + coll, s.mg.CreateCollection(ctx, database, coll, options)
+		}), ""
+	})
+}
+
+// mongoInfo shows the numbers of a database or a collection.
+func (a *App) mongoInfo(conn, database string, coll *db.Table) tea.Cmd {
+	mg, ctx, input := a.conns[conn].mg, a.ctx, a.inputs
+	return work(func() func() tea.Cmd {
+		title, text := database, ""
+		var err error
+		if coll != nil {
+			title += "." + coll.Name
+			text, err = collInfo(ctx, mg, *coll)
+		} else {
+			text, err = databaseInfo(ctx, mg, database)
+		}
+		return func() tea.Cmd {
+			switch {
+			case input != a.inputs || a.dialog != nil:
+				a.note("The numbers did not open. Press i again.")
+			case err != nil:
+				a.note("Cannot read the numbers: " + oneLine(err.Error()))
+			default:
+				a.dialog = &dialog{title: title, question: "Connection: " + conn, body: &textView{text: text}}
+			}
+			return nil
+		}
+	})
+}
+
+func number(d bson.D, key string) int64 {
+	switch n := mdb.Get(d, key).(type) {
+	case int32:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	}
+	return 0
+}
+
+func collInfo(ctx context.Context, mg *mdb.Client, t db.Table) (string, error) {
+	var b strings.Builder
+	if !t.View {
+		s, err := mg.Stats(ctx, t.Schema, t.Name)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "Type            %s\nDocuments       %s\nAverage size    %s\nData            %s\nStorage         %s\nIndexes         %d, %s\n\n", t.Kind, groups(number(s, "count")), bytesText(number(s, "avgObjSize")),
+			bytesText(number(s, "size")), bytesText(number(s, "storageSize")), number(s, "nindexes"), bytesText(number(s, "totalIndexSize")))
+	}
+	list, err := mg.Collections(ctx, t.Schema)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range list {
+		if c.Name == t.Name && len(c.Options) > 0 {
+			b.WriteString("Options\n" + mdb.Format(c.Options) + "\n\n")
+		}
+	}
+	full, err := mg.Table(ctx, t.Schema, t.Name)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString("Fields of a sample\n")
+	for _, f := range full.Columns {
+		fmt.Fprintf(&b, "  %-30s %s\n", f.Name, f.Type)
+	}
+	b.WriteString("\nIndexes\n")
+	for _, x := range full.Indexes {
+		fmt.Fprintf(&b, "  %-30s { %s }\n", x.Name, strings.Join(x.Columns, ", "))
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
+func databaseInfo(ctx context.Context, mg *mdb.Client, database string) (string, error) {
+	s, err := mg.Command(ctx, database, bson.D{{Key: "dbStats", Value: 1}})
+	if err != nil {
+		return "", err
+	}
+	text := fmt.Sprintf("Collections     %d\nViews           %d\nDocuments       %s\nData            %s\nStorage         %s\nIndexes         %d, %s\n\n%-32s %12s %12s %12s %8s %12s\n", number(s, "collections"), number(s, "views"), groups(number(s, "objects")),
+		bytesText(number(s, "dataSize")), bytesText(number(s, "storageSize")), number(s, "indexes"), bytesText(number(s, "indexSize")), "Collection", "Documents", "Average", "Storage", "Indexes", "Index size")
+	list, err := mg.Collections(ctx, database)
+	if err != nil {
+		return "", err
+	}
+	lines := make([]string, len(list))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 6)
+	for i, c := range list {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			lines[i] = fmt.Sprintf("%-32s %12s", c.Name, c.Type)
+			if c.Type == "view" {
+				return
+			}
+			if s, err := mg.Stats(ctx, database, c.Name); err == nil {
+				lines[i] = fmt.Sprintf("%-32s %12s %12s %12s %8d %12s", c.Name, groups(number(s, "count")), bytesText(number(s, "avgObjSize")), bytesText(number(s, "storageSize")), number(s, "nindexes"), bytesText(number(s, "totalIndexSize")))
+			}
+		})
+	}
+	wg.Wait()
+	return text + strings.Join(lines, "\n"), nil
+}
+
+var docFormats = []exportFormat{{"JSON", "json", "json"}, {"JSON with all types (canonical Extended JSON)", "canonical", "json"}, {"CSV", "csv", "csv"}}
+
+// docJob is an export of documents.
+func (p *collPane) docJob(a *App, what string, source mdb.Source) (exportJob, bool) {
+	s := a.conns[p.conn]
+	if s == nil || s.mg == nil {
+		a.note("The connection is not open")
+		return exportJob{}, false
+	}
+	mg := s.mg
+	j := exportJob{conn: p.conn, state: s, name: fileName(p.coll), unit: "document", formats: docFormats,
+		info: []string{cleanCell("Collection: " + head(p.ns(), 60)), cleanCell("Export: " + head(what, 200))}}
+	j.write = func(ctx context.Context, w io.Writer, format string) (int64, error) {
+		return mg.Export(ctx, w, format, source, j.fields.names)
+	}
+	j.fields = &exportFields{}
+	names := map[string]bool{}
+	docs := p.docs
+	if source.Stages != nil {
+		docs = p.agg.docs
+	}
+	if docs != nil {
+		for _, d := range docs.docs {
+			for _, e := range d {
+				if !names[e.Key] {
+					names[e.Key] = true
+					j.fields.known = append(j.fields.known, e.Key)
+				}
+			}
+		}
+	}
+	return j, true
+}
+
+func (p *collPane) askExportDocs(a *App) {
+	all := mdb.Source{Database: p.database, Coll: p.coll}
+	one := p.source(nil)
+	if len(one.Query.Filter)+len(one.Query.Project)+len(one.Query.Sort) == 0 && one.Query.Skip+one.Query.Limit == 0 {
+		if j, ok := p.docJob(a, "all documents", all); ok {
+			a.askFormat(j)
+		}
+		return
+	}
+	a.dialog = &dialog{title: "Export", question: "What do you want to export?", items: []string{"The documents of the query", "All documents of the collection"}, pick: func(i int) tea.Cmd {
+		what, source := "the documents of the query "+mdb.Line(orEmptyDoc(one.Query.Filter)), one
+		if i == 1 {
+			what, source = "all documents", all
+		}
+		if j, ok := p.docJob(a, what, source); ok {
+			a.askFormat(j)
+		}
+		return nil
+	}}
+}
+
+func (p *collPane) askExportStages(a *App, stages bson.A) {
+	if mdb.Writes(stages) {
+		a.note("The export does not run a pipeline with $out or $merge")
+		return
+	}
+	if j, ok := p.docJob(a, "the full result of the pipeline", p.source(stages)); ok {
+		a.askFormat(j)
+	}
+}
+
+// activeImport is an import that did not end yet.
+type activeImport struct {
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	res    mdb.ImportResult
+}
+
+func (p *collPane) askImport(a *App) {
+	if why := p.editable(a); why != "" {
+		a.msg = why
+		return
+	}
+	if p.imp != nil {
+		a.msg = "An import is already running. Press alt+x to stop it."
+		return
+	}
+	a.askText("Import into "+p.coll, "JSON or CSV file, from the workspace folder:", "", func(value string) tea.Cmd {
+		path := strings.Trim(value, `"`)
+		if path == "" {
+			return nil
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(a.w.Root, filepath.FromSlash(path))
+		}
+		input := a.inputs
+		return work(func() func() tea.Cmd {
+			m, err := mdb.Inspect(path)
+			return func() tea.Cmd {
+				switch {
+				case err != nil:
+					a.note("Cannot read the file: " + reason(err))
+				case input != a.inputs || a.dialog != nil:
+					a.note("The import did not open. Press m again.")
+				default:
+					p.importOptions(a, m, 0)
+				}
+				return nil
+			}
+		})
+	})
+}
+
+// importOptions shows how the app reads the file. enter changes a line.
+func (p *collPane) importOptions(a *App, m mdb.Import, cursor int) {
+	yes := map[bool]string{true: "yes", false: "no"}
+	format := "JSON"
+	items := []string{"▶ Start the import", "Stop at the first error: " + yes[m.StopOnErrors]}
+	if m.CSV {
+		format = "CSV"
+		items = append(items, "Leave out empty values: "+yes[m.IgnoreEmpty], "Separator: "+map[rune]string{',': "comma", ';': "semicolon", '\t': "tab", '|': "|"}[m.Delimiter])
+		for _, c := range m.Columns {
+			items = append(items, fit("Column "+c.Name, 40)+c.Type)
+		}
+	}
+	d := &dialog{title: "Import into " + p.coll, items: items, hints: []hint{{"enter", "Start, or change a line"}, {"esc", "Cancel"}},
+		question: cleanCell(cutLeft(m.Path, 70)) + "\n" + format}
+	d.cursor = cursor
+	d.pick = func(i int) tea.Cmd {
+		switch i {
+		case 0:
+			return p.startImport(a, m)
+		case 1:
+			m.StopOnErrors = !m.StopOnErrors
+		case 2:
+			m.IgnoreEmpty = !m.IgnoreEmpty
+		case 3:
+			all := []rune{',', ';', '\t', '|'}
+			m.Delimiter = all[(slices.Index(all, m.Delimiter)+1)%len(all)]
+			if err := m.Detect(); err != nil {
+				a.note(err.Error())
+			}
+		default:
+			at := i - 4
+			a.dialog = &dialog{title: "Type of " + m.Columns[at].Name, question: "skip leaves the column out.", items: mdb.ImportTypes, pick: func(t int) tea.Cmd {
+				m.Columns = slices.Clone(m.Columns)
+				m.Columns[at].Type = mdb.ImportTypes[t]
+				p.importOptions(a, m, i)
+				return nil
+			}}
+			a.dialog.cursor = max(slices.Index(mdb.ImportTypes, m.Columns[at].Type), 0)
+			return nil
+		}
+		p.importOptions(a, m, i)
+		return nil
+	}
+	a.dialog = d
+}
+
+func (p *collPane) startImport(a *App, m mdb.Import) tea.Cmd {
+	c, cmd := p.client(a)
+	if c == nil {
+		return cmd
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	imp := &activeImport{cancel: cancel}
+	p.imp = imp
+	a.writes.Add(1)
+	var tick func() tea.Cmd
+	tick = func() tea.Cmd { // draw the numbers
+		return tea.Tick(300*time.Millisecond, func(time.Time) tea.Msg {
+			return thenMsg{func() tea.Cmd {
+				if p.imp != imp {
+					return nil
+				}
+				return tick()
+			}}
+		})
+	}
+	return tea.Batch(tick(), work(func() func() tea.Cmd {
+		defer a.writes.Done()
+		defer cancel()
+		res, err := c.Import(ctx, p.database, p.coll, m, func(r mdb.ImportResult) {
+			imp.mu.Lock()
+			imp.res = r
+			imp.mu.Unlock()
+		})
+		return func() tea.Cmd {
+			p.imp = nil
+			text := "Added " + groups(res.Inserted) + " documents"
+			if res.Failed > 0 {
+				text += ", " + groups(res.Failed) + " failed"
+			}
+			switch {
+			case ctx.Err() != nil && err != nil:
+				a.note("Import stopped. " + text + ". They stay in the collection.")
+			case len(res.Errors) > 0 && a.dialog == nil:
+				a.dialog = &dialog{title: "Import", question: text, body: &textView{text: strings.Join(res.Errors, "\n")}}
+			case err != nil:
+				a.note("Import failed: " + oneLine(err.Error()) + ". " + text)
+			default:
+				a.note(text)
+			}
+			if a.conns[p.conn] == nil {
+				return nil
+			}
+			return tea.Batch(p.changed(a), a.loadTables(p.conn))
+		}
+	}))
+}
+
+// progress is the state of the import for the title.
+func (i *activeImport) progress() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return "Importing… " + groups(i.res.Inserted)
+}

@@ -435,7 +435,7 @@ func TestConnectFails(t *testing.T) {
 	}
 	send(a, "f5")
 	hides(t, a, "running")
-	if got := strings.Join(a.shown().resultsView(70, 10), "\n"); !strings.Contains(got, "open database") {
+	if got := strings.Join(a.shown().resultsView(70, 10, false), "\n"); !strings.Contains(got, "open database") {
 		t.Error(got)
 	}
 	if err := os.Rename(path+".x", path); err != nil {
@@ -1299,10 +1299,10 @@ func TestPanicInRun(t *testing.T) {
 		r := newRun(runPlan{Conn: "local", Statements: planned("SELECT 1")})
 		r.ctx, r.cancel = ctx, func() {}
 		a.view().run = r
-		settle(a, a.start(r, d))
+		settle(a, a.start(r, &connState{db: d}))
 	}
 	begin(a.view().db, nil) // a missing context is a panic in the database code
-	got := strings.Join(a.shown().resultsView(200, 10), " ")
+	got := strings.Join(a.shown().resultsView(200, 10, false), " ")
 	if !strings.Contains(got, "Internal error: cannot create context") || !strings.Contains(got, "Open transaction is lost.") {
 		t.Error(got)
 	}

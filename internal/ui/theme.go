@@ -116,6 +116,10 @@ var typeWords = wordSet(`BIGINT BIGSERIAL BINARY BIT BLOB BOOL BOOLEAN BYTEA CHA
 // classify returns the class of each byte of the text.
 func classify(d sqltext.Dialect, text string) []class {
 	out := make([]class, len(text))
+	if d == sqltext.Mongo {
+		classifyScript(text, out)
+		return out
+	}
 	classifyPart(d, text, out)
 	return out
 }

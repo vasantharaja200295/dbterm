@@ -1,6 +1,7 @@
 package sqltext
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strings"
@@ -304,7 +305,30 @@ func ConnName(src string) (name string, err error) {
 			i = end
 		}
 	}
-	return name, nil
+	script, ok := scriptConn(src)
+	if !ok {
+		return "", errors.New("The @conn comment is not valid. Use: // @conn name")
+	}
+	if script != "" && name != "" && script != name {
+		return "", errors.New("Two @conn comments have different names. Keep one: // @conn name")
+	}
+	return cmp.Or(name, script), nil
+}
+
+// scriptConn reads the "// @conn name" comments at the start of a script.
+func scriptConn(src string) (name string, ok bool) {
+	for line := range strings.Lines(strings.TrimPrefix(src, bom)) {
+		body, comment := strings.CutPrefix(strings.TrimSpace(line), "//")
+		if !comment && strings.TrimSpace(line) != "" {
+			break
+		}
+		n, valid := connComment("--" + body)
+		if !valid || n != "" && name != "" && n != name {
+			return "", false
+		}
+		name = cmp.Or(name, n)
+	}
+	return name, true
 }
 
 // connComment returns the name in a "-- @conn name" comment, or "" if the

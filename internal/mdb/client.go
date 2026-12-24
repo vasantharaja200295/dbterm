@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -39,6 +40,7 @@ type Client struct {
 	end      context.CancelFunc
 
 	shell shell
+	place atomic.Pointer[string] // see Place
 }
 
 // options builds the settings of the driver from the settings of the user.

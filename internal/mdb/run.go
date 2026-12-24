@@ -202,18 +202,12 @@ func again(src string) string {
 	return src
 }
 
-// Place is the database of the shell, or "" before the first run and while a
-// run is active.
+// Place is the database of the shell. It does not wait for a run.
 func (c *Client) Place() string {
-	s := &c.shell
-	if !s.mu.TryLock() {
-		return ""
+	if p := c.place.Load(); p != nil {
+		return *p
 	}
-	defer s.mu.Unlock()
-	if s.vm == nil {
-		return ""
-	}
-	return s.vm.Get("db").String()
+	return c.home
 }
 
 // RunAll runs the statements in order and stops at the first error. each gets
@@ -230,6 +224,12 @@ func (c *Client) RunAll(ctx context.Context, ss []sqltext.Statement, maxRows int
 	if s.vm == nil {
 		c.startShell()
 	}
+	defer func() {
+		var place string
+		if s.vm.Try(func() { place = s.vm.Get("db").String() }) == nil {
+			c.place.Store(&place)
+		}
+	}()
 	for i, st := range ss {
 		start := time.Now()
 		r := db.Result{SQL: st.Text, Line: st.Line}

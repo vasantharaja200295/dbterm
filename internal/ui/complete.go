@@ -111,6 +111,7 @@ type candidate struct {
 	name        string // what the typed text must match
 	text        string // what an accept puts in the text
 	kind, order int
+	what        string // the label, if it is not from the kind
 }
 
 // quoteName returns the name as the dialect reads it.
@@ -380,7 +381,7 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 		case tablePosition && kind != kindKeyword:
 			order = 1 - kind // the tables come before the columns
 		}
-		s.items = append(s.items, candidate{name, text, kind, order})
+		s.items = append(s.items, candidate{name: name, text: text, kind: kind, order: order})
 	}
 	written := func(name string) string {
 		if quote != 0 {
@@ -469,6 +470,8 @@ func suggest(d sqltext.Dialect, src string, offset int, tables []db.Table) sugge
 // label tells the user what the item is.
 func (c candidate) label() string {
 	switch {
+	case c.what != "":
+		return c.what
 	case c.kind == kindColumn:
 		return "column"
 	case c.kind == kindTable:
@@ -501,8 +504,8 @@ const autoLetters = 2
 
 // autoComplete opens the list after a typed letter, or after the "." of a name.
 func (a *App) autoComplete(m tea.KeyPressMsg) tea.Cmd {
-	t := a.tab()
-	if t == nil || a.dialog != nil {
+	t := a.textTab()
+	if t == nil {
 		return nil
 	}
 	if m.Text == "" || !filters(m) { // the next word, a new line or a move
@@ -535,7 +538,10 @@ func (c *completion) typedFull() bool {
 
 // openComplete handles ctrl+space. It never opens a connection.
 func (a *App) openComplete() tea.Cmd {
-	t := a.tab()
+	t := a.textTab()
+	if t == nil {
+		return nil
+	}
 	t.ta.ClearSelection()
 	t.shown = nil
 	return a.fill(&completion{tab: t, text: t.Text(), offset: t.Offset()}, true)
@@ -544,7 +550,7 @@ func (a *App) openComplete() tea.Cmd {
 // fill sets the items of the list and shows it. It returns the command that
 // loads the missing columns. retry also loads the columns that failed before.
 func (a *App) fill(c *completion, retry bool) tea.Cmd {
-	name, _ := a.connOf(c.tab.connKey, c.text)
+	name := a.current()
 	conn, _ := a.lookup(name)
 	d := dialectOf(conn)
 	c.conn, c.state = name, a.conns[name]
@@ -558,12 +564,17 @@ func (a *App) fill(c *completion, retry bool) tea.Cmd {
 			}
 		}
 	}
-	found := suggest(d, c.text, c.offset, tables)
+	var found suggestion
+	if d == sqltext.Mongo {
+		found = a.suggestScript(c, tables)
+	} else {
+		found = suggest(d, c.text, c.offset, tables)
+	}
 	var cmds []tea.Cmd
 	c.loading = false
 	for _, t := range found.need {
 		detail := c.state.schema.details[tableKey(t)]
-		if c.state.db != nil && (detail == nil || retry && detail.err != "") {
+		if c.state.source() != nil && (detail == nil || retry && detail.err != "") {
 			cmds = append(cmds, a.loadDetail(name, tableKey(t), t.Schema, t.Name))
 			detail = c.state.schema.details[tableKey(t)]
 		}
@@ -590,7 +601,7 @@ func (a *App) fill(c *completion, retry bool) tea.Cmd {
 // compValid tells if the list still belongs to what is on the screen.
 func (a *App) compValid() bool {
 	c := a.comp
-	return a.dialog == nil && !a.quitting && a.focus == editorID && a.tab() == c.tab &&
+	return !a.quitting && a.textTab() == c.tab &&
 		c.tab.Offset() == c.offset && c.tab.Text() == c.text &&
 		a.current() == c.conn && a.conns[c.conn] == c.state
 }
@@ -645,7 +656,7 @@ func (a *App) compKey(m tea.KeyPressMsg) (cmd tea.Cmd, done bool) {
 		a.comp, a.quietWord = nil, true
 		return nil, true
 	case filters(m):
-		cmd = a.editorKey(m)
+		cmd = a.textKey(m)
 		c.text, c.offset, c.list, c.items, c.moved = c.tab.Text(), c.tab.Offset(), list{}, nil, false
 		return tea.Batch(cmd, a.fill(c, true)), true
 	}
@@ -665,8 +676,8 @@ func (a *App) popup(lines []string) {
 	if cursor == nil {
 		return
 	}
-	text := a.areas().text
-	x, y := text.x+gutterW+cursor.X, text.y+cursor.Y
+	text := a.textAt
+	x, y := text.x+c.tab.gutter()+cursor.X, text.y+cursor.Y
 
 	w := 20
 	for _, item := range c.items {

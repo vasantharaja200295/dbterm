@@ -522,6 +522,16 @@ func (a *App) pageLoaded(m pageMsg) {
 func (a *App) resultsKey(k string) tea.Cmd {
 	s := a.view()
 	v := &s.table
+	if d := s.docs; d != nil && v.name == "" && d.key(k) {
+		return nil
+	} else if d != nil && v.name == "" && (k == "y" || k == "Y") {
+		return copyText(d.toCopy(k == "Y"))
+	}
+	if d := s.docs; d != nil && v.name == "" && k == "enter" {
+		_, path, value := d.at()
+		a.viewValue(path, value)
+		return nil
+	}
 	switch k {
 	case "esc":
 		return a.cancelRun(false)
@@ -601,8 +611,7 @@ var logo = []string{
 }
 
 // emptyView shows what the user can do, and the logo if there is room.
-func emptyView(w, h int) []string {
-	const text = "Click a table to see its rows, or run SQL with ctrl+r"
+func emptyView(text string, w, h int) []string {
 	if w < len(text) || h < len(logo)+2 {
 		return wrap(text, w, h)
 	}
@@ -617,14 +626,17 @@ func emptyView(w, h int) []string {
 	return out
 }
 
-func (c shownConn) resultsView(w, h int) []string {
+func (c shownConn) resultsView(w, h int, focused bool) []string {
 	s := c.state
 	v := &s.table
 	if v.name == "" {
 		if s.run != nil {
-			return s.runView(dialectOf(c.Connection), w, h)
+			return s.runView(dialectOf(c.Connection), w, h, focused)
 		}
-		return emptyView(w, h)
+		if c.Driver == "mongodb" {
+			return emptyView("Click a collection to see its documents, or run a command with ctrl+r", w, h)
+		}
+		return emptyView("Click a table to see its rows, or run SQL with ctrl+r", w, h)
 	}
 	var message []string
 	if v.err != "" {

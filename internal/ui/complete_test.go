@@ -672,17 +672,24 @@ func TestHelp(t *testing.T) {
 
 	// Each key that a handler reads, and the groups of the help that show it.
 	groups := map[string][]string{
-		"app.go":      {"All panels", "Editor", "Workspace list"},
-		"complete.go": {"Autocomplete list"},
-		"connect.go":  {"Connection list"},
-		"dialog.go":   {"Dialogs", "Connection list"},
-		"edit.go":     {"Results", "Cell editor"},
-		"editor.go":   {"Editor"},
-		"files.go":    {"Files"},
-		"form.go":     {"Connection form"},
-		"grid.go":     {"Results"},
-		"runner.go":   {"Editor"},
-		"schema.go":   {"Schema"},
+		"app.go":       {"All panels", "Editor", "Workspace list"},
+		"complete.go":  {"Autocomplete list"},
+		"connect.go":   {"Connection list"},
+		"dialog.go":    {"Dialogs", "Connection list"},
+		"edit.go":      {"Results", "Cell editor"},
+		"editor.go":    {"Editor"},
+		"files.go":     {"Files"},
+		"form.go":      {"Connection form"},
+		"grid.go":      {"Results", "Result of the MongoDB shell"},
+		"runner.go":    {"Editor"},
+		"schema.go":    {"Schema", "Schema with MongoDB"},
+		"mongo.go":     {"Schema with MongoDB"},
+		"docview.go":   {"Result of the MongoDB shell", "Results"},
+		"coll.go":      {"Collection tab", "Query bar", "Documents", "Saved queries"},
+		"agg.go":       {"Collection tab", "Aggregations"},
+		"collparts.go": {"Collection tab", "Schema part", "Indexes part", "Validation part"},
+		"perf.go":      {"Performance tab"},
+		"pane.go":      {"Query bar"},
 	}
 	names, err := filepath.Glob("*.go")
 	if err != nil {

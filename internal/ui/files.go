@@ -194,7 +194,7 @@ func (a *App) filesView(w, h int) []string {
 	case p.loading:
 		return wrap("Loading…", w, h)
 	case len(p.files) == 0:
-		return wrap("No .sql files here.\nctrl+n makes a new file.\nctrl+o opens a folder.", w, h)
+		return wrap("No .sql or .js files here.\nctrl+n makes a new file.\nctrl+o opens a folder.", w, h)
 	}
 	rows := p.rows()
 	return p.view(len(rows), w, h, a.focus == filesID, func(i int) string {

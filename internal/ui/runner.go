@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"dbterm/internal/db"
+	"dbterm/internal/mdb"
 	"dbterm/internal/sqltext"
 	"dbterm/internal/workspace"
 )
@@ -42,7 +44,10 @@ func planFile(d sqltext.Dialect, src string) (runPlan, error) {
 }
 
 func planAll(d sqltext.Dialect, src, none string) (runPlan, error) {
-	ss := sqltext.Split(d, src)
+	ss, err := splitText(d, src)
+	if err != nil {
+		return runPlan{}, err
+	}
 	if len(ss) == 0 {
 		return runPlan{}, errors.New(none)
 	}
@@ -51,6 +56,10 @@ func planAll(d sqltext.Dialect, src, none string) (runPlan, error) {
 
 // planStatement runs the full statement at the byte offset.
 func planStatement(d sqltext.Dialect, src string, offset int) (runPlan, error) {
+	if d == sqltext.Mongo {
+		s, err := mdb.At(src, offset)
+		return runPlan{Statements: []sqltext.Statement{s}}, err
+	}
 	s, ok := sqltext.At(d, src, offset)
 	if !ok {
 		return runPlan{}, errors.New("No statement at the cursor")
@@ -61,6 +70,10 @@ func planStatement(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 // planLine runs the full statements that have a part on the line at the byte
 // offset. A comment before a statement is not a part of it.
 func planLine(d sqltext.Dialect, src string, offset int) (runPlan, error) {
+	if d == sqltext.Mongo {
+		ss, err := mdb.OnLine(src, offset)
+		return runPlan{Statements: ss}, err
+	}
 	from := strings.LastIndexByte(src[:offset], '\n') + 1
 	line, _, _ := strings.Cut(src[from:], "\n")
 	to := from + len(line)
@@ -80,8 +93,28 @@ func planLine(d sqltext.Dialect, src string, offset int) (runPlan, error) {
 	return p, nil
 }
 
+func splitText(d sqltext.Dialect, src string) ([]sqltext.Statement, error) {
+	if d == sqltext.Mongo {
+		return mdb.Split(src)
+	}
+	return sqltext.Split(d, src), nil
+}
+
+// wrongFile tells why the file cannot run on the connection, or "".
+func wrongFile(c workspace.Connection, path string) string {
+	switch mongo := c.Driver == "mongodb"; {
+	case mongo && strings.EqualFold(filepath.Ext(path), ".sql"):
+		return "An .sql file does not run on MongoDB. Press ctrl+t to pick an SQL connection."
+	case !mongo && workspace.IsScript(path):
+		return "This file is for MongoDB. Press ctrl+t to pick a MongoDB connection."
+	}
+	return ""
+}
+
 func dialectOf(c workspace.Connection) sqltext.Dialect {
 	switch c.Driver {
+	case "mongodb":
+		return sqltext.Mongo
 	case "postgres":
 		return sqltext.Postgres
 	case "mysql":
@@ -96,6 +129,10 @@ func (a *App) runEditor(k string) tea.Cmd {
 	text := t.Text()
 	c, ok := a.target(t.connKey, text)
 	if !ok {
+		return nil
+	}
+	if why := wrongFile(c, t.file.Path); why != "" {
+		a.note(why)
 		return nil
 	}
 	d := dialectOf(c)
@@ -152,6 +189,10 @@ func (a *App) runFile(m diskMsg) {
 	}
 	c, ok := a.target(key, m.file.Text)
 	if !ok {
+		return
+	}
+	if why := wrongFile(c, m.path); why != "" {
+		a.note(why)
 		return
 	}
 	p, err := planFile(dialectOf(c), m.file.Text)
@@ -335,15 +376,18 @@ func (a *App) startRun(r *run) tea.Cmd {
 		a.note(r.notice)
 	}
 	if d != nil {
-		return a.start(r, d)
+		return a.start(r, s)
 	}
 	return cmd // connected starts the run
 }
 
-// start runs r on d.
-func (a *App) start(r *run, d *db.DB) tea.Cmd {
+// start runs r on the open connection s.
+func (a *App) start(r *run, s *connState) tea.Cmd {
 	r.started = true
-	maxRows, store, root := a.w.MaxRows, a.store, a.w.Root
+	maxRows, store, root, runAll := a.w.MaxRows, a.store, a.w.Root, s.db.RunAll
+	if s.mg != nil {
+		runAll = s.mg.RunAll
+	}
 	a.writes.Add(1)
 	work := func() {
 		defer a.writes.Done()
@@ -352,7 +396,7 @@ func (a *App) start(r *run, d *db.DB) tea.Cmd {
 				r.end(fmt.Errorf("The run stopped with an internal error: %v", p))
 			}
 		}()
-		err := d.RunAll(r.ctx, r.plan.Statements, maxRows, r.put)
+		err := runAll(r.ctx, r.plan.Statements, maxRows, r.put)
 		if store != nil && !r.again {
 			r.log(store, root)
 		}
@@ -396,6 +440,9 @@ func (a *App) endTx(sql string) tea.Cmd {
 // stops one thing.
 func (a *App) cancelRun(others bool) tea.Cmd {
 	s, here := a.view(), a.current()
+	if p, ok := a.pane().(*collPane); ok && p.stop() {
+		return nil
+	}
 	switch {
 	case s.write != nil:
 		s.write.cancel()
@@ -483,6 +530,16 @@ func (a *App) runNews(r *run) tea.Cmd {
 			}
 		}
 	}
+	if s.mg != nil && err == nil && visible && total > 0 { // a script shows its last output
+		at := total - 1
+		for i := at; i >= first; i-- {
+			if _, res := r.result(i); res.HasDocs || res.Text != "" {
+				at = i
+				break
+			}
+		}
+		s.show(at)
+	}
 	a.drop(r.notice)
 	a.drop(stopText("query", r.plan.Conn))
 	if err := r.historyError(); err != nil {
@@ -492,6 +549,12 @@ func (a *App) runNews(r *run) tea.Cmd {
 		a.note(r.plan.Conn + ": " + text)
 	}
 	r.tab, r.text = nil, ""
+	if s.mg != nil {
+		if slices.ContainsFunc(r.plan.Statements, func(st sqltext.Statement) bool { return mongoChange.MatchString(st.Text) }) {
+			return tea.Batch(a.loadTables(r.plan.Conn), a.paneChanged(r.plan.Conn))
+		}
+		return nil
+	}
 	if s.db == nil {
 		return nil
 	}
@@ -504,6 +567,10 @@ func (a *App) runNews(r *run) tea.Cmd {
 	s.schemaOld = s.db.TxOpen()
 	return a.loadTables(r.plan.Conn)
 }
+
+// mongoChange finds the functions that can change the tree. It can find too
+// much, and then the app loads the tree one time more.
+var mongoChange = regexp.MustCompile(`(?i)create|drop|rename|insert|update|replace|delete|remove|bulk|\$out|\$merge|convert`)
 
 func changesSchema(d sqltext.Dialect, ss []sqltext.Statement) bool {
 	return slices.ContainsFunc(ss, func(s sqltext.Statement) bool {
@@ -536,6 +603,14 @@ func (s *connState) show(i int) {
 	s.run.at = at
 	s.grid.SetResult(res)
 	s.grid.goTo(s.run.back)
+	mode := docList
+	if s.docs != nil {
+		mode = s.docs.mode
+	}
+	if s.docs = nil; res.HasDocs || res.Text != "" {
+		s.docs = newDocView(res.Docs, mode)
+		s.docs.text = res.Text
+	}
 }
 
 // step shows the next result, or the one before.
@@ -561,6 +636,10 @@ func (s *connState) runTitle() string {
 		_, total := s.run.bounds()
 		title += fmt.Sprintf("  %d/%d", s.run.at+1, total)
 		switch r := &s.grid.res; {
+		case r.HasDocs && r.More:
+			title += "  first " + count(len(r.Docs), "document")
+		case r.HasDocs:
+			title += "  " + count(len(r.Docs), "document")
 		case r.Err != nil || !r.HasRows:
 		case r.More:
 			title += "  first " + count(len(r.Rows), "row")
@@ -576,23 +655,32 @@ func (s *connState) runTitle() string {
 }
 
 // runView shows the SQL of the result, and then its rows or a message.
-func (s *connState) runView(d sqltext.Dialect, w, h int) []string {
+func (s *connState) runView(d sqltext.Dialect, w, h int, focused bool) []string {
 	r := &s.grid.res
 	if s.run.at < 0 {
 		_, err := s.run.state()
 		switch {
 		case err != nil:
 			return wrap(runError(0, db.Result{Err: err}), w, h)
-		case s.db == nil:
+		case s.source() == nil:
 			return wrap("Connecting…", w, h)
 		}
 		return wrap("Running…", w, h)
 	}
-	sql := strings.Join(strings.Fields(head(sqltext.TrimComments(d, r.SQL), w)), " ")
+	text := r.SQL
+	if d != sqltext.Mongo {
+		text = sqltext.TrimComments(d, text)
+	}
+	sql := strings.Join(strings.Fields(head(text, w)), " ")
 	out := []string{dim + fit(sql, w) + reset}
 	switch {
 	case r.Err != nil:
+		if r.Text != "" { // what the script printed before the error
+			return append(out, wrap(r.Text+"\n"+runError(s.run.at+1, *r), w, h-1)...)
+		}
 		return append(out, wrap(runError(s.run.at+1, *r), w, h-1)...)
+	case s.docs != nil:
+		return append(out, s.docs.view(w, h-1, focused)...)
 	case r.HasRows:
 		var problem []string
 		if s.grid.problem != "" {
@@ -603,7 +691,10 @@ func (s *connState) runView(d sqltext.Dialect, w, h int) []string {
 		}
 		return append(out, problem...)
 	}
-	text := "Done"
+	text = "Done"
+	if d == sqltext.Mongo {
+		return append(out, wrap(text, w, h-1)...)
+	}
 	switch sqltext.FirstKeyword(d, r.SQL) {
 	case "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH": // db counts only these
 		text = count(int(r.Affected), "row") + " changed"

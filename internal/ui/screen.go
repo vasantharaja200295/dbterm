@@ -54,6 +54,9 @@ func (a *App) areas() areas {
 	}
 	x, w := r.side.w, a.width-r.side.w
 	h := max(min(body*percent/100, body-5), 6)
+	if p := a.pane(); p != nil { // it has its own height
+		h = min(p.top(body)+4, body-6)
+	}
 	r.editor = rect{x, top, w, h}
 	r.editorTabs = top + 1
 	r.text = rect{x + 1, top + 3, w - 2, h - 4}
@@ -91,6 +94,9 @@ func (a *App) setSide(w int) {
 
 // setEditor sets the height of the editor box in rows.
 func (a *App) setEditor(h int) {
+	if a.pane() != nil {
+		return
+	}
 	body := a.body()
 	h = max(min(h, body-5), 6)
 	a.layout.Editor = (h*100 + body - 1) / body // areas rounds down
@@ -132,7 +138,8 @@ func (a *App) render() string {
 		}
 		a.zones = a.zones[:0]
 		a.drawDialog(lines)
-	} else if a.comp != nil {
+	}
+	if a.comp != nil {
 		a.popup(lines)
 	}
 	return strings.Join(lines, "\n")
@@ -166,7 +173,7 @@ func (a *App) screen() []string {
 		a.drag = func(_, y int, _ bool) { a.setEditor(y - r.editor.y) }
 		return nil
 	}, nil)
-	return append(lines, a.legend(), a.status(c))
+	return append(lines, a.legend(c), a.status(c))
 }
 
 // strip builds one screen line from parts, and makes the parts clickable.
@@ -220,7 +227,7 @@ func (a *App) topBar(c shownConn) string {
 		switch {
 		case c.state.schema.err != "":
 			state = th.bad
-		case c.state.db != nil:
+		case c.state.source() != nil:
 			state = th.ok
 		case c.state.opening:
 			state = th.warn
@@ -243,9 +250,13 @@ func (a *App) topBar(c shownConn) string {
 		}
 		s.add(th.bar+th.bad+bold, icons.rollBack+"Roll back   ", a.press("alt+r"))
 	}
+	runFile := "Run file"
+	if a.pane() != nil {
+		runFile = "Refresh"
+	}
 	for _, b := range []button{
 		{icons.run, "Run", inEditor("ctrl+r")},
-		{icons.runFile, "Run file", inEditor("f5")},
+		{icons.runFile, runFile, inEditor("f5")},
 		{icons.stop, "Stop", a.press("alt+x")},
 		{icons.save, "Save", a.press("ctrl+s")},
 		{icons.conn, "Connections", a.press("ctrl+t")},
@@ -293,7 +304,7 @@ func (a *App) sideBox(c shownConn, r areas) []string {
 		name.add(th.muted, " "+icons.conn+safe(c.Name+" ("+c.Driver+")", w), a.press("ctrl+t"))
 	}
 	buttons := []hint{{"f5", icons.refresh}}
-	if c.state.db != nil {
+	if c.state.source() != nil {
 		buttons = append([]hint{{"f9", icons.disconnect}}, buttons...)
 	}
 	// The borders between the two boxes move with the mouse. The buttons come
@@ -361,6 +372,12 @@ func pad(rows []string, w, h int) []string {
 
 func (a *App) editorBox(c shownConn, r areas) []string {
 	w := r.text.w
+	if p := a.pane(); p != nil {
+		tabs := a.tabBar(r)
+		a.zone(r.text, func(int, int) tea.Cmd { a.focusOn(editorID); return nil }, nil)
+		rows := append([]string{tabs, ""}, pad(p.drawTop(a, r.text, a.focus == editorID), w, r.text.h)...)
+		return frame("", r.editor.w, r.editor.h, a.focus == editorID, rows, 1)
+	}
 	rows := append([]string{a.tabBar(r), ""}, pad(a.editorView(c, w, r.text.h), w, r.text.h)...)
 	a.zone(r.text, func(x, y int) tea.Cmd {
 		a.focusOn(editorID)
@@ -453,12 +470,24 @@ func (a *App) editorView(c shownConn, w, h int) []string {
 		t.resize(w, h)
 	}
 	t.dialect = dialectOf(c.Connection)
+	a.textAt = a.areas().text
 	return t.view(w, a.focus == editorID)
 }
 
 func (a *App) resultsBox(c shownConn, r areas) []string {
 	s := c.state
-	rows := c.resultsView(r.grid.w, r.grid.h)
+	if p := a.pane(); p != nil {
+		a.zone(r.grid, func(int, int) tea.Cmd { a.focusOn(resultsID); return nil }, nil)
+		rows := pad(p.drawMain(a, r.grid, a.focus == resultsID), r.grid.w, r.grid.h)
+		return frame(p.title(a), r.results.w, r.results.h, a.focus == resultsID, rows)
+	}
+	rows := c.resultsView(r.grid.w, r.grid.h, a.focus == resultsID)
+	if s.docs != nil && s.table.name == "" {
+		at := r.grid
+		at.y, at.h = at.y+1, at.h-1
+		s.docs.zones(a, at, resultsID)
+		return frame(icons.results+c.resultsTitle(), r.results.w, r.results.h, a.focus == resultsID, rows)
+	}
 	line := 0 // the first line of the grid
 	if s.table.name == "" {
 		line = 1 // the SQL is above it
@@ -504,7 +533,7 @@ func (a *App) resultsBox(c shownConn, r areas) []string {
 type hint struct{ key, label string }
 
 var hints = map[panelID][]hint{
-	schemaID: {{"enter", "Open rows"}, {"right", "Columns"}, {"i", "Structure"}, {"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
+	schemaID: {{"enter", "Open rows"}, {"right", "Columns"}, {"i", "Structure"}, {"m", "Diagram"}, {"f5", "Refresh"}, {"f9", "Disconnect"}, {"ctrl+t", "Connections"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	filesID:  {{"enter", "Open"}, {"r", "Run file"}, {"ctrl+n", "New"}, {"f5", "Refresh"}, {"ctrl+o", "Open folder"}, {"f7", "Narrower"}, {"f8", "Wider"}, {"ctrl+b", "Hide"}},
 	editorID: {{"ctrl+r", "Run"}, {"ctrl+l", "Run line"}, {"f5", "Run file"}, {"ctrl+space", "Complete"}, {"ctrl+s", "Save"}, {"ctrl+z", "Undo"}, {"alt+w", "Close tab"}, {"f7", "Smaller"}, {"f8", "Larger"}},
 	resultsID: {{"enter", "View"}, {"e", "Edit"}, {"a", "Add"}, {"d", "Delete"}, {"n", "NULL"}, {"u", "Undo"}, {"w", "Write"}, {"p", "SQL"},
@@ -512,12 +541,21 @@ var hints = map[panelID][]hint{
 }
 
 // legend shows the keys of the panel with the focus.
-func (a *App) legend() string {
+func (a *App) legend(c shownConn) string {
 	s := &strip{a: a, y: a.height - 2, w: a.width}
 	s.add("", " ", nil)
 	global := []hint{{"f6", "Next pane"}, {"f1", "Help"}, {"ctrl+q", "Quit"}}
 	rightW := hintsWidth(global)
-	a.addHints(s, hints[a.focus], rightW)
+	keys := hints[a.focus]
+	switch p, view := a.pane(), c.state; {
+	case p != nil && a.focus >= editorID:
+		keys = p.hints(a.focus == resultsID)
+	case a.focus == schemaID && view.mg != nil:
+		keys = mongoHints
+	case a.focus == resultsID && view.docs != nil && view.table.name == "":
+		keys = docHints
+	}
+	a.addHints(s, keys, rightW)
 	return s.end("", func(s *strip) { a.addHints(s, global, 0) }, rightW)
 }
 
@@ -575,8 +613,8 @@ func (a *App) status(c shownConn) string {
 		text = c.err.Error()
 	} else if c.Name != "" {
 		text = head(c.Name, 30) + " (" + c.Driver + ")"
-		if c.state.db != nil {
-			if place := c.state.db.Moved(); place != "" { // the SQL goes there
+		if c.state.source() != nil {
+			if place := c.state.place(); place != "" { // the SQL goes there
 				state = " → " + cut(cleanCell(head(place, 30)), 30)
 			}
 		}
@@ -615,7 +653,7 @@ func (a *App) status(c shownConn) string {
 				msg = " │" + msg
 			}
 		}
-	} else if t := a.tab(); t != nil {
+	} else if t := a.tab(); t != nil && t.pane == nil {
 		if place = fmt.Sprintf(" Ln %d, Col %d ", t.ta.Line()+1, t.ta.Column()+1); free <= len(place) {
 			place = ""
 		}

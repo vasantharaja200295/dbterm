@@ -608,7 +608,7 @@ func TestRefusedPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(a, "f5")
-	if got := strings.Join(a.shown().resultsView(200, 10), "\n"); !strings.Contains(got, "password authentication failed") || a.dialog != nil {
+	if got := strings.Join(a.shown().resultsView(200, 10, false), "\n"); !strings.Contains(got, "password authentication failed") || a.dialog != nil {
 		t.Error(got)
 	}
 	send(a, "f5")
@@ -1241,7 +1241,7 @@ func TestNoEntryKeepsPassword(t *testing.T) {
 	db.SetPassword(s.config("app"), secret)
 	s.code = "28000"
 	send(a, "f5")
-	got := strings.Join(a.shown().resultsView(200, 10), "\n")
+	got := strings.Join(a.shown().resultsView(200, 10, false), "\n")
 	if !strings.Contains(got, "no pg_hba.conf entry") || strings.Contains(got, "refused the password") {
 		t.Error(got)
 	}

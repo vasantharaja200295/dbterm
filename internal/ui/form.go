@@ -34,22 +34,122 @@ const (
 	fPassword
 	fTLS
 	fReadOnly
+	// These are only for MongoDB. The app keeps them in the address.
+	fAddress
+	fLogin
+	fUserDB
+	fCA
+	fCert
+	fSSH
+	fSSHKey
+	fProxy
 	fieldCount
 )
 
 const maxField = 4096 // characters
 
 var (
-	fieldNames   = [fieldCount]string{"Name", "Driver", "Path", "Host", "Port", "User", "Database", "Password", "TLS", "Read-only"}
+	fieldNames = [fieldCount]string{"Name", "Driver", "Path", "Host", "Port", "User", "Database", "Password", "TLS", "Read-only",
+		"Address", "Login", "Login db", "CA file", "Certificate", "SSH server", "SSH key", "Proxy"}
 	serverFields = []field{fName, fDriver, fHost, fPort, fUser, fDatabase, fPassword, fTLS, fReadOnly}
 	sqliteFields = []field{fName, fDriver, fPath, fReadOnly}
+	mongoFields  = []field{fName, fDriver, fAddress, fUser, fPassword, fDatabase, fLogin, fUserDB, fTLS, fCA, fCert, fSSH, fSSHKey, fProxy, fReadOnly}
 	// The first value is the default.
 	fieldChoices = map[field][]string{
-		fDriver:   {"postgres", "mysql", "sqlite"},
+		fDriver:   {"postgres", "mysql", "mongodb", "sqlite"},
 		fTLS:      {"prefer", "require", "disable"},
 		fReadOnly: {"no", "yes"},
+		fLogin:    {"default", "scram-sha-256", "scram-sha-1", "x509", "ldap", "aws"},
 	}
+	mongoTLS = []string{"default", "require", "insecure", "disable"}
+	// The names of the logins in the address.
+	mechanisms = map[string]string{"scram-sha-256": "SCRAM-SHA-256", "scram-sha-1": "SCRAM-SHA-1", "x509": "MONGODB-X509", "ldap": "PLAIN", "aws": "MONGODB-AWS"}
 )
+
+// choices are the values of a field, or nil if the user types it.
+func (f *form) choices(at field) []string {
+	if at == fTLS && f.values[fDriver] == "mongodb" {
+		return mongoTLS
+	}
+	return fieldChoices[at]
+}
+
+// setAddress puts the parts of a MongoDB address in the fields. The address
+// keeps the other options.
+func (f *form) setAddress(a db.Address) {
+	v := &f.values
+	v[fDatabase], v[fUserDB], v[fCA], v[fCert] = a.DB, a.Get("authSource"), a.Get("tlsCAFile"), a.Get("tlsCertificateKeyFile")
+	v[fLogin], v[fTLS] = "default", "default"
+	for name, m := range mechanisms {
+		if strings.EqualFold(a.Get("authMechanism"), m) {
+			v[fLogin] = name
+		}
+	}
+	on := a.Get("tls") + a.Get("ssl")
+	switch {
+	case a.Get("tlsInsecure") == "true":
+		v[fTLS] = "insecure"
+	case on == "true":
+		v[fTLS] = "require"
+	case on == "false":
+		v[fTLS] = "disable"
+	}
+	a.DB = ""
+	drop := []string{"authSource", "tlsCAFile", "tlsCertificateKeyFile", "tls", "ssl", "tlsInsecure"}
+	if v[fLogin] != "default" {
+		drop = append(drop, "authMechanism")
+	}
+	for _, name := range drop {
+		a.Set(name, "")
+	}
+	v[fAddress] = strings.TrimSuffix(a.String(), "/") // the user can type more
+}
+
+// address builds the full address from the fields.
+func (f *form) address() (db.Address, error) {
+	v := f.values
+	a, err := db.ParseAddress(v[fAddress])
+	if err != nil {
+		return a, err
+	}
+	if v[fDatabase] != "" {
+		a.DB = strings.TrimSpace(v[fDatabase])
+	}
+	for name, value := range map[string]string{"authSource": v[fUserDB], "tlsCAFile": v[fCA], "tlsCertificateKeyFile": v[fCert], "authMechanism": mechanisms[v[fLogin]]} {
+		if value = strings.TrimSpace(value); value != "" {
+			a.Set(name, value)
+		}
+	}
+	if (v[fLogin] == "x509" || v[fLogin] == "ldap" || v[fLogin] == "aws") && a.Get("authSource") == "" {
+		a.Set("authSource", "$external")
+	}
+	switch v[fTLS] {
+	case "require":
+		a.Set("tls", "true")
+	case "insecure":
+		a.Set("tls", "true")
+		a.Set("tlsInsecure", "true")
+	case "disable":
+		a.Set("tls", "false")
+	}
+	return a, nil
+}
+
+// splitLogin moves the login of a typed or pasted address to its fields, so that
+// the password is never visible and never goes into a file.
+func (f *form) splitLogin() {
+	a, err := db.ParseAddress(f.values[fAddress])
+	if err != nil || a.User == "" && a.Password == "" {
+		return
+	}
+	f.values[fUser] = a.User
+	if a.Password != "" {
+		f.values[fPassword], f.changed, f.stored = a.Password, true, false
+	}
+	a.User, a.Password = "", ""
+	f.setAddress(a)
+	f.note = "The app moved the login of the address to User and Password."
+}
 
 // form adds or edits a connection.
 type form struct {
@@ -78,13 +178,25 @@ func (a *App) openForm(name string) tea.Cmd {
 	f := &form{old: name, cancel: func() {}}
 	f.values = [fieldCount]string{fName: c.Name, fDriver: c.Driver, fPath: c.Path, fHost: c.Host,
 		fUser: c.User, fDatabase: c.Database, fTLS: c.TLS}
+	if c.Driver == "mongodb" {
+		if address, err := db.ParseAddress(c.URI); err == nil {
+			f.setAddress(address)
+		} else {
+			f.values[fAddress] = c.URI
+		}
+		f.values[fSSH], f.values[fSSHKey], f.values[fProxy] = c.SSH, c.SSHKey, c.Proxy
+	}
 	if c.Port != 0 {
 		f.values[fPort] = strconv.Itoa(c.Port)
 	}
 	if c.ReadOnly {
 		f.values[fReadOnly] = "yes"
 	}
-	for at, choices := range fieldChoices {
+	for at := range fieldCount {
+		choices := f.choices(at)
+		if choices == nil {
+			continue
+		}
 		if f.values[at] == "" { // an unknown value stays, so that the user sees it
 			f.values[at] = choices[0]
 		}
@@ -109,8 +221,11 @@ func (a *App) openForm(name string) tea.Cmd {
 }
 
 func (f *form) fields() []field {
-	if f.values[fDriver] == "sqlite" {
+	switch f.values[fDriver] {
+	case "sqlite":
 		return sqliteFields
+	case "mongodb":
+		return mongoFields
 	}
 	return serverFields
 }
@@ -124,7 +239,7 @@ func (f *form) touched() {
 
 // insert adds text to the field with the cursor.
 func (f *form) insert(s string) {
-	if s == "" || fieldChoices[f.at] != nil {
+	if s == "" || f.choices(f.at) != nil {
 		return
 	}
 	f.touched()
@@ -136,6 +251,9 @@ func (f *form) insert(s string) {
 		return
 	}
 	f.values[f.at] += s
+	if f.at == fAddress && strings.Contains(f.values[fAddress], "@") && strings.Contains(f.values[fAddress], "://") {
+		f.splitLogin()
+	}
 }
 
 func (a *App) formKey(f *form, m tea.KeyPressMsg) tea.Cmd {
@@ -143,7 +261,7 @@ func (a *App) formKey(f *form, m tea.KeyPressMsg) tea.Cmd {
 	move := func(by int) {
 		f.at = fields[(slices.Index(fields, f.at)+by+len(fields))%len(fields)]
 	}
-	choices := fieldChoices[f.at]
+	choices := f.choices(f.at)
 	switch {
 	case k == "esc" || k == "ctrl+q":
 		f.cancel()
@@ -161,6 +279,7 @@ func (a *App) formKey(f *form, m tea.KeyPressMsg) tea.Cmd {
 		if by != 0 {
 			f.touched()
 			f.values[f.at] = choices[(slices.Index(choices, f.values[f.at])+by)%len(choices)]
+			f.fixTLS()
 		}
 	case k == "backspace":
 		f.touched()
@@ -174,6 +293,13 @@ func (a *App) formKey(f *form, m tea.KeyPressMsg) tea.Cmd {
 		f.insert(m.Text)
 	}
 	return nil
+}
+
+// fixTLS picks the default TLS value if the driver does not know the old one.
+func (f *form) fixTLS() {
+	if choices := f.choices(fTLS); f.at == fDriver && !slices.Contains(choices, f.values[fTLS]) {
+		f.values[fTLS] = choices[0]
+	}
 }
 
 // refuse shows the text at the form and moves the cursor to the field.
@@ -191,6 +317,9 @@ func (f *form) connection() (c workspace.Connection, ok bool) {
 		}
 		c.Path = v[fPath]
 		return c, true
+	}
+	if c.Driver == "mongodb" {
+		return f.mongoConnection(c)
 	}
 	if !blank(fPort) {
 		port, err := strconv.ParseUint(strings.TrimSpace(v[fPort]), 10, 16)
@@ -217,6 +346,41 @@ func (f *form) connection() (c workspace.Connection, ok bool) {
 		return c, false
 	}
 	c.Host, c.User, c.Database, c.TLS = strings.TrimSpace(v[fHost]), v[fUser], v[fDatabase], v[fTLS]
+	return c, true
+}
+
+func (f *form) mongoConnection(c workspace.Connection) (workspace.Connection, bool) {
+	v := f.values
+	a, err := f.address()
+	switch {
+	case err != nil:
+		f.refuse(fAddress, err.Error())
+		return c, false
+	case a.User != "" || a.Password != "":
+		f.refuse(fAddress, "The login has its own fields.")
+		return c, false
+	case a.Secret() != "":
+		f.refuse(fAddress, "The option "+a.Secret()+" is a secret. The app cannot keep it in a file.")
+		return c, false
+	case v[fUser] == "" && v[fPassword] != "":
+		f.refuse(fUser, "Give a user name for the password.")
+		return c, false
+	case v[fUser] == "" && (v[fLogin] == "ldap" || strings.HasPrefix(v[fLogin], "scram")):
+		f.refuse(fUser, "This login needs a user name.")
+		return c, false
+	case v[fLogin] == "x509" && a.Get("tlsCertificateKeyFile") == "":
+		f.refuse(fCert, "This login needs a certificate file.")
+		return c, false
+	case strings.Contains(v[fProxy], "@"):
+		f.refuse(fProxy, "The proxy address must not have a login.")
+		return c, false
+	}
+	if user, host, ok := strings.Cut(v[fSSH], "@"); v[fSSH] != "" && (!ok || host == "" || strings.Contains(user, ":")) {
+		f.refuse(fSSH, "The SSH server must be user@host or user@host:port, without a password.")
+		return c, false
+	}
+	c.URI, c.User = a.String(), v[fUser]
+	c.SSH, c.SSHKey, c.Proxy = strings.TrimSpace(v[fSSH]), strings.TrimSpace(v[fSSHKey]), strings.TrimSpace(v[fProxy])
 	return c, true
 }
 
@@ -262,6 +426,7 @@ func (a *App) saveForm(f *form) tea.Cmd {
 		old = conns[i]
 		// Keep the settings that the form does not show.
 		switch wasFile, isFile := old.Driver == "sqlite", c.Driver == "sqlite"; {
+		case old.Driver == "mongodb" || c.Driver == "mongodb":
 		case wasFile && isFile:
 			c.Host, c.Port, c.User, c.Database, c.TLS = old.Host, old.Port, old.User, old.Database, old.TLS
 		case !wasFile && !isFile:
@@ -313,12 +478,12 @@ func (a *App) testForm(f *form) tea.Cmd {
 		}
 		ctx, stop := context.WithTimeout(ctx, testLimit)
 		defer stop()
-		d, err := db.Open(ctx, cfg, password)
+		d, mg, err := openConn(ctx, cfg, password)
 		if err == nil {
-			d.Close()
+			sourceOf(d, mg).Close()
 		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("The server did not answer in %v", testLimit)
-		} else if db.PasswordRefused(err) {
+		} else if passwordRefused(err) {
 			err = refusedError(err)
 		}
 		m.err = err
@@ -349,17 +514,25 @@ const formNoteRows = 5
 // most.
 func (f *form) draw(c *canvas) {
 	const nameW = 13
-	for _, at := range f.fields() {
+	fields := f.fields()
+	// A long form shows the part with the cursor in a low window.
+	room := max(c.a.height-4-formNoteRows-3, 4)
+	if len(fields) > room {
+		first := max(min(slices.Index(fields, f.at)-room/2, len(fields)-room), 0)
+		fields = fields[first : first+room]
+	}
+	for _, at := range fields {
 		c.zone(0, c.w, 1, func(x, _ int) tea.Cmd {
 			f.at = at
 			// The choices are next to each other. A click picks one.
 			x -= nameW
-			for _, choice := range fieldChoices[at] {
+			for _, choice := range f.choices(at) {
 				if w := len(choice) + 3; x < 0 || x >= w {
 					x -= w
 				} else if choice != f.values[at] {
 					f.touched()
 					f.values[at] = choice
+					f.fixTLS()
 					break
 				}
 			}
@@ -378,7 +551,7 @@ func (f *form) fieldView(at field, nameW, w int) string {
 	if focused {
 		name, cursor = th.accent+bold+fit("▸ "+fieldNames[at], nameW)+reset, reverse+" "+reset
 	}
-	if choices := fieldChoices[at]; choices != nil {
+	if choices := f.choices(at); choices != nil {
 		if !slices.Contains(choices, v) { // an unknown value from the file
 			choices = append(slices.Clip(choices), safe(v, w/2))
 			v = choices[len(choices)-1]
@@ -420,6 +593,21 @@ func (f *form) fieldView(at field, nameW, w int) string {
 			}
 		case fPassword:
 			hint = "empty: the app asks at the connect"
+		case fAddress:
+			hint = "localhost:27017, or paste mongodb://… or mongodb+srv://…"
+		case fUserDB:
+			hint = "the database of the user; usually admin"
+		case fCA, fCert:
+			hint = "path of a .pem file"
+		case fSSH:
+			hint = "user@host:port"
+		case fSSHKey:
+			hint = "empty: the SSH agent and the usual keys"
+		case fProxy:
+			hint = "socks5://host:port or http://host:port"
+		}
+		if f.values[fDriver] == "mongodb" && (at == fUser || at == fDatabase) {
+			hint = "not necessary"
 		}
 	}
 	return name + v + cursor + dim + fit(hint, w) + reset

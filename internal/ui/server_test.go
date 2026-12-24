@@ -131,7 +131,7 @@ database = "ui_test"
 	shows(t, a, "Asha.")
 	kill()
 	run("SELECT 1")
-	if got := strings.Join(a.shown().resultsView(90, 10), "\n"); !strings.Contains(got, "Session restarted. Run the SQL again.") {
+	if got := strings.Join(a.shown().resultsView(90, 10, false), "\n"); !strings.Contains(got, "Session restarted. Run the SQL again.") {
 		t.Error(got)
 	}
 
@@ -144,7 +144,7 @@ database = "ui_test"
 	time.Sleep(200 * time.Millisecond)
 	send(a, "alt+x")
 	finish(t, a, c)
-	if got := strings.Join(a.shown().resultsView(90, 10), "\n"); !strings.Contains(got, "Cancelled. Session restarted. Open transaction is lost.") {
+	if got := strings.Join(a.shown().resultsView(90, 10, false), "\n"); !strings.Contains(got, "Cancelled. Session restarted. Open transaction is lost.") {
 		t.Error(got)
 	}
 	hides(t, a, "TX open", "Statement")

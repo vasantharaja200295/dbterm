@@ -19,6 +19,7 @@ type schemaPanel struct {
 	tables          []db.Table              // names only
 	toggled         map[string]bool         // nodes that are not in the default state
 	details         map[string]*tableDetail // by node key
+	mongo           bool                    // the tree has databases with collections
 }
 
 type tableDetail struct {
@@ -103,6 +104,30 @@ func (s *schemaPanel) rows() []node {
 		return open
 	}
 	for _, schema := range schemas {
+		if s.mongo {
+			if !header(0, schema, "s\x00"+schema, nodeSchema) {
+				continue
+			}
+			for i := range s.tables {
+				t := &s.tables[i]
+				if t.Schema != schema || t.Name == "" {
+					continue
+				}
+				kind, text := nodeTable, t.Name
+				if t.View {
+					kind = nodeView
+				}
+				if t.Rows >= 0 {
+					text += "  " + shortCount(t.Rows)
+				}
+				key := tableKey(*t)
+				rows = append(rows, node{1, text, key, s.toggled[key], t, kind})
+				if s.toggled[key] {
+					rows = append(rows, s.detailRows(2, key)...)
+				}
+			}
+			continue
+		}
 		depth := 0
 		if schema != "" { // only PostgreSQL has a schema level
 			if !header(0, schema, "s\x00"+schema, nodeSchema) {
@@ -158,7 +183,7 @@ func (s *schemaPanel) detailRows(depth int, key string) []node {
 		if c.PK > 0 {
 			text, kind = text+" pk", nodeKey
 		}
-		if !c.Nullable {
+		if !c.Nullable && !s.mongo {
 			text += " not null"
 		}
 		add(depth, text, kind)
@@ -186,7 +211,7 @@ func (s *schemaPanel) detailRows(depth int, key string) []node {
 // stays on the screen until the new one is there.
 func (a *App) loadTables(conn string) tea.Cmd {
 	s := &a.conns[conn].schema
-	d, ctx, req := a.conns[conn].db, a.ctx, a.next()
+	d, ctx, req := a.conns[conn].source(), a.ctx, a.next()
 	s.req, s.loading, s.err = req, true, ""
 	return func() tea.Msg {
 		tables, err := d.Tables(ctx)
@@ -213,6 +238,9 @@ func (a *App) tablesLoaded(m tablesMsg) tea.Cmd {
 		if before[i].key != "" {
 			at = i
 		}
+	}
+	if s.mongo = c.mg != nil; s.mongo && !s.loaded {
+		a.closeDatabases(s, m.tables, c.mg.Home())
 	}
 	s.tables, s.loaded = m.tables, true
 	rows := s.rows()
@@ -261,7 +289,7 @@ func (a *App) loadDetail(conn, key, schema, name string) tea.Cmd {
 	if s.details == nil {
 		s.details = map[string]*tableDetail{}
 	}
-	d, ctx, req := a.conns[conn].db, a.ctx, a.next()
+	d, ctx, req := a.conns[conn].source(), a.ctx, a.next()
 	s.details[key] = &tableDetail{req: req, loading: true}
 	return func() tea.Msg {
 		t, err := d.Table(ctx, schema, name)
@@ -320,7 +348,7 @@ func (a *App) schemaKey(k string) tea.Cmd {
 		switch c := a.view(); {
 		case c.schema.loading:
 			return nil
-		case c.db == nil:
+		case c.source() == nil:
 			a.msg = "The connection is not open"
 			return nil
 		}
@@ -351,9 +379,20 @@ func (a *App) schemaKey(k string) tea.Cmd {
 	rows := s.rows()
 	s.key(k, len(rows), a.areas().schema.h)
 	if len(rows) == 0 {
+		if s.mongo && k == "n" {
+			a.askNewCollection(name, "")
+		}
 		return nil
 	}
 	n := rows[s.cursor]
+	if k == "m" {
+		return a.openDiagram(name, rows, s.cursor)
+	}
+	if s.mongo {
+		if cmd, done := a.mongoSchemaKey(name, k, rows, s.cursor); done {
+			return cmd
+		}
+	}
 	toggle := func() {
 		if s.toggled == nil {
 			s.toggled = map[string]bool{}
@@ -408,6 +447,8 @@ func (c shownConn) schemaView(w, h int, focused bool) []string {
 		return wrap("Not connected.\nClick or press enter.", w, h)
 	case len(s.tables) == 0 && c.state.db != nil && c.state.db.TxOpen():
 		return wrap("No tables.\nA transaction is open. New tables show after COMMIT.", w, h)
+	case len(s.tables) == 0 && s.mongo:
+		return wrap("No collections yet.\nPress n to make one.", w, h)
 	case len(s.tables) == 0:
 		return wrap("No tables", w, h)
 	}
@@ -434,10 +475,10 @@ type structureMsg struct {
 // askStructure handles i: it reads the table, and then shows its structure.
 func (a *App) askStructure(conn, schema, name string) tea.Cmd {
 	s := a.conns[conn]
-	if s == nil || s.db == nil {
+	if s == nil || s.source() == nil {
 		return nil
 	}
-	d, ctx, input := s.db, a.ctx, a.inputs
+	d, ctx, input := s.source(), a.ctx, a.inputs
 	return func() tea.Msg {
 		t, err := d.Table(ctx, schema, name)
 		return structureMsg{conn, s, input, t, err}

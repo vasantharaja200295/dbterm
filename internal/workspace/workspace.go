@@ -30,6 +30,11 @@ type Connection struct {
 	Path     string `toml:"path,omitempty"`
 	TLS      string `toml:"tls,omitempty"`
 	ReadOnly bool   `toml:"read_only,omitempty"`
+	// These are only for MongoDB. URI has no login.
+	URI    string `toml:"uri,omitempty"`
+	SSH    string `toml:"ssh,omitempty"` // user@host:port
+	SSHKey string `toml:"ssh_key,omitempty"`
+	Proxy  string `toml:"proxy,omitempty"`
 }
 
 // Workspace is a folder with SQL files, and the connections. All workspaces
@@ -106,8 +111,10 @@ func (w *Workspace) check() error {
 			return fmt.Errorf("connection %d has no name", i+1)
 		case seen[c.Name]:
 			return fmt.Errorf("two connections have the name %q", c.Name)
-		case c.Driver != "postgres" && c.Driver != "mysql" && c.Driver != "sqlite":
+		case c.Driver != "postgres" && c.Driver != "mysql" && c.Driver != "sqlite" && c.Driver != "mongodb":
 			return fmt.Errorf("connection %q: unknown driver %q", c.Name, c.Driver)
+		case strings.Contains(c.URI, "@"):
+			return fmt.Errorf("connection %q: uri must not have a login. Write the name in user, and type the password in the app", c.Name)
 		}
 		seen[c.Name] = true
 	}
@@ -154,6 +161,18 @@ func (w *Workspace) Find(name string) (Connection, bool) {
 
 func isSQL(path string) bool { return strings.EqualFold(filepath.Ext(path), ".sql") }
 
+// IsScript tells if the file has text for the MongoDB shell.
+func IsScript(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".js" || ext == ".mongodb"
+}
+
+// clearly tells that the name of the file is only for MongoDB.
+func clearly(path string) bool {
+	path = strings.ToLower(path)
+	return strings.HasSuffix(path, ".mongodb") || strings.HasSuffix(path, ".mongodb.js") || strings.HasSuffix(path, ".mongo.js")
+}
+
 // SkipFolder tells if the app does not show the folder. path is relative to the
 // root, with "/". These folders have the files of programs, not of the user.
 func SkipFolder(path string) bool {
@@ -162,15 +181,17 @@ func SkipFolder(path string) bool {
 		strings.EqualFold(name, "AppData") || strings.EqualFold(path, "go/pkg") || strings.HasSuffix(strings.ToLower(path), "/go/pkg")
 }
 
-// SQLFiles returns the .sql files of the workspace, relative to the root, with
-// "/". It skips the folders of SkipFolder, and folders that it cannot read.
+// SQLFiles returns the .sql files and the MongoDB scripts of the workspace,
+// relative to the root, with "/". It skips the folders of SkipFolder, and
+// folders that it cannot read. Below a package.json, a .js file is a part of a
+// program, so it needs a name that is only for MongoDB.
 func (w *Workspace) SQLFiles() ([]string, error) {
 	// WalkDir on a DirFS follows a root that is a link or a junction.
 	return sqlFiles(w.Root, os.DirFS(w.Root))
 }
 
 func sqlFiles(root string, fsys fs.FS) ([]string, error) {
-	var files []string
+	var files, programs []string
 	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path != "." {
@@ -187,7 +208,10 @@ func sqlFiles(root string, fsys fs.FS) ([]string, error) {
 			}
 			return nil
 		}
-		if !isSQL(path) {
+		if d.Name() == "package.json" {
+			programs = append(programs, strings.TrimSuffix(path, d.Name()))
+		}
+		if !isSQL(path) && !IsScript(path) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -197,6 +221,9 @@ func sqlFiles(root string, fsys fs.FS) ([]string, error) {
 		}
 		files = append(files, path)
 		return nil
+	})
+	files = slices.DeleteFunc(files, func(path string) bool {
+		return IsScript(path) && !clearly(path) && slices.ContainsFunc(programs, func(dir string) bool { return strings.HasPrefix(path, dir) })
 	})
 	slices.Sort(files)
 	return files, err
@@ -216,7 +243,7 @@ func ResolveArg(arg string) (root, openFile, sqlitePath string, err error) {
 		return "", "", "", err
 	case info.IsDir():
 		return path, "", "", nil
-	case info.Mode().IsRegular() && isSQL(path):
+	case info.Mode().IsRegular() && (isSQL(path) || IsScript(path)):
 		return filepath.Dir(path), path, "", nil
 	case info.Mode().IsRegular():
 		ok, err := isSQLite(path)
@@ -231,7 +258,7 @@ func ResolveArg(arg string) (root, openFile, sqlitePath string, err error) {
 			return cwd, "", path, nil
 		}
 	}
-	return "", "", "", fmt.Errorf("%s is not a folder, a .sql file or a SQLite database", path)
+	return "", "", "", fmt.Errorf("%s is not a folder, a .sql or .js file, or a SQLite database", path)
 }
 
 func isSQLite(path string) (bool, error) {

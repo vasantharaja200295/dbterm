@@ -84,10 +84,8 @@ func (a *App) mouse(m tea.MouseMsg) tea.Cmd {
 // clickText moves the cursor in a text, and starts a selection. A double click
 // selects the word. r is the place of the text on the screen.
 func (a *App) clickText(t *tab, x, y int, r rect) {
-	if t.code {
-		r.x += gutterW
-		x -= gutterW
-	}
+	r.x += t.gutter()
+	x -= t.gutter()
 	t.shown = nil
 	t.ta.BeginSelection(x, y)
 	if a.click.double {

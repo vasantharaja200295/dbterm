@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -11,8 +12,10 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"dbterm/internal/db"
+	"dbterm/internal/mdb"
 	"dbterm/internal/sqltext"
 	"dbterm/internal/workspace"
 )
@@ -41,13 +44,23 @@ type exportJob struct {
 	info    []string // the connection and what is exported
 	session bool
 	write   func(ctx context.Context, w io.Writer, format string) (int64, error)
+
+	unit    string         // what the export counts; "" means row
+	formats []exportFormat // nil means CSV and JSON
+	fields  *exportFields  // the user can pick the fields; can be nil
 }
+
+type exportFormat struct{ label, format, ext string }
+
+// exportFields are the names that the user wants. No names means all.
+type exportFields struct{ known, names []string }
 
 // exportedMsg is the end of an export.
 type exportedMsg struct {
 	conn  string
 	state *connState
 	path  string
+	unit  string
 	rows  int64
 	err   error
 }
@@ -57,6 +70,24 @@ type exportedMsg struct {
 func (a *App) exportJob(c shownConn) (exportJob, bool) {
 	s, res := c.state, c.state.grid.res
 	table := s.table.name != ""
+	if s.docs != nil && !table && len(s.docs.docs) > 0 && res.Err == nil {
+		docs := s.docs.docs
+		j := exportJob{conn: c.Name, state: s, name: "result", unit: "document", formats: docFormats, info: []string{"Export: " + count(len(docs), "document") + " of the result"}}
+		if res.More {
+			j.info = append(j.info, "The result has more documents. Open the collection to export all of them.")
+		}
+		j.write = func(ctx context.Context, w io.Writer, format string) (int64, error) {
+			return mdb.WriteDocs(w, format, nil, func(f func(bson.D) error) error {
+				for _, d := range docs {
+					if err := errors.Join(ctx.Err(), f(d)); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		return j, true
+	}
 	if len(res.Columns) == 0 || !table && (s.run == nil || s.run.at < 0 || !res.HasRows || res.Err != nil) {
 		return exportJob{}, false
 	}
@@ -146,13 +177,50 @@ func (a *App) askExport() {
 		a.note("There is nothing to export")
 		return
 	}
-	formats := []string{"csv", "json"}
-	a.dialog = &dialog{title: "Export", question: strings.Join(j.info, "\n") + "\nFormat:",
-		items: []string{"CSV", "JSON"},
-		pick: func(i int) tea.Cmd {
-			a.askPath(j, formats[i], j.name+"."+formats[i])
+	a.askFormat(j)
+}
+
+// askFormat asks for the format of an export, then for the fields if the user
+// can pick them, and then for the path.
+func (a *App) askFormat(j exportJob) {
+	if j.state.export != nil {
+		a.note(exportingText)
+		return
+	}
+	formats := j.formats
+	if formats == nil {
+		formats = []exportFormat{{"CSV", "csv", "csv"}, {"JSON", "json", "json"}}
+	}
+	d := &dialog{title: "Export", question: strings.Join(j.info, "\n") + "\nFormat:"}
+	for _, f := range formats {
+		d.items = append(d.items, f.label)
+	}
+	d.pick = func(i int) tea.Cmd {
+		f := formats[i]
+		path := func() { a.askPath(j, f.format, j.name+"."+f.ext) }
+		if j.fields == nil {
+			path()
+			return nil
+		}
+		a.dialog = &dialog{title: "Export", question: "Fields:", items: []string{"All fields", "Pick the fields"}, pick: func(i int) tea.Cmd {
+			if i == 0 {
+				path()
+				return nil
+			}
+			a.askText("Export", "Fields, with a comma between them. A field in a document is a.b", strings.Join(j.fields.known, ", "), func(value string) tea.Cmd {
+				for name := range strings.SplitSeq(value, ",") {
+					if name = strings.TrimSpace(name); name != "" {
+						j.fields.names = append(j.fields.names, name)
+					}
+				}
+				path()
+				return nil
+			})
 			return nil
 		}}
+		return nil
+	}
+	a.dialog = d
 }
 
 func (a *App) askPath(j exportJob, format, path string) {
@@ -238,7 +306,7 @@ func (a *App) startExport(j exportJob, format, path string, replace bool) tea.Cm
 	return func() tea.Msg {
 		defer a.writes.Done()
 		defer cancel()
-		m := exportedMsg{conn: j.conn, state: s, path: path}
+		m := exportedMsg{conn: j.conn, state: s, path: path, unit: cmp.Or(j.unit, "row")}
 		// The file can have private data, so only the user can read it.
 		m.err = workspace.Replace(path, 0o600, func(w io.Writer) (err error) {
 			if m.rows, err = j.write(ctx, w, format); err != nil {
@@ -265,7 +333,7 @@ func (a *App) exported(m exportedMsg) {
 	var onLink *os.LinkError
 	switch {
 	case m.err == nil:
-		a.note(where + "Exported " + count(int(m.rows), "row") + " to " + cutLeft(cleanCell(m.path), max(a.width-40, 20)))
+		a.note(where + "Exported " + count(int(m.rows), m.unit) + " to " + cutLeft(cleanCell(m.path), max(a.width-40, 20)))
 	case errors.Is(m.err, context.Canceled):
 		text := "Export cancelled. No file is written."
 		// The rest tells about a lost session or about changed data.

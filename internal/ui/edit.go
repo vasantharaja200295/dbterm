@@ -110,6 +110,8 @@ func (a *App) editKey(k string) tea.Cmd {
 func (a *App) prepare(c shownConn, k string) (cmd tea.Cmd, why string) {
 	s, res := c.state, &c.state.grid.res
 	switch {
+	case s.mg != nil:
+		return nil, "open the collection from the Schema panel to edit documents"
 	case c.ReadOnly:
 		return nil, "the connection is read-only"
 	case s.table.name != "" && len(res.Columns) == 0 || s.table.name == "" && (s.run == nil || s.run.at < 0):
@@ -236,6 +238,12 @@ type cellEdit struct {
 	known  bool              // false: the cell of a new row has no value yet
 	accept func(text string) // runs only for a new value
 	note   string
+
+	// For a text with more than one line: save gets the text at ctrl+s. If it
+	// returns a reason, the editor stays open and shows it.
+	save func(text string) (cmd tea.Cmd, why string)
+	head string    // tells what the text is
+	pane *collPane // the names for the autocomplete list are from this; can be nil
 }
 
 // newCellEdit returns the editor, or tells why it cannot keep the text exact.
@@ -269,13 +277,20 @@ func (e *cellEdit) changed() bool {
 	return e.tab.Text() != e.old.Text || (e.old.Null || !e.known) && len(e.tab.undo) > 0
 }
 
-func (e *cellEdit) oneLine() bool { return e.tab.ta.LineCount() == 1 }
+func (e *cellEdit) oneLine() bool { return e.save == nil && e.tab.ta.LineCount() == 1 }
 
 func (a *App) cellKey(e *cellEdit, m tea.KeyPressMsg) (cmd tea.Cmd) {
 	k := m.String()
 	switch {
 	case k == "esc" || k == "ctrl+q":
 		a.dialog = nil
+	case k == "ctrl+space":
+		return a.openComplete()
+	case k == "ctrl+s" && e.save != nil:
+		d := a.dialog
+		if cmd, e.note = e.save(e.tab.Text()); e.note == "" && a.dialog == d {
+			a.dialog = nil
+		}
 	case k == "ctrl+s" || k == "enter" && e.oneLine():
 		a.dialog = nil
 		if e.changed() {
@@ -283,6 +298,9 @@ func (a *App) cellKey(e *cellEdit, m tea.KeyPressMsg) (cmd tea.Cmd) {
 		}
 	default:
 		cmd, e.note = e.tab.key(m)
+		if e.save != nil {
+			cmd = tea.Batch(cmd, a.autoComplete(m))
+		}
 	}
 	return cmd
 }
@@ -295,8 +313,9 @@ func (e *cellEdit) resize(width, height int) {
 // always different.
 func (e *cellEdit) draw(c *canvas) {
 	w := c.w
-	state := ""
+	state := e.head
 	switch changed := e.changed(); {
+	case e.save != nil:
 	case changed && e.tab.Text() == "":
 		state = "The new value is an empty string"
 	case changed:
@@ -316,9 +335,14 @@ func (e *cellEdit) draw(c *canvas) {
 		c.a.clickText(e.tab, x, y, rect{at.x - x, at.y - y, w, h})
 		return nil
 	}, func(by int) tea.Cmd { e.tab.scroll(by); return nil })
+	c.text = rect{0, len(c.lines), w, h}
 	c.add(e.tab.view(w, true)...)
 	c.blank()
-	c.add(fit(e.note, w))
+	if e.save != nil {
+		c.add(pad(wrap(e.note, w, 3), w, 3)...)
+	} else {
+		c.add(fit(e.note, w))
+	}
 	hs := []hint{{"enter", "Accept"}, {"esc", "Cancel"}}
 	if !e.oneLine() {
 		hs = []hint{{"ctrl+s", "Accept"}, {"enter", "New line"}, {"esc", "Cancel"}}

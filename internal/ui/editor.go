@@ -60,6 +60,8 @@ type tab struct {
 	temp    bool   // there is no file yet; the first save asks for the name
 	code    bool   // SQL with line numbers and colors, not the value of a cell
 	dialect sqltext.Dialect
+	pane    pane // the tab shows this and has no text; else nil
+	bare    bool // no line numbers
 
 	// The classes of the text for the colors.
 	classText    string
@@ -489,11 +491,17 @@ func (t *tab) cut() (tea.Cmd, string) {
 	return copyText(s), ""
 }
 
+// gutter is the width of the line numbers.
+func (t *tab) gutter() int {
+	if t.code && !t.bare {
+		return gutterW
+	}
+	return 0
+}
+
 func (t *tab) resize(w, h int) {
 	t.shown, t.size = nil, [2]int{w, h}
-	if t.code {
-		w -= gutterW
-	}
+	w -= t.gutter()
 	t.ta.SetWidth(w)
 	t.ta.SetHeight(h)
 	t.ta, _ = t.ta.Update(nil) // scroll to the cursor
@@ -678,7 +686,7 @@ type rowPart struct {
 func (t *tab) row(p rowPart) string {
 	var b strings.Builder
 	w := p.w
-	if t.code {
+	if t.gutter() > 0 {
 		style := th.lineNo
 		if p.current {
 			style = th.lineNoOn
@@ -689,7 +697,7 @@ func (t *tab) row(p rowPart) string {
 	at := p.offset
 	at += len(toText(string(p.line[:p.from])))
 	base := ""
-	if p.current && t.code {
+	if p.current && t.gutter() > 0 {
 		base = th.current
 	}
 	last, used := "", 0
@@ -824,7 +832,7 @@ func (a *App) opened(m openedMsg) {
 		}
 		t.connKey = a.choiceKey(t.file.Path)
 		// An empty temporary tab was only a place to type.
-		a.tabs = slices.DeleteFunc(a.tabs, func(t *tab) bool { return t.temp && t.Text() == "" && len(t.undo) == 0 })
+		a.tabs = slices.DeleteFunc(a.tabs, func(t *tab) bool { return t.temp && t.pane == nil && t.Text() == "" && len(t.undo) == 0 })
 		a.active = max(min(a.active, len(a.tabs)-1), 0)
 		a.tabs = append(a.tabs, t)
 		i = len(a.tabs) - 1
@@ -868,7 +876,7 @@ func (a *App) resize() {
 	if a.width == 0 || a.small() {
 		return
 	}
-	if r, t := a.areas().text, a.tab(); t != nil && t.size != [2]int{r.w, r.h} {
+	if r, t := a.areas().text, a.tab(); t != nil && t.pane == nil && t.size != [2]int{r.w, r.h} {
 		t.resize(r.w, r.h)
 	}
 	if a.dialog != nil && a.dialog.edit != nil {
@@ -878,6 +886,9 @@ func (a *App) resize() {
 
 // label returns the name of tab i. Two files with the same name get their path.
 func (a *App) label(i int) string {
+	if p := a.tabs[i].pane; p != nil {
+		return cleanCell(p.name())
+	}
 	path := a.tabs[i].file.Path
 	name := filepath.Base(path)
 	for j, t := range a.tabs {
@@ -924,6 +935,9 @@ func (a *App) editorKey(m tea.KeyPressMsg) tea.Cmd {
 // save writes the tab to its file. It runs in Update, because Write changes the
 // File.
 func (a *App) save(t *tab, force bool) tea.Cmd {
+	if t.pane != nil {
+		return t.pane.key(a, keyPress("ctrl+s"), false)
+	}
 	if t.temp {
 		a.askName(t, "", "")
 		return nil
@@ -943,6 +957,10 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 }
 
 func (a *App) closeTab(t *tab) {
+	if t.pane != nil {
+		t.pane.close()
+		delete(a.choices, t.connKey)
+	}
 	if i := slices.Index(a.tabs, t); i >= 0 {
 		a.tabs = slices.Delete(a.tabs, i, i+1)
 		if a.active > i || a.active == len(a.tabs) {
@@ -999,6 +1017,11 @@ func (a *App) quitReasons() []string {
 		}
 		if s.running() {
 			active = append(active, name)
+		}
+	}
+	for _, t := range a.tabs {
+		if p, ok := t.pane.(*collPane); ok && p.imp != nil {
+			out = append(out, "The import into "+p.ns()+" will stop.")
 		}
 	}
 	if len(writes) > 0 {
@@ -1105,12 +1128,18 @@ func (a *App) checkFolders(name string) string {
 // saveAs gives a temporary tab its file, and saves it.
 func (a *App) saveAs(t *tab, value string) tea.Cmd {
 	name := strings.TrimSpace(value)
-	if name != "" && !strings.EqualFold(filepath.Ext(name), ".sql") {
-		name += ".sql"
+	ext := ".sql"
+	if c, _ := a.lookup(a.choices[t.connKey]); c.Driver == "mongodb" {
+		ext = ".js"
+	} else if d, _ := a.lookup(a.standard()); a.choices[t.connKey] == "" && d.Driver == "mongodb" {
+		ext = ".js"
+	}
+	if name != "" && !strings.EqualFold(filepath.Ext(name), ".sql") && !workspace.IsScript(name) {
+		name += ext
 	}
 	note := ""
 	switch {
-	case name == "" || strings.EqualFold(filepath.Base(name), ".sql") || cleanCell(name) != name:
+	case name == "" || filepath.Ext(name) == filepath.Base(name) || cleanCell(name) != name:
 		note = "Give a file name."
 	case !filepath.IsLocal(name):
 		note = "The path is outside the workspace."

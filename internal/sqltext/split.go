@@ -10,6 +10,7 @@ const (
 	SQLite Dialect = iota
 	Postgres
 	MySQL
+	Mongo // JavaScript for the MongoDB shell; the functions here do not read it
 )
 
 // Statement is one SQL statement in a source text.
