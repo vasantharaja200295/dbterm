@@ -956,6 +956,28 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 	return nil
 }
 
+// saveFiles saves the changed files, and keeps the temporary tabs. It never
+// replaces a file that a different program changed: the text stays in the tab.
+func (a *App) saveFiles() {
+	for _, t := range a.tabs {
+		if t.pane != nil || t.temp || !t.Dirty() {
+			continue
+		}
+		name := cleanCell(head(filepath.Base(t.file.Path), 60))
+		switch err := t.file.Write(t.Text(), false); {
+		case errors.Is(err, workspace.ErrChanged):
+			a.note(name + " is not saved: it changed on disk")
+		case err != nil:
+			a.note(name + " is not saved: " + reason(err))
+		default:
+			a.note("Saved " + name)
+		}
+	}
+	if err := a.saveState(); err != nil {
+		a.note("Cannot save the state: " + reason(err))
+	}
+}
+
 func (a *App) closeTab(t *tab) {
 	if t.pane != nil {
 		t.pane.close()

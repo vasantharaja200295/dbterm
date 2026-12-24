@@ -89,7 +89,7 @@ If the connection has no stored password, the app waits for your click or `enter
 
 If a connect fails, a short message shows at the top right. Press `i` in the Schema panel or on the home screen for the full error.
 
-`f9`, or `x` in the connection list, disconnects. The app then connects again only when you ask for it.
+`f9`, or `x` in the connection list, disconnects. The app saves your files and shows the start screen. It then connects again only when you ask for it.
 
 ## Workspaces and connections
 

@@ -534,6 +534,8 @@ func TestMongoTree(t *testing.T) {
 	}
 	goColl(t, a, "a")
 	send(a, "f9")
+	shows(t, a, "Choose a connection")
+	send(a, "esc")
 	shows(t, a, "Not connected")
 	send(a, "alt+4", "enter")
 	shows(t, a, "1–1 of 1")

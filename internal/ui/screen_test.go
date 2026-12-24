@@ -528,7 +528,9 @@ func TestDisconnect(t *testing.T) {
 	shows(t, a, "log")
 	first := a.view().db
 	send(a, "f9")
-	shows(t, a, "Not connected", "Disconnected from local")
+	shows(t, a, "Choose a connection", "Disconnected from local")
+	send(a, "esc")
+	shows(t, a, "Not connected")
 	if _, err := first.Tables(t.Context()); err == nil {
 		t.Error("the database is open")
 	}
@@ -555,7 +557,7 @@ func TestDisconnect(t *testing.T) {
 	if a.conns["local"] != nil || logged(t, a, "local") != "" {
 		t.Error("yes")
 	}
-	send(a, "alt+1", "enter")
+	send(a, "enter") // the welcome page connects again
 	shows(t, a, "log")
 
 	// The button in the panel.
@@ -564,6 +566,37 @@ func TestDisconnect(t *testing.T) {
 	if a.conns["local"] != nil {
 		t.Error("the button", screen(a))
 	}
+}
+
+// A disconnect saves the files and shows the welcome page.
+func TestDisconnectSaves(t *testing.T) {
+	root := folder(t, map[string]string{"a.sql": "1", "b.sql": "2", "c.sql": "3"})
+	a := New(load(t, root), "", "", nil)
+	a.Auto = true
+	settle(a, a.Init())
+	_, cmd := a.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	settle(a, cmd)
+	t.Cleanup(func() { a.dialog = nil; send(a, "ctrl+q") })
+	path := func(name string) string { return filepath.Join(root, name) }
+	openTabs(a, "a.sql", "b.sql", "c.sql")
+	tab := func(name string) *tab { return a.tabs[a.findTab(path(name))] }
+	tab("a.sql").SetText("SELECT 1")
+	tab("b.sql").SetText("SELECT 2")
+	write(t, path("b.sql"), "other") // a different program changes it
+	send(a, "ctrl+n")
+	a.tab().SetText("SELECT 4")
+	n := len(a.tabs)
+	send(a, "f9")
+	shows(t, a, "Choose a connection", "Disconnected from local", "b.sql is not saved")
+	if disk(t, path("a.sql")) != "SELECT 1" || disk(t, path("b.sql")) != "other" || disk(t, path("c.sql")) != "3" {
+		t.Error("the files are wrong")
+	}
+	send(a, "enter")
+	if a.home != nil || a.view().db == nil || len(a.tabs) != n || tab("b.sql").Text() != "SELECT 2" || a.tab().Text() != "SELECT 4" {
+		t.Error("the tabs are wrong", screen(a))
+	}
+	a.tab().SetText("") // the quit asks nothing now
+	tab("b.sql").SetText("2")
 }
 
 func TestDisconnectBusy(t *testing.T) {

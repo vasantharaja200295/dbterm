@@ -108,6 +108,7 @@ func (a *App) askConn() {
 }
 
 // askDisconnect closes a connection. It asks first if the user loses something.
+// If it is the current one, the app saves the files and shows the home screen.
 func (a *App) askDisconnect(name string) tea.Cmd {
 	s := a.conns[name]
 	switch {
@@ -127,6 +128,10 @@ func (a *App) askDisconnect(name string) tea.Cmd {
 			a.off = map[string]bool{}
 		}
 		a.off[name] = true
+		if name == a.current() {
+			a.saveFiles()
+			a.goHome()
+		}
 		a.note("Disconnected from " + head(name, 30))
 		return a.replaced(name, c)
 	}
