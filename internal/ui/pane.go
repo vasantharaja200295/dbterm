@@ -58,7 +58,6 @@ func (a *App) openPane(p pane) (open bool) {
 	}
 	t := a.tempTab("\x00" + conn + "\x00" + id) // never the name of a file
 	t.pane = p
-	a.choose(t.connKey, conn)
 	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, resultsID
 	return true
@@ -101,6 +100,15 @@ func (a *App) paneKey(p pane, m tea.KeyPressMsg) tea.Cmd {
 		cmd = tea.Batch(cmd, a.autoComplete(m))
 	}
 	return cmd
+}
+
+// textConn returns the connection for the names in the text of textTab.
+func (a *App) textConn() string {
+	if p := a.pane(); p != nil {
+		conn, _ := p.of()
+		return conn
+	}
+	return a.current()
 }
 
 // textTab returns the text that gets the typed letters, or nil.

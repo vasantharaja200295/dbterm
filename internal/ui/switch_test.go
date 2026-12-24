@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"dbterm/internal/sqltext"
 	"dbterm/internal/workspace"
 )
 
@@ -55,17 +56,33 @@ func TestSwitchToMongo(t *testing.T) {
 	send(a, "ctrl+r")
 	shows(t, a, "1 document")
 
-	// The way back, and MongoDB again, from the list. The script stays on m.
+	// No tab changes the connection, and an SQL file only shows its text.
+	openTabs(a, "q.sql")
+	shows(t, a, "SELECT 1", "m (mongodb)", "ui_switch")
+	for range a.tabs {
+		send(a, "ctrl+pgdown")
+		if a.current() != "m" {
+			t.Fatal("a tab moved the app to", a.current())
+		}
+	}
+	a.active = a.findTab(filepath.Join(a.w.Root, "q.sql"))
+	send(a, "alt+3", "ctrl+r")
+	shows(t, a, "does not run on MongoDB")
+
 	pickList(t, a, "sql")
-	if a.current() != "sql" || a.tab().Text() != "" {
-		t.Error(a.current(), a.tab().Text())
+	shows(t, a, "sql (sqlite)", "users", "SELECT 1")
+	send(a, "ctrl+r")
+	shows(t, a, "1 row")
+	for i, x := range a.tabs { // the tab of the databases stays open
+		if x.pane != nil {
+			a.active = i
+		}
 	}
-	shows(t, a, "users")
-	send(a, "ctrl+n")
-	if a.current() != "sql" {
-		t.Error("the new tab moved to", a.current())
+	shows(t, a, "Databases", "│ a", "sql (sqlite)", "users")
+	pickList(t, a, "sql")
+	if a.pane() != nil {
+		t.Error("the pick of SQL shows MongoDB")
 	}
-	typeText(a, "SELECT 5")
 	pickList(t, a, "m")
 	if _, ok := a.pane().(*dbsPane); !ok {
 		t.Error("the list does not show the databases\n", screen(a))
@@ -74,9 +91,6 @@ func TestSwitchToMongo(t *testing.T) {
 	for _, x := range a.tabs {
 		if x.pane != nil {
 			n++
-		}
-		if name, _ := a.connFor(x); x.Text() == "SELECT 5" && name != "sql" || x.Text() == "db.a.find()" && name != "m" {
-			t.Errorf("%q has the connection %s", x.Text(), name)
 		}
 	}
 	if n != 1 {
@@ -111,24 +125,28 @@ func TestDatabasesPane(t *testing.T) {
 	}
 }
 
-func TestFilesPickConnection(t *testing.T) {
+// A file has the colors and the names of its own language.
+func TestFileLanguage(t *testing.T) {
 	a := twoApp(t, `db.a.insertOne({ _id: 1 })`)
-	send(a, "alt+0")
-	pickHome(t, a, "m")
-	openTabs(a, "s.js") // the default is SQL, so the script takes the current one
-	if a.current() != "m" {
-		t.Error(a.current())
+	openTabs(a, "s.js")
+	screen(a)
+	if a.current() != "sql" || a.tab().dialect != sqltext.Mongo {
+		t.Error(a.current(), a.tab().dialect)
+	}
+	pickList(t, a, "m")
+	if a.pane() != nil {
+		t.Error("the script is hidden")
 	}
 	openTabs(a, "q.sql")
-	if a.current() != "sql" {
-		t.Error(a.current())
+	screen(a)
+	if a.current() != "m" || a.tab().dialect == sqltext.Mongo {
+		t.Error(a.current(), a.tab().dialect)
 	}
-	pickList(t, a, "m") // SQL cannot run there
-	if name, _ := a.connFor(a.tabs[a.findTab(filepath.Join(a.w.Root, "q.sql"))]); name != "sql" {
-		t.Error("the SQL file moved to", name)
-	}
-	if a.current() != "m" {
-		t.Error(a.current())
+	a.tab().SetText("sel")
+	a.tab().GoTo(1)
+	send(a, "end", "ctrl+space")
+	if a.comp == nil || a.comp.items[0].text != "SELECT" {
+		t.Error("no SQL words in an SQL file")
 	}
 }
 

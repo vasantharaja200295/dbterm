@@ -48,7 +48,6 @@ type snapshot struct {
 type tab struct {
 	ta         textarea.Model
 	file       *workspace.File
-	connKey    string // the key in App.choices
 	id         string // of a temporary tab, in the saved state
 	undo, redo []snapshot
 
@@ -830,14 +829,6 @@ func (a *App) opened(m openedMsg) {
 			a.note("No edit: " + block + ". Press r in Files to run it.")
 			return
 		}
-		t.connKey = a.choiceKey(t.file.Path)
-		// A script cannot run on a default connection for SQL. It takes the
-		// current one, if that fits.
-		if c, _ := a.lookup(a.standard()); a.choices[t.connKey] == "" && wrongFile(c, t.file.Path) != "" {
-			if now, ok := a.lookup(a.current()); ok && wrongFile(now, t.file.Path) == "" {
-				a.choose(t.connKey, now.Name)
-			}
-		}
 		// An empty temporary tab was only a place to type.
 		a.tabs = slices.DeleteFunc(a.tabs, func(t *tab) bool { return t.temp && t.pane == nil && t.Text() == "" && len(t.undo) == 0 })
 		a.active = max(min(a.active, len(a.tabs)-1), 0)
@@ -871,7 +862,6 @@ func (a *App) readAgain(i int, f *workspace.File) {
 		a.note(changed + ". The tab stays, because " + block + ".")
 		return
 	}
-	t.connKey = old.connKey
 	t.GoTo(old.ta.Line() + 1)
 	a.tabs[i] = t
 	a.resize()
@@ -966,7 +956,6 @@ func (a *App) save(t *tab, force bool) tea.Cmd {
 func (a *App) closeTab(t *tab) {
 	if t.pane != nil {
 		t.pane.close()
-		delete(a.choices, t.connKey)
 	}
 	if i := slices.Index(a.tabs, t); i >= 0 {
 		a.tabs = slices.Delete(a.tabs, i, i+1)
@@ -1069,7 +1058,7 @@ func (a *App) askQuit() tea.Cmd {
 // in all workspaces and it is never the path of a file that the app shows.
 func (a *App) tempTab(name string) *tab {
 	t := newTab(workspace.NewFile(name))
-	t.temp, t.code, t.connKey, t.id = true, true, name, rand.Text()
+	t.temp, t.code, t.id = true, true, rand.Text()
 	return t
 }
 
@@ -1084,12 +1073,7 @@ func (a *App) tempName(name string) string {
 // newTemp opens a new temporary tab. The user can run SQL in it, and give it a
 // name with a save.
 func (a *App) newTemp() {
-	conn := a.current()
 	t := a.tempTab(a.tempName("untitled-1"))
-	delete(a.choices, t.connKey)            // of an old tab with this name
-	if conn != "" && conn != a.standard() { // the user stays on the connection
-		a.choose(t.connKey, conn)
-	}
 	a.tabs = append(a.tabs, t)
 	a.active, a.focus = len(a.tabs)-1, editorID
 	a.resize()
@@ -1140,9 +1124,7 @@ func (a *App) checkFolders(name string) string {
 func (a *App) saveAs(t *tab, value string) tea.Cmd {
 	name := strings.TrimSpace(value)
 	ext := ".sql"
-	if c, _ := a.lookup(a.choices[t.connKey]); c.Driver == "mongodb" {
-		ext = ".js"
-	} else if d, _ := a.lookup(a.standard()); a.choices[t.connKey] == "" && d.Driver == "mongodb" {
+	if c, _ := a.lookup(a.current()); c.Driver == "mongodb" {
 		ext = ".js"
 	}
 	if name != "" && !strings.EqualFold(filepath.Ext(name), ".sql") && !workspace.IsScript(name) {
@@ -1173,11 +1155,5 @@ func (a *App) saveAs(t *tab, value string) tea.Cmd {
 		return nil
 	}
 	t.file, t.temp = workspace.NewFile(path), false
-	key := a.choiceKey(path)
-	if name, ok := a.choices[t.connKey]; ok { // the connection stays
-		a.choices[key] = name
-		delete(a.choices, t.connKey)
-	}
-	t.connKey = key
 	return a.save(t, false)
 }

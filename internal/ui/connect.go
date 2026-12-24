@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,30 +16,9 @@ import (
 	"dbterm/internal/workspace"
 )
 
-// connFor returns the connection of the tab: the @conn comment, then the
-// choice of the user, then the default. t can be nil. The name is "" if there
-// is no connection, or with an error.
-func (a *App) connFor(t *tab) (string, error) {
-	if t == nil {
-		return a.known(cmp.Or(a.picked, a.standard()))
-	}
-	return a.connOf(t.connKey, t.Text())
-}
-
-// connOf is connFor for the text of a file. key comes from choiceKey.
-func (a *App) connOf(key, text string) (string, error) {
-	name, err := sqltext.ConnName(text)
-	if err != nil {
-		return "", err
-	}
-	if name != "" {
-		if _, ok := a.lookup(name); !ok {
-			return "", fmt.Errorf("@conn names the unknown connection %q", name)
-		}
-		return name, nil
-	}
-	return a.known(cmp.Or(a.choices[key], a.standard()))
-}
+// connection returns the connection of the app. The name is "" if there is no
+// connection, or with an error.
+func (a *App) connection() (string, error) { return a.known(cmp.Or(a.picked, a.standard())) }
 
 func (a *App) known(name string) (string, error) {
 	if _, ok := a.lookup(name); name != "" && !ok {
@@ -59,55 +36,15 @@ func (a *App) standard() string {
 	return cmp.Or(a.local, a.w.Default)
 }
 
-// choiceKey returns the key of the file in a.choices. One file can have two
-// paths, for example with a different letter case.
-func (a *App) choiceKey(path string) string {
-	path = filepath.Clean(path)
-	if _, ok := a.choices[path]; ok {
-		return path
-	}
-	if info, err := os.Stat(path); err == nil {
-		for key := range a.choices {
-			if other, err := os.Stat(key); err == nil && os.SameFile(info, other) {
-				return key
-			}
-		}
-	}
-	return path
-}
-
-// askConn handles ctrl+t: it shows the connection list for the active tab.
+// askConn handles ctrl+t: it lets the user pick the connection of the app.
 func (a *App) askConn() {
-	t := a.tab()
-	if t == nil {
-		a.listConns("", "")
-		return
-	}
-	fixed := ""
-	name, err := sqltext.ConnName(t.Text())
-	if err != nil {
-		fixed = err.Error()
-	} else if name != "" {
-		fixed = "This file uses @conn " + name + ". A different connection opens in its own tab."
-	}
-	// The user can still add and edit connections in the list.
-	a.listConns(t.connKey, fixed)
-}
-
-// listConns lets the user pick the connection of the file with the key, or of
-// the app without a tab if key is "". If fixed is set, a pick shows this text
-// and changes nothing.
-func (a *App) listConns(key, fixed string) {
 	all := a.w.Connections
 	if a.temp != nil {
 		all = append([]workspace.Connection{*a.temp}, all...)
 	}
 	question := "Use this connection:"
-	switch {
-	case len(all) == 0:
+	if len(all) == 0 {
 		question = "There are no connections yet."
-	case fixed != "":
-		question = fixed
 	}
 	d := &dialog{title: "Connections", question: question,
 		hints: []hint{{"a", "New"}, {"enter", "Use"}, {"e", "Edit"}, {"d", "Delete"}, {"x", "Disconnect"}, {"esc", "Close"}}}
@@ -126,13 +63,8 @@ func (a *App) listConns(key, fixed string) {
 	}
 	d.pick = func(i int) tea.Cmd {
 		a.picked = all[i].Name
-		var show tea.Cmd
-		if t := a.tab(); t != nil && key == t.connKey && (fixed != "" || t.pane != nil || all[i].Driver == "mongodb" && t.temp && t.Text() == "" || wrongText(all[i], a, t)) {
-			show = a.showConn(a.picked) // the text of this tab stays on its connection
-		} else if key != "" {
-			a.choose(key, a.picked)
-		}
-		if a.Auto && a.current() == a.picked { // the user asked for it, so it can ask for a password
+		show := a.showConn(a.picked)
+		if a.Auto { // the user asked for it, so it can ask for a password
 			_, cmd := a.conn(a.picked)
 			return tea.Batch(show, cmd)
 		}
@@ -175,13 +107,6 @@ func (a *App) listConns(key, fixed string) {
 	a.dialog = d
 }
 
-// wrongText tells if the text of the tab is for the other kind of database.
-func wrongText(to workspace.Connection, a *App, t *tab) bool {
-	name, _ := a.connFor(t)
-	from, ok := a.lookup(name)
-	return ok && t.Text() != "" && (from.Driver == "mongodb") != (to.Driver == "mongodb") || wrongFile(to, t.file.Path) != ""
-}
-
 // askDisconnect closes a connection. It asks first if the user loses something.
 func (a *App) askDisconnect(name string) tea.Cmd {
 	s := a.conns[name]
@@ -219,21 +144,32 @@ func (a *App) askDisconnect(name string) tea.Cmd {
 	return nil
 }
 
-// target returns the connection for a run of the text. If there is none, it
-// tells the user, or shows the connection list.
-func (a *App) target(key, text string) (workspace.Connection, bool) {
-	name, err := a.connOf(key, text)
+// target returns the connection for a run. If there is none, it tells the user,
+// or shows the connection list.
+func (a *App) target() (workspace.Connection, bool) {
+	name, err := a.connection()
 	switch {
 	case err != nil:
 		a.note(err.Error())
 	case name == "" && len(a.w.Connections) == 0:
 		a.note("There are no connections. Press ctrl+t to add one.")
 	case name == "":
-		a.listConns(key, "")
+		a.askConn()
 	default:
 		return a.lookup(name)
 	}
 	return workspace.Connection{}, false
+}
+
+// otherConn compares the "@conn" comment of a text with the connection of the
+// run. The text never changes the connection, so the app asks. err tells that
+// the comment is not valid.
+func otherConn(text, name string) (question string, err error) {
+	want, err := sqltext.ConnName(text)
+	if err != nil || want == "" || want == name {
+		return "", err
+	}
+	return "The @conn comment is for " + cleanCell(head(want, 40)) + ", but you are connected to " + cleanCell(head(name, 40)) + ". Run it on " + cleanCell(head(name, 40)) + "?", nil
 }
 
 const (
@@ -386,13 +322,6 @@ func (a *App) saveConns(standard string, conns []workspace.Connection) string {
 // replaced updates the app after a save. The connection old is now c, or it is
 // deleted if c has no name. The app forgets its database, tree and results.
 func (a *App) replaced(old string, c workspace.Connection) tea.Cmd {
-	for key, name := range a.choices {
-		if name == old {
-			if a.choices[key] = c.Name; c.Name == "" {
-				delete(a.choices, key)
-			}
-		}
-	}
 	for _, t := range slices.Clone(a.tabs) {
 		if t.pane == nil {
 			continue
@@ -408,7 +337,9 @@ func (a *App) replaced(old string, c workspace.Connection) tea.Cmd {
 		a.local = c.Name
 	}
 	if a.picked == old {
-		a.picked = c.Name
+		if a.picked = c.Name; c.Name == "" {
+			a.auto = autoState{a.w, ""} // the app does not go to a different database by itself
+		}
 	}
 	s := a.conns[old]
 	if s == nil {

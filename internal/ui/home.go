@@ -35,11 +35,10 @@ func (a *App) goHome() {
 // leaveHome shows the main screen without a new connection.
 func (a *App) leaveHome() {
 	a.home = nil
-	a.auto = autoState{a.tab(), a.w, a.picked} // the app does not connect by itself now
+	a.auto = autoState{a.w, a.picked} // the app does not connect by itself now
 }
 
-// useConn shows the main screen with the connection. An open file keeps its own
-// connection, so the app can need a different tab.
+// useConn shows the main screen with the connection.
 func (a *App) useConn(name string) tea.Cmd {
 	a.home, a.picked = nil, name
 	cmd := a.showConn(name)
@@ -50,30 +49,30 @@ func (a *App) useConn(name string) tea.Cmd {
 	return cmd
 }
 
-// showConn shows a tab of the connection: the active one, or an other one that
-// is open, or a new one. The tabs with text keep their connections.
+// showConn shows what belongs to the kind of the connection: the databases of
+// MongoDB, or a text for SQL. The open files stay as they are.
 func (a *App) showConn(name string) tea.Cmd {
-	for _, t := range a.tabs {
-		if t.temp && t.pane == nil && t.Text() == "" { // an empty tab has nothing to keep
-			a.choose(t.connKey, name)
-		}
-	}
 	c, _ := a.lookup(name)
-	mongo := c.Driver == "mongodb"
-	if t := a.tab(); t != nil && a.current() == name && !(mongo && t.pane == nil && t.Text() == "") {
-		return nil
-	}
-	if mongo {
-		return a.openDatabases(name)
-	}
-	for i, t := range a.tabs {
-		if conn, _ := a.connFor(t); conn == name {
-			a.active = i
+	t := a.tab()
+	if p := a.pane(); p != nil {
+		if conn, _ := p.of(); conn == name {
 			return nil
 		}
 	}
-	a.newTemp()
-	a.choose(a.tab().connKey, name)
+	if c.Driver == "mongodb" {
+		if t != nil && t.pane == nil && workspace.IsScript(t.file.Path) {
+			return nil
+		}
+		return a.openDatabases(name)
+	}
+	if t == nil || t.pane == nil {
+		return nil
+	}
+	if i := slices.IndexFunc(a.tabs, func(t *tab) bool { return t.pane == nil }); i >= 0 {
+		a.active = i
+	} else {
+		a.newTemp()
+	}
 	return nil
 }
 

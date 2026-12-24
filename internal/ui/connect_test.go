@@ -882,8 +882,8 @@ func TestRenameAndDelete(t *testing.T) {
 		t.Fatal("deleted")
 	}
 	send(a, "ctrl+t", "end", "d", "y")
-	if _, ok := load(t, a.w.Root).Find("pick"); ok || a.picked != "" || len(a.choices) != 0 {
-		t.Error(a.picked, a.choices)
+	if _, ok := load(t, a.w.Root).Find("pick"); ok || a.picked != "" {
+		t.Error(a.picked)
 	}
 	shows(t, a, "Deleted pick", "main") // the default is current, and the user sees it
 	send(a, "right")

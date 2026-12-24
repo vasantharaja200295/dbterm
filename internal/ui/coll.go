@@ -448,6 +448,9 @@ func (p *collPane) drawTop(a *App, r rect, focused bool) []string {
 	if p.kind != "collection" && p.kind != "" {
 		info = p.kind + "  "
 	}
+	if p.conn != a.current() { // the tab stays open after a change of the connection
+		info += p.conn + "  "
+	}
 	info += p.ns() + " "
 	infoW := widths.StringWidth(cleanCell(info))
 	rows := []string{s.end("", func(s *strip) { s.add(th.muted, cleanCell(info), nil) }, infoW)}

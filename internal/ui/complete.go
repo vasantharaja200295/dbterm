@@ -550,13 +550,13 @@ func (a *App) openComplete() tea.Cmd {
 // fill sets the items of the list and shows it. It returns the command that
 // loads the missing columns. retry also loads the columns that failed before.
 func (a *App) fill(c *completion, retry bool) tea.Cmd {
-	name := a.current()
+	name := a.textConn()
 	conn, _ := a.lookup(name)
-	d := dialectOf(conn)
+	d := textDialect(conn, c.tab)
 	c.conn, c.state = name, a.conns[name]
 
 	var tables []db.Table
-	if s := c.state; s != nil {
+	if s := c.state; s != nil && d == dialectOf(conn) {
 		tables = slices.Clone(s.schema.tables)
 		for i := range tables {
 			if detail := s.schema.details[tableKey(tables[i])]; detail != nil {
@@ -603,7 +603,7 @@ func (a *App) compValid() bool {
 	c := a.comp
 	return !a.quitting && a.textTab() == c.tab &&
 		c.tab.Offset() == c.offset && c.tab.Text() == c.text &&
-		a.current() == c.conn && a.conns[c.conn] == c.state
+		a.textConn() == c.conn && a.conns[c.conn] == c.state
 }
 
 // checkComplete closes or updates the list after a message.

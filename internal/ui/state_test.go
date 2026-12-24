@@ -31,13 +31,14 @@ func TestCursorOnTableWithoutDetails(t *testing.T) {
 }
 
 func TestStartNoteAfterAnotherNote(t *testing.T) {
-	a := runApp(t, map[string]string{"q.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2"}, "q.sql")
+	a := runApp(t, map[string]string{"q.sql": "SELECT 1", "seed.sql": "SELECT 2"}, "q.sql")
 	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "third", Driver: "sqlite", Path: "other.db"})
 	send(a, "alt+2", "home", "down", "r")
 	_, run := a.Update(keyMsg("y"))
+	a.picked = "other"
 	a.note("Hello")
 	settle(a, run)
-	if a.msg != "other: 1 statement done"+noteGap+"Hello" {
+	if a.msg != "local: 1 statement done"+noteGap+"Hello" {
 		t.Error(a.msg)
 	}
 }
@@ -100,7 +101,7 @@ func TestRestore(t *testing.T) {
 	a := startStore(t, root, "", "", dir)
 	openTabs(a, "a.sql", "sub/b.sql", "c.sql")
 	a.tabs[0].GoTo(2)
-	send(a, "ctrl+pgdown", "ctrl+t", "down", "enter") // a.sql uses "other"
+	send(a, "ctrl+pgdown")
 	a.newTemp()
 	a.active = 1
 	a.tabs[1].set(snapshot{a.tabs[1].Text(), 8}) // before é
@@ -116,9 +117,6 @@ func TestRestore(t *testing.T) {
 	if b.tabs[0].Offset() != 10 || b.tabs[1].Offset() != 8 || b.tabs[2].Text() != "SELECT 3" {
 		t.Error(b.tabs[0].Offset(), b.tabs[1].Offset(), b.tabs[2].Text())
 	}
-	if got, _ := b.connFor(b.tabs[0]); got != "other" {
-		t.Error(got)
-	}
 	shows(t, b, " b.sql ✕", "SELECT 'é'")
 
 	// A deleted file does not come back. A cursor moves to a valid position.
@@ -133,7 +131,6 @@ func TestRestore(t *testing.T) {
 	st := store.Load(root)
 	st.OpenFiles = append(st.OpenFiles, "d.sql", "../out.sql")
 	st.Cursors = map[string]int{"a.sql": 1, "d.sql": 99}
-	st.Conns = map[string]string{"a.sql": "gone"}
 	if err := store.Save(root, st); err != nil {
 		t.Fatal(err)
 	}
@@ -148,35 +145,6 @@ func TestRestore(t *testing.T) {
 		if got := c.tabs[i].Text(); got != want || c.tabs[i].Dirty() {
 			t.Errorf("%q, want %q", got, want)
 		}
-	}
-}
-
-// The connection of a saved choice can be gone. The file must not use the
-// default then.
-func TestRestoreKeepsUnknownChoice(t *testing.T) {
-	root, dir := folder(t, map[string]string{"a.sql": "INSERT INTO log VALUES ('x')"}), t.TempDir()
-	if err := workspace.OpenStore(dir).Save(root, workspace.State{OpenFiles: []string{"a.sql"}, Conns: map[string]string{"a.sql": "gone"}}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 { // the choice stays after a quit
-		a := startStore(t, root, "", "", dir)
-		send(a, "alt+3")
-		for _, k := range []string{"f5", "ctrl+r", "ctrl+l"} {
-			send(a, k)
-			if got := logged(t, a, "local"); got != "" || len(a.conns) != 0 {
-				t.Fatalf("%s: the default got %q", k, got)
-			}
-			shows(t, a, `Unknown connection "gone"`)
-		}
-		if a.current() != "" {
-			t.Error(a.current())
-		}
-		send(a, "ctrl+q")
-	}
-	a := startStore(t, root, "", "", dir)
-	send(a, "ctrl+t", "home", "enter", "alt+3", "f5")
-	if got := logged(t, a, "local"); got != "x" || a.current() != "local" {
-		t.Error(got, a.current())
 	}
 }
 
@@ -355,7 +323,8 @@ func TestLateMessages(t *testing.T) {
 	}
 }
 
-// A switch forgets the database argument and the picks.
+// The connection stays after a switch of the folder. Only the database argument
+// goes away.
 func TestSwitchForgetsConnections(t *testing.T) {
 	first, second := folder(t, map[string]string{"q.sql": "SELECT 1"}), folder(t, nil)
 	makeDB(t, filepath.Join(second, "local.db"), `CREATE TABLE second_only (v TEXT)`)
@@ -364,21 +333,27 @@ func TestSwitchForgetsConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := startStore(t, first, "", ordersDB(t), dir)
-	send(a, "ctrl+t", "end", "enter") // without a tab: "other"
-	openTabs(a, "q.sql")
-	send(a, "ctrl+t", "end", "enter")
-	if a.picked != "other" || len(a.choices) != 1 {
-		t.Fatal(a.picked, a.choices)
+	if a.current() != "app.db" {
+		t.Fatal(a.current())
 	}
 	send(a, "ctrl+o", "enter")
 	if a.w.Root != second {
 		t.Fatal(screen(a))
 	}
-	if got := a.current(); got != "local" || len(a.choices) != 0 {
-		t.Fatal(got, a.choices)
+	if got := a.current(); got != "local" {
+		t.Fatal(got)
 	}
 	send(a, "alt+1", "enter")
 	shows(t, a, "second_only")
+
+	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "mine", Driver: "sqlite", Path: filepath.Join(first, "other.db")})
+	send(a, "ctrl+t", "end", "enter")
+	w := *a.w
+	w.Root = first
+	settle(a, a.switchTo(session{w: &w}))
+	if a.current() != "mine" {
+		t.Error("the folder changed the connection to", a.current())
+	}
 }
 
 // The quit waits until the history of a run is written.
@@ -623,9 +598,6 @@ func TestGlobal(t *testing.T) {
 			t.Fatal("the temporary tab is gone", screen(a))
 		}
 		a.active = i
-		if got := a.current(); got != "other" {
-			t.Error("the connection of the tab:", got)
-		}
 		if len(a.w.Connections) != 2 {
 			t.Error(a.w.Connections)
 		}

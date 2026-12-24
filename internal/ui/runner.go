@@ -111,6 +111,18 @@ func wrongFile(c workspace.Connection, path string) string {
 	return ""
 }
 
+// textDialect is the language of the text in a tab. A file has its own one, also
+// if the connection is for the other kind.
+func textDialect(c workspace.Connection, t *tab) sqltext.Dialect {
+	if wrongFile(c, t.file.Path) == "" {
+		return dialectOf(c)
+	}
+	if workspace.IsScript(t.file.Path) {
+		return sqltext.Mongo
+	}
+	return sqltext.Postgres
+}
+
 func dialectOf(c workspace.Connection) sqltext.Dialect {
 	switch c.Driver {
 	case "mongodb":
@@ -127,8 +139,13 @@ func dialectOf(c workspace.Connection) sqltext.Dialect {
 func (a *App) runEditor(k string) tea.Cmd {
 	t := a.tab()
 	text := t.Text()
-	c, ok := a.target(t.connKey, text)
+	c, ok := a.target()
 	if !ok {
+		return nil
+	}
+	question, err := otherConn(text, c.Name)
+	if err != nil {
+		a.note(err.Error())
 		return nil
 	}
 	if why := wrongFile(c, t.file.Path); why != "" {
@@ -137,7 +154,6 @@ func (a *App) runEditor(k string) tea.Cmd {
 	}
 	d := dialectOf(c)
 	var p runPlan
-	var err error
 	switch selection := t.Selection(); {
 	case k == "f5":
 		p, err = planFile(d, text)
@@ -152,7 +168,7 @@ func (a *App) runEditor(k string) tea.Cmd {
 	default:
 		p, err = planStatement(d, text, t.Offset())
 	}
-	p.Conn = c.Name
+	p.Conn, p.Question = c.Name, question
 	return a.request(p, err, filepath.Base(t.file.Path), t, text)
 }
 
@@ -183,12 +199,15 @@ func (a *App) runFile(m diskMsg) {
 		a.note(m.name + " did not run. Press r again.")
 		return
 	}
-	key, different := a.choiceKey(m.path), false
-	if i := a.findTab(m.path); i >= 0 {
-		key, different = a.tabs[i].connKey, a.tabs[i].Text() != m.file.Text
-	}
-	c, ok := a.target(key, m.file.Text)
+	i := a.findTab(m.path)
+	different := i >= 0 && a.tabs[i].Text() != m.file.Text
+	c, ok := a.target()
 	if !ok {
+		return
+	}
+	other, err := otherConn(m.file.Text, c.Name)
+	if err != nil {
+		a.note(err.Error())
 		return
 	}
 	if why := wrongFile(c, m.path); why != "" {
@@ -198,6 +217,9 @@ func (a *App) runFile(m diskMsg) {
 	p, err := planFile(dialectOf(c), m.file.Text)
 	p.Conn = c.Name
 	p.Question = fmt.Sprintf("Run %s on %s? It has %s.", m.name, c.Name, count(len(p.Statements), "statement"))
+	if other != "" {
+		p.Question = other + " It has " + count(len(p.Statements), "statement") + "."
+	}
 	if different {
 		p.Question += " The text in the tab is different and does not run."
 	}
@@ -242,7 +264,6 @@ type run struct {
 
 	// Only the UI uses these.
 	file    string // the name for messages
-	notice  string // the message at the start, or ""
 	tab     *tab   // the tab of the text, or nil
 	text    string // the text of the tab at the key press
 	again   bool   // the app runs the SELECT again after a write
@@ -371,10 +392,6 @@ func (a *App) startRun(r *run) tea.Cmd {
 	s.grid.SetResult(db.Result{})
 	s.run = r
 	r.ctx, r.cancel = context.WithCancel(a.ctx)
-	if r.plan.Conn != a.current() && !r.again { // the panels do not show this run
-		r.notice = "Running " + r.file + " on " + r.plan.Conn
-		a.note(r.notice)
-	}
 	if d != nil {
 		return a.start(r, s)
 	}
@@ -540,7 +557,6 @@ func (a *App) runNews(r *run) tea.Cmd {
 		}
 		s.show(at)
 	}
-	a.drop(r.notice)
 	a.drop(stopText("query", r.plan.Conn))
 	if err := r.historyError(); err != nil {
 		a.note("Cannot write the history: " + reason(err))

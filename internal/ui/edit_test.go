@@ -474,7 +474,6 @@ func TestNotEditable(t *testing.T) {
 	shows(t, a, "new *", "1 change")
 
 	a.picked = "fixed"
-	a.choices = map[string]string{a.tab().connKey: "fixed"}
 	send(a, "alt+1", "enter")
 	rows(a, "orders")
 	refused("the connection is read-only")
@@ -928,7 +927,8 @@ func TestDuringWrite(t *testing.T) {
 	// The write ends while a different connection is on the screen.
 	send(a, "alt+4", "w")
 	_, cmd = a.Update(keyMsg("y"))
-	a.tab().SetText("-- @conn other\nSELECT 1")
+	a.picked = "other"
+	a.tab().SetText("SELECT 1")
 	settle(a, cmd)
 	shows(t, a, "local: 1 change saved")
 	if len(a.conns["local"].grid.res.Rows) != 3 || a.conns["local"].grid.res.Rows[0][2].Text != "mine" {
@@ -1129,7 +1129,8 @@ func TestChangesStay(t *testing.T) {
 	a := editApp(t)
 	rows(a, "orders")
 	edit(a, 0, 2, "mine")
-	a.tab().SetText("-- @conn other\nSELECT 1")
+	a.picked = "other"
+	a.tab().SetText("SELECT 1")
 	hides(t, a, "1 change")
 	send(a, "f5")
 	if a.dialog != nil {
@@ -1140,6 +1141,7 @@ func TestChangesStay(t *testing.T) {
 	if len(a.tabs) != 0 {
 		t.Fatal(screen(a))
 	}
+	a.picked = "local"
 	shows(t, a, "mine *", "1 change")
 	if a.dialog != nil {
 		t.Error("the tab close asks")
@@ -1198,7 +1200,8 @@ func TestWriteIsFixed(t *testing.T) {
 	edit(a, 0, 2, "seen")
 	send(a, "w")
 	a.view().grid.pending.Set(1, 2, value("not seen"))
-	a.tab().SetText("-- @conn other\nSELECT 1")
+	a.picked = "other"
+	a.tab().SetText("SELECT 1")
 	send(a, "y")
 	if got := inDB(t, a, "local", "SELECT status FROM orders ORDER BY id"); got != "seen,paid,open" {
 		t.Error(got)

@@ -456,7 +456,9 @@ func TestMongoShellRuns(t *testing.T) {
 	shows(t, a, "switched to db ui_shell2", "m (mongodb) → ui_shell2")
 
 	setSQL(a, "// @conn other\ndb.a.find()|")
-	shows(t, a, "unknown connection")
+	send(a, "ctrl+r")
+	shows(t, a, "The @conn comment is for other", "Run it on m?")
+	send(a, "n")
 	setSQL(a, "// @conn m\nwhile (true) {}|")
 	_, cmd := a.Update(keyMsg("ctrl+r"))
 	c := background(cmd)

@@ -467,7 +467,7 @@ func TestPopupLateAnswer(t *testing.T) {
 		},
 		"panel":      func(t *testing.T, a *App) { a.focus = resultsID },
 		"quit":       func(t *testing.T, a *App) { a.quitting = true },
-		"connection": func(t *testing.T, a *App) { a.choices = map[string]string{a.tab().connKey: "other"} },
+		"connection": func(t *testing.T, a *App) { a.picked = "other" },
 		"state":      func(t *testing.T, a *App) { a.conns["local"] = &connState{} },
 	}
 	for name, change := range cases {

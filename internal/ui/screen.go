@@ -477,7 +477,7 @@ func (a *App) editorView(c shownConn, w, h int) []string {
 	if t.size != [2]int{w, h} {
 		t.resize(w, h)
 	}
-	t.dialect = dialectOf(c.Connection)
+	t.dialect = textDialect(c.Connection, t)
 	a.textAt = a.areas().text
 	return t.view(w, a.focus == editorID)
 }

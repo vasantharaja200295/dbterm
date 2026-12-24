@@ -129,8 +129,9 @@ type App struct {
 	quietWord bool
 	textAt    rect // the place of the text with the cursor, from the last draw
 
-	choices map[string]string // the ctrl+t choice for each file, by choiceKey
-	picked  string            // the last ctrl+t choice
+	// picked is the connection of the app. Only the user changes it, on the home
+	// screen or with ctrl+t: a file or a tab never does. "" means the default.
+	picked string
 
 	// The sizes of the panels, which the user can change. 0 is the default.
 	home   *homeView // the home screen, or nil
@@ -301,9 +302,6 @@ func (a *App) loadTemps() {
 		t := a.tempTab(a.tempName(filepath.Base(temp.Name)))
 		t.id = temp.ID
 		t.set(snapshot{temp.Text, validOffset(temp.Text, temp.Cursor)})
-		if temp.Conn != "" {
-			a.choose(t.connKey, temp.Conn)
-		}
 		a.tabs, a.saved = append(a.tabs, t), append(a.saved, temp)
 	}
 }
@@ -317,12 +315,8 @@ func (a *App) saveTemps() error {
 		if !t.temp || t.Text() == "" {
 			continue
 		}
-		conn := a.choices[t.connKey]
-		if a.temp != nil && conn == a.temp.Name { // only this start has it
-			conn = ""
-		}
 		tabs = append(tabs, t)
-		now = append(now, workspace.TempFile{ID: t.id, Name: filepath.Base(t.file.Path), Text: t.Text(), Cursor: t.Offset(), Conn: conn})
+		now = append(now, workspace.TempFile{ID: t.id, Name: filepath.Base(t.file.Path), Text: t.Text(), Cursor: t.Offset()})
 	}
 	if err := a.store.SaveTemps(a.saved, now); err != nil {
 		return err
@@ -334,15 +328,7 @@ func (a *App) saveTemps() error {
 	return nil
 }
 
-// choose sets the connection of a tab.
-func (a *App) choose(key, name string) {
-	if a.choices == nil {
-		a.choices = map[string]string{}
-	}
-	a.choices[key] = name
-}
-
-// restore opens the saved files and choices, and makes the workspace recent.
+// restore opens the saved files, and makes the workspace recent.
 // The temporary tabs stay, after the files.
 func (a *App) restore(s session) {
 	temps := a.tabs
@@ -352,11 +338,6 @@ func (a *App) restore(s session) {
 			a.note("Cannot save the state: " + reason(err))
 		}
 	}
-	// An unknown connection stays, because the file must not use the default
-	// without a word to the user.
-	for rel, name := range s.state.Conns {
-		a.choose(filepath.Join(a.w.Root, filepath.FromSlash(rel)), name)
-	}
 	for i, f := range s.files {
 		if f == nil || a.findTab(f.Path) >= 0 {
 			continue
@@ -365,7 +346,6 @@ func (a *App) restore(s session) {
 		if block != "" {
 			continue
 		}
-		t.connKey = a.choiceKey(f.Path)
 		t.set(snapshot{f.Text, validOffset(f.Text, s.state.Cursors[s.state.OpenFiles[i]])})
 		a.tabs = append(a.tabs, t)
 		if i <= s.state.Active {
@@ -379,7 +359,7 @@ func (a *App) restore(s session) {
 	}
 }
 
-// saveState writes the temporary tabs, the open files and the choices.
+// saveState writes the temporary tabs and the open files.
 // The unsaved text of a file is not part of it.
 func (a *App) saveState() error {
 	if a.store == nil {
@@ -391,7 +371,7 @@ func (a *App) saveState() error {
 	if err := a.saveTemps(); err != nil || a.temp != nil {
 		return err
 	}
-	s := workspace.State{Cursors: map[string]int{}, Conns: map[string]string{}, Default: a.local}
+	s := workspace.State{Cursors: map[string]int{}, Default: a.local}
 	relative := func(path string) (string, bool) {
 		rel, err := filepath.Rel(a.w.Root, path)
 		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
@@ -410,11 +390,6 @@ func (a *App) saveState() error {
 	for i, t := range slices.DeleteFunc(slices.Clone(a.tabs), func(t *tab) bool { return !t.temp || t.Text() == "" }) {
 		if t == active {
 			s.Active = len(s.OpenFiles) + i
-		}
-	}
-	for path, name := range a.choices {
-		if rel, ok := relative(path); ok {
-			s.Conns[rel] = name
 		}
 	}
 	return a.store.Save(a.w.Root, s)
@@ -526,9 +501,8 @@ func (a *App) switchTo(s session) tea.Cmd {
 	closeOld := a.closeAll()
 	a.gen++ // the messages of the old workspace are late now
 	a.ctx, a.stop = context.WithCancel(context.Background())
-	// The temporary tabs stay open, with their connections.
-	choices, temps := a.choices, []*tab{}
-	a.choices = nil
+	// The temporary tabs stay open, and the connection stays.
+	temps := []*tab{}
 	for _, t := range a.tabs {
 		if t.pane != nil {
 			t.pane.close()
@@ -537,14 +511,14 @@ func (a *App) switchTo(s session) tea.Cmd {
 			continue
 		}
 		temps = append(temps, t)
-		if name := choices[t.connKey]; name != "" && (a.temp == nil || a.temp.Name != name) {
-			a.choose(t.connKey, name)
-		}
 	}
 	a.tabs = temps
+	if a.temp != nil { // only this start has it
+		a.picked = ""
+	}
 	a.w, a.temp, a.conns = s.w, nil, map[string]*connState{}
 	a.files, a.focus, a.dialog = filesPanel{}, filesID, nil
-	a.picked, a.open, a.msg = "", "", ""
+	a.open, a.msg = "", ""
 	a.restore(s)
 	a.firstTab()
 	a.resize()
@@ -555,9 +529,8 @@ func (a *App) switchTo(s session) tea.Cmd {
 }
 
 // autoState is what the automatic connect depends on. It does not depend on the
-// text, so that the app never connects because of a key in the editor.
+// tab or the text, so that the app never connects because of a file.
 type autoState struct {
-	tab    *tab
 	w      *workspace.Workspace
 	picked string
 }
@@ -565,7 +538,7 @@ type autoState struct {
 // connectAuto opens the current connection if the user opened a tab, a
 // workspace or a connection. It never asks for a password by itself.
 func (a *App) connectAuto() tea.Cmd {
-	now := autoState{a.tab(), a.w, a.picked}
+	now := autoState{a.w, a.picked}
 	if !a.Auto || a.quitting || a.home != nil || a.auto == now {
 		return nil
 	}
@@ -591,7 +564,7 @@ func (a *App) next() int {
 
 // current returns the name of the current connection, or "".
 func (a *App) current() string {
-	name, _ := a.connFor(a.tab())
+	name, _ := a.connection()
 	return name
 }
 
@@ -627,7 +600,7 @@ type shownConn struct {
 // shown reads the current connection. This builds the full text of the tab, so
 // a draw does it one time.
 func (a *App) shown() shownConn {
-	name, err := a.connFor(a.tab())
+	name, err := a.connection()
 	c, _ := a.lookup(name)
 	s := a.conns[name]
 	if s == nil {

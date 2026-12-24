@@ -338,8 +338,12 @@ func TestAutoConnect(t *testing.T) {
 		t.Fatal("the app opens each connection")
 	}
 	openTabs(a, "o.sql")
-	if s := a.conns["other"]; s == nil || s.db == nil {
-		t.Fatal("the file does not connect")
+	if a.conns["other"] != nil || a.current() != "local" {
+		t.Fatal("the file changes the connection")
+	}
+	send(a, "ctrl+t", "end", "enter")
+	if s := a.conns["other"]; s == nil || s.db == nil || a.current() != "other" {
+		t.Fatal("the pick does not connect")
 	}
 
 	// The app does not connect because of a letter in the text.

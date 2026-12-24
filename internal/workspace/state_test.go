@@ -14,7 +14,7 @@ import (
 )
 
 var sample = State{OpenFiles: []string{"a.sql", "dir/b.sql"}, Active: 1,
-	Cursors: map[string]int{"dir/b.sql": 4}, Conns: map[string]string{"a.sql": "local"}}
+	Cursors: map[string]int{"dir/b.sql": 4}}
 
 func TestStateRoundTrip(t *testing.T) {
 	dir, root := filepath.Join(t.TempDir(), "dbterm"), t.TempDir()
@@ -299,13 +299,13 @@ func TestImportConnections(t *testing.T) {
 	if !reflect.DeepEqual(w.Connections, want) || w.Default != "db" || w.MaxRows != 7 {
 		t.Errorf("%+v", w)
 	}
-	// The files of the second workspace do not go to a database of the first one.
+	// The second workspace keeps its default.
 	got := s.Load(two)
-	if got.Default != "db (two)" || !reflect.DeepEqual(got.Conns, map[string]string{"q.sql": "db (two)", "p.sql": "pg"}) {
+	if got.Default != "db (two)" {
 		t.Errorf("%+v", got)
 	}
 	temps := s.Temps()
-	if len(temps) != 2 || temps[0].Conn != "db (two)" || temps[1].Conn != "db (two)" || temps[0].ID == "" || temps[0].ID == temps[1].ID {
+	if len(temps) != 2 || temps[0].ID == "" || temps[0].ID == temps[1].ID {
 		t.Errorf("%+v", temps)
 	}
 	if b, _ := os.ReadFile(OldFile(one)); string(b) != oneText+same {
@@ -341,7 +341,7 @@ func TestImportSameSettings(t *testing.T) {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Save(root, State{Conns: map[string]string{"a.sql": name}}); err != nil {
+		if err := s.Save(root, State{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,7 +352,7 @@ func TestImportSameSettings(t *testing.T) {
 	if err != nil || len(w.Connections) != 1 || w.Connections[0].Name != "Local-DB" {
 		t.Fatal(w, err)
 	}
-	if state := s.Load(two); state.Conns["a.sql"] != "Local-DB" || state.Default != "" {
+	if state := s.Load(two); state.Default != "" {
 		t.Errorf("%+v", state)
 	}
 }

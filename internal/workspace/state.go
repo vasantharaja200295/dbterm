@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -28,17 +27,15 @@ type TempFile struct {
 	Name   string `json:"name"`
 	Text   string `json:"text"`
 	Cursor int    `json:"cursor,omitempty"`
-	Conn   string `json:"connection,omitempty"`
 }
 
 // State is what the app restores for one workspace. The paths are relative to
 // the root, with "/". Active counts the open files, and then the temporary tabs.
 type State struct {
-	OpenFiles []string          `json:"open_files,omitempty"`
-	Active    int               `json:"active,omitempty"`
-	Cursors   map[string]int    `json:"cursors,omitempty"` // byte offsets
-	Conns     map[string]string `json:"connections,omitempty"`
-	Default   string            `json:"default,omitempty"` // takes the place of the global default
+	OpenFiles []string       `json:"open_files,omitempty"`
+	Active    int            `json:"active,omitempty"`
+	Cursors   map[string]int `json:"cursors,omitempty"` // byte offsets
+	Default   string         `json:"default,omitempty"` // takes the place of the global default
 }
 
 // HistoryEntry is one statement that ran.
@@ -110,8 +107,7 @@ func (s *Store) read() (stateFile, error) {
 	for i := range f.Workspaces {
 		w := &f.Workspaces[i]
 		for _, t := range w.OldTemp {
-			t.ID, t.Conn = oldID(w.Root, t.Name), w.Conns[t.Name]
-			delete(w.Conns, t.Name)
+			t.ID = oldID(w.Root, t.Name)
 			f.Temp = append(f.Temp, t)
 		}
 		w.OldTemp = nil
@@ -224,23 +220,13 @@ func (s *Store) ImportConnections(root string) (string, error) {
 				renamed = append(renamed, c.Name)
 			}
 		}
-		// The files of the workspace keep their connection.
 		standard := names[w.Default]
 		if len(all.Connections) > 0 && all.Default == "" {
 			all.Default, all.MaxRows = standard, w.MaxRows
 		}
 		if i := f.index(root); i >= 0 {
-			state := &f.Workspaces[i].State
-			for file, name := range state.Conns {
-				state.Conns[file] = cmp.Or(names[name], name)
-			}
-			for t := range f.Temp {
-				if temp := &f.Temp[t]; temp.ID == oldID(root, temp.Name) {
-					temp.Conn = cmp.Or(names[temp.Conn], temp.Conn, standard)
-				}
-			}
 			if standard != all.Default {
-				state.Default = standard
+				f.Workspaces[i].Default = standard
 			}
 		}
 	}

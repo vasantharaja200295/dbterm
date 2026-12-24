@@ -104,20 +104,18 @@ func TestHome(t *testing.T) {
 	hides(t, a, "Choose a connection")
 }
 
-func TestHomeKeepsFiles(t *testing.T) {
+func TestHomeWithFiles(t *testing.T) {
 	a := homeApp(t, "-- @conn down\nSELECT 1")
 	send(a, "esc")
 	if len(a.conns) != 0 {
 		t.Error("esc connects")
 	}
-	openTabs(a, "q.sql") // it has its own connection
 	send(a, "alt+0", "home", "down", "enter")
-	if a.current() != "local" || a.tab().Text() != "" {
-		t.Error("the file got a different connection", a.current())
+	openTabs(a, "q.sql") // its comment names a different connection
+	if a.current() != "local" || a.conns["down"] != nil {
+		t.Error("the file changes the connection to", a.current())
 	}
-	if _, err := a.connFor(a.tabs[a.findTab(filepath.Join(a.w.Root, "q.sql"))]); err != nil {
-		t.Error(err)
-	}
+	shows(t, a, "-- @conn down", "local (sqlite)")
 	send(a, "alt+0", "a")
 	shows(t, a, "New connection")
 	send(a, "esc", "x", "ctrl+r")

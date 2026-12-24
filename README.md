@@ -83,9 +83,9 @@ For PostgreSQL, the app does not read the `PG*` variables or `.pgpass`.
 The app starts with the home screen. It shows your saved connections, and connects to nothing before you pick one. `esc` goes on without a connection.
 `alt+0`, or a click on the name `dbterm` at the top left, shows the home screen again. If you start the app with a file, there is no home screen.
 
-Each tab has its own connection. A new tab gets the connection of the tab that you see.
-If you pick a different connection on the home screen or with `ctrl+t`, a text for the other kind of database stays on its connection, and the app shows a different tab. An SQL tab can move to a different SQL connection with `ctrl+t`.
-After the home screen, the app also connects when you change to a tab with a different connection. If it has no stored password, it waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
+The app has one current connection. Only you change it: on the home screen, or with `ctrl+t`. A file or a tab never changes it.
+The tab of a MongoDB collection stays open after a change, and still shows its own connection.
+If the connection has no stored password, the app waits for your click or `enter` in the Schema panel. It does not connect by itself to a SQLite file on a different computer.
 
 If a connect fails, a short message shows at the top right. Press `i` in the Schema panel or on the home screen for the full error.
 
@@ -98,7 +98,7 @@ The connections and the tabs without a file are global: they are the same in all
 
 The connections are in `<config>/dbterm/connections.toml`. The file has no passwords.
 Older versions had them in `<workspace>/.dbterm/workspace.toml`. At the first start, the app copies them from the current and the recent workspaces.
-It does not change the old files, and does not read them again. If two connections have the same name, the second one gets the name of its folder, for example `shop (reports)`. A `-- @conn shop` comment then uses the first one.
+It does not change the old files, and does not read them again. If two connections have the same name, the second one gets the name of its folder, for example `shop (reports)`.
 
 The file list does not show `node_modules`, `AppData`, `go/pkg`, and folders that start with a dot or `$`.
 Press `ctrl+o` to open a different folder.
@@ -134,22 +134,22 @@ The app does not accept an unknown key in this file.
 
 ## Connection of a file
 
-A comment before the first statement of a file selects its connection:
+A file runs on the current connection. You can open each file with each connection. An `.sql` file does not run on MongoDB, and a `.js` file runs only there.
+
+A comment before the first statement tells for which connection a file is:
 
 ```sql
 -- @conn shop
 SELECT * FROM orders;
 ```
 
-Without this comment, the file uses your choice from `ctrl+t`, or else `default`. If `default` is an SQL connection, a `.js` file uses the current MongoDB connection.
-If you start dbterm with a SQLite file, that file takes the place of `default`.
+If you run this file on a different connection, the app asks first. The comment never changes the connection.
+In a `.js` file, write `// @conn shop`.
 
-The app reads all comments before the first statement. Only this form is valid: `-- @conn name`.
-The app runs nothing from the file, and shows the reason, if:
+The app reads all comments before the first statement. Only the form `-- @conn name` is valid. The app runs nothing from the file, and shows the reason, if:
 
 - a line of a comment there starts with `@conn` in a different form, for example `/* @conn shop */`, `-- @conn: shop`, `-- @Conn shop`, `--- @conn shop` or `-- @connection shop`. Marks and spaces before `@conn` do not count
 - two of these comments have different names
-- the comment, or your saved choice, names an unknown connection
 
 To switch the comment off, write `-- -- @conn shop`. A comment after the first statement has no effect.
 
@@ -286,7 +286,7 @@ JSON has all values as strings, also numbers and booleans. NULL is `null`.
 | File | Content |
 |---|---|
 | `<config>/dbterm/connections.toml` | Connections, only after you save one or the app copies them from an older version |
-| `<config>/dbterm/state.json` | For each recent workspace: open files, cursors and chosen connections. For all: panel sizes, and the text of tabs without a file |
+| `<config>/dbterm/state.json` | For each recent workspace: open files and cursors. For all: panel sizes, and the text of tabs without a file |
 | `<config>/dbterm/history/<hash>.jsonl` | The SQL and the shell commands that you ran |
 | `<config>/dbterm/mongodb.json` | Saved and recent MongoDB queries, and your changes to diagrams |
 | Your `.sql` files | Only when you save |

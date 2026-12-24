@@ -14,11 +14,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"dbterm/internal/db"
 	"dbterm/internal/sqltext"
-	"dbterm/internal/workspace"
 )
 
 const src = "SELECT 1;\n\nDELETE FROM users\nWHERE id = 1;\nSELECT 2; SELECT 3;\n"
@@ -476,12 +474,13 @@ func TestRunIsFixed(t *testing.T) {
 	}
 }
 
-func TestConnOrder(t *testing.T) {
-	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('a')", "z.sql": "SELECT 1"}, "z.sql", "q.sql")
+// Only the user changes the connection. A file, a tab and a comment never do.
+func TestOneConnection(t *testing.T) {
+	a := runApp(t, map[string]string{"q.sql": "INSERT INTO log VALUES ('a')", "z.sql": "-- @conn other\nSELECT 1"}, "z.sql", "q.sql")
 	conn := func(want string) {
 		t.Helper()
-		if got, err := a.connFor(a.tab()); got != want || err != nil || a.current() != want {
-			t.Fatalf("%q %v, want %q", got, err, want)
+		if got := a.current(); got != want {
+			t.Fatalf("%q, want %q", got, want)
 		}
 	}
 	conn("local")
@@ -492,140 +491,66 @@ func TestConnOrder(t *testing.T) {
 		t.Fatal("esc does not close the list")
 	}
 	conn("local")
-	send(a, "ctrl+t", "down", "enter")
+	send(a, "ctrl+pgup")
+	conn("local")
+	send(a, "ctrl+pgdown", "ctrl+t", "down", "enter")
 	conn("other")
 	shows(t, a, "│ other (sqlite)")
 	send(a, "f5")
 	if logged(t, a, "local") != "" || logged(t, a, "other") != "a" {
 		t.Error("the run is not on the picked connection")
 	}
-
-	// The choice is only for that file.
-	send(a, "ctrl+pgup")
-	conn("local")
-	send(a, "ctrl+pgdown")
-	conn("other")
-
-	// The comment is first, also if it is not saved.
-	text := a.tab().Text()
-	a.tab().SetText("-- @conn local\n" + text)
-	conn("local")
-	send(a, "ctrl+t")
-	const refused = "This file uses @conn %s. A different connection opens in its own tab."
-	if got := dialogText(a); got != fmt.Sprintf(refused, "local") {
-		t.Error(got)
-	}
-	file := a.active
-	back := func() { // the pick does not replace the comment, and leaves the tab
-		t.Helper()
-		if a.active == file || a.tab().Text() == a.tabs[file].Text() {
-			t.Error("the pick changes the tab of the file")
-		}
-		a.active = file
-	}
-	send(a, "down", "enter")
-	conn("other")
-	back()
-	conn("local")
-
-	// With a problem in the comment, the list opens. The user can add the
-	// connection there, but a pick does not replace the comment.
-	for comment, want := range map[string]string{"-- @conn nope": fmt.Sprintf(refused, "nope"), "-- @conn: other": "The @conn comment is not valid. Use: -- @conn name"} {
-		a.tab().SetText(comment + "\n" + text)
-		before := a.choices[a.tab().connKey]
-		send(a, "ctrl+t")
-		if got := dialogText(a); got != want {
-			t.Error(got)
-		}
-		shows(t, a, "local (sqlite)", "a New")
-		send(a, "down", "enter")
+	for _, step := range []func(){
+		func() { send(a, "ctrl+pgup") },
+		func() { send(a, "ctrl+pgdown") },
+		func() { send(a, "ctrl+n") },
+		func() { a.tab().SetText("-- @conn local\nSELECT 1") },
+		func() { a.tab().SetText("-- @conn: bad\nSELECT 1") },
+		func() { a.closeTab(a.tab()) },
+		func() { settle(a, a.openFile(filepath.Join(a.w.Root, "q.sql"))) },
+		func() { a.tabs, a.active = nil, 0 },
+		func() { settle(a, a.openFile(filepath.Join(a.w.Root, "z.sql"))) },
+	} {
+		step()
 		conn("other")
-		back()
-		if a.dialog != nil || a.current() != "" || a.choices[a.tab().connKey] != before {
-			t.Errorf("%s: %q %q %v", comment, a.msg, a.current(), a.choices)
-		}
 	}
-	a.tab().SetText("-- @conn added\n" + text)
-	send(a, "ctrl+t", "a")
-	fill(a, "added")
-	send(a, "left", "tab") // sqlite
-	fill(a, "other.db")
-	send(a, "enter")
-	conn("added")
-
-	a.tab().SetText("-- @conn nope\n" + text)
-	send(a, "f5", "ctrl+l", "ctrl+r")
-	if a.dialog != nil || logged(t, a, "local") != "" || logged(t, a, "other") != "a" {
-		t.Error("a run with an unknown connection")
-	}
-	if name, err := a.connFor(a.tab()); name != "" || err == nil {
-		t.Error(name, err)
-	}
-	send(a, "right") // the message goes away, the problem stays
-	hides(t, a, "local (sqlite)", "other (sqlite)")
-	if got := strings.Join(a.shown().schemaView(60, 5, false), ""); !strings.Contains(got, "nope") {
-		t.Error(got)
-	}
-	if !strings.Contains(a.status(a.shown()), "nope") {
-		t.Error(a.status(a.shown()))
-	}
-
-	// Without a tab: the last choice.
-	a.tabs, a.active = nil, 0
-	conn("other")
-	// A file that opens again keeps its choice.
-	settle(a, a.openFile(filepath.Join(a.w.Root, "q.sql")))
-	conn("other")
 }
 
-// Each rule for the connection of a file, with each way to run. The row shows
-// the database that got the SQL.
+// Each way to run uses the connection of the app. If a comment names a different
+// one, the app asks first. With a wrong comment, nothing runs.
 func TestRowGoesTo(t *testing.T) {
 	const insert = "INSERT INTO log VALUES ('x')"
-	choose := func(name string) func(a *App) {
-		return func(a *App) { a.choices = map[string]string{a.choiceKey(filepath.Join(a.w.Root, "q.sql")): name} }
-	}
+	type result int
+	const (
+		runs result = iota
+		asks
+		refuses
+	)
 	cases := []struct {
 		name, comment string
-		setup         func(a *App)
-		want          string // the connection, or "" if nothing runs
-		status        string // a part of the status bar
+		want          result
 	}{
-		{"default", "", nil, "local", "local (sqlite)"},
-		{"choice", "", choose("other"), "other", "other (sqlite)"},
-		{"comment", "-- @conn other\n", nil, "other", "other (sqlite)"},
-		{"comment before choice", "-- @conn local\n", choose("other"), "local", "local (sqlite)"},
-		{"comment after a block comment", "/* report\n */\n-- @conn other\n", nil, "other", "other (sqlite)"},
-		{"unknown comment", "-- @conn nope\n", choose("other"), "", "nope"},
-		{"unknown choice", "", choose("gone"), "", "gone"},
-		{"no default", "", func(a *App) { a.w.Default = "" }, "", "no connection"},
-		{"comment switched off", "-- -- @conn other\n", nil, "local", "local (sqlite)"},
-		{"address", "-- me@conn.example\n", nil, "local", "local (sqlite)"},
-		{"two names", "-- @conn other\n-- @conn local\n", nil, "", "-- @conn name"},
+		{"no comment", "", runs},
+		{"same", "-- @conn local\n", runs},
+		{"different", "-- @conn other\n", asks},
+		{"after a block comment", "/* report\n */\n-- @conn other\n", asks},
+		{"unknown", "-- @conn nope\n", asks},
+		{"switched off", "-- -- @conn other\n", runs},
+		{"address", "-- me@conn.example\n", runs},
+		{"two names", "-- @conn other\n-- @conn local\n", refuses},
 	}
 	for _, bad := range []string{"-- @conn: other", "-- @conn=other", "-- @Conn other", "-- @conn", "/* @conn other */", "# @conn other",
 		"--- @conn other", "---- @conn other ----", "--! @conn other", "-- - @conn other", "-- <@conn other>", "-- [@conn other]",
 		"/*-- @conn other */", "-- @connection other", "## @conn other"} {
 		cases = append(cases, struct {
 			name, comment string
-			setup         func(a *App)
-			want, status  string
-		}{bad, bad + "\n", nil, "", "-- @conn name"})
+			want          result
+		}{bad, bad + "\n", refuses})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			a := runApp(t, map[string]string{"q.sql": c.comment + insert}, "q.sql")
-			if c.setup != nil {
-				c.setup(a)
-			}
-			a.tab().GoTo(strings.Count(c.comment, "\n") + 1)
-			if got := ansi.Strip(a.status(a.shown())); !strings.Contains(got, c.status) {
-				t.Errorf("status %q", got)
-			}
-			if c.want == "" {
-				hides(t, a, "│ local (sqlite)", "│ other (sqlite)")
-			}
-			runs := 0
+			rows := 0
 			for name, run := range map[string]func(){
 				"statement": func() { send(a, "ctrl+r") },
 				"line":      func() { send(a, "ctrl+l") },
@@ -636,28 +561,41 @@ func TestRowGoesTo(t *testing.T) {
 					}
 					send(a, "ctrl+r")
 				},
-				"disk": func() {
-					if send(a, "alt+2", "r"); a.dialog != nil {
-						send(a, "y")
-					}
-				},
+				"disk": func() { send(a, "alt+2", "r") },
 			} {
 				a.dialog, a.focus = nil, editorID
 				a.tab().GoTo(strings.Count(c.comment, "\n") + 1)
 				run()
-				runs++
-				for _, conn := range []string{"local", "other"} {
-					want := ""
-					if conn == c.want {
-						want = strings.TrimSpace(strings.Repeat("x ", runs))
+				check := func() {
+					t.Helper()
+					if got := logged(t, a, "local"); got != strings.TrimSpace(strings.Repeat("x ", rows)) {
+						t.Fatalf("%s: local has %q, want %d", name, got, rows)
 					}
-					if got := logged(t, a, conn); got != want {
-						t.Fatalf("%s: %s has %q, want %q", name, conn, got, want)
+					if logged(t, a, "other") != "" || a.current() != "local" {
+						t.Fatalf("%s: a different connection", name)
 					}
 				}
-				if c.want == "" && a.msg == "" && a.dialog == nil {
+				asked := a.dialog != nil
+				if c.want == asks {
+					if !asked || !strings.Contains(dialogText(a), "you are connected to local") {
+						t.Fatalf("%s: no question", name)
+					}
+					check()
+					send(a, "n")
+					check()
+					a.focus = editorID
+					run()
+				}
+				if a.dialog != nil {
+					check()
+					send(a, "y")
+				}
+				if c.want != refuses {
+					rows++
+				} else if a.msg == "" {
 					t.Errorf("%s: no message", name)
 				}
+				check()
 			}
 		})
 	}
@@ -686,7 +624,7 @@ func TestNoConnection(t *testing.T) {
 	if a.current() != "local" || logged(t, a, "local") != "" {
 		t.Error("the pick runs the file")
 	}
-	a.w.Connections, a.choices = nil, nil
+	a.w.Connections, a.picked = nil, ""
 	send(a, "f5")
 	if a.dialog != nil || a.msg == "" {
 		t.Error("no message without connections")
@@ -712,28 +650,33 @@ func TestTempInList(t *testing.T) {
 }
 
 func TestTwoConnections(t *testing.T) {
-	a := runApp(t, map[string]string{
-		"l.sql": "SELECT 'L' || 77", "o.sql": "-- @conn other\nSELECT 'O' || 77"}, "l.sql", "o.sql")
-	send(a, "f5", "ctrl+pgup", "f5")
+	a := runApp(t, map[string]string{"l.sql": "SELECT 'L' || 77", "o.sql": "SELECT 'O' || 77"}, "l.sql", "o.sql")
+	use := func(conn string) { // the tab changes too, so that each has its text
+		a.picked, a.active = conn, map[string]int{"local": 0, "other": 1}[conn]
+	}
+	use("other")
+	send(a, "f5")
+	use("local")
+	send(a, "f5")
 	shows(t, a, "│ local (sqlite)", "users", "L77")
 	hides(t, a, "invoices", "O77", "│ other (sqlite)")
-	send(a, "ctrl+pgdown")
+	use("other")
 	shows(t, a, "│ other (sqlite)", "invoices", "O77")
 	hides(t, a, "users", "L77")
 
 	// A table view stays with its connection.
 	send(a, "alt+1", "down", "enter")
 	shows(t, a, "Results  invoices")
-	send(a, "ctrl+pgup")
+	use("local")
 	shows(t, a, "L77")
 
 	// Both run at the same time. The first cancel stops only the current one.
 	a.tabs[0].SetText(slow)
-	a.tabs[1].SetText("-- @conn other\n" + slow)
+	a.tabs[1].SetText(slow)
 	a.focus = editorID
 	_, cmd := a.Update(keyMsg("f5"))
 	one := background(cmd)
-	send(a, "ctrl+pgdown")
+	use("other")
 	hides(t, a, "running")
 	_, cmd = a.Update(keyMsg("f5"))
 	two := background(cmd)
@@ -742,11 +685,12 @@ func TestTwoConnections(t *testing.T) {
 	finish(t, a, two)
 	shows(t, a, "Cancelled")
 	hides(t, a, "running")
-	send(a, "ctrl+pgup")
+	use("local")
 	shows(t, a, "running")
 	hides(t, a, "Cancelled")
 	// The current connection has no work now. esc stops only the current one.
-	send(a, "ctrl+pgdown", "alt+4", "esc")
+	use("other")
+	send(a, "alt+4", "esc")
 	shows(t, a, "No query is running")
 	send(a, "alt+x")
 	shows(t, a, "Stopping the query on local")
@@ -760,7 +704,8 @@ func TestTwoConnections(t *testing.T) {
 // alt+x stops the work of a different connection only if the current one has
 // none, and one thing for each key.
 func TestCancelOther(t *testing.T) {
-	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "o.sql": "-- @conn other\n" + slow}, "l.sql", "o.sql")
+	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "o.sql": slow}, "l.sql", "o.sql")
+	a.picked = "other"
 	for _, conn := range []string{"local", "other"} {
 		_, cmd := a.conn(conn)
 		settle(a, cmd)
@@ -856,11 +801,13 @@ func TestCancelTable(t *testing.T) {
 }
 
 func TestLateSchema(t *testing.T) {
-	a := runApp(t, map[string]string{"l.sql": "", "o.sql": "-- @conn other"}, "l.sql", "o.sql")
+	a := runApp(t, map[string]string{"l.sql": ""}, "l.sql")
+	a.picked = "other"
 	_, late := a.Update(keyMsg("alt+1"))
 	settle(a, late)
 	_, late = a.Update(keyMsg("enter"))
-	send(a, "ctrl+pgup", "enter")
+	a.picked = "local"
+	send(a, "enter")
 	settle(a, late)
 	shows(t, a, "│ local (sqlite)", "users")
 	hides(t, a, "invoices")
@@ -892,8 +839,7 @@ func TestRunFromFiles(t *testing.T) {
 	}
 	shows(t, a, "1/3")
 
-	// The connection is the one of the file, not of the active tab.
-	send(a, "ctrl+t", "end", "enter") // seed.sql on other
+	send(a, "ctrl+t", "end", "enter")
 	send(a, "r")
 	if got := dialogText(a); !strings.HasPrefix(got, "Run seed.sql on other? It has 1 statement. The text in the tab") {
 		t.Fatal(got)
@@ -919,19 +865,18 @@ func TestRunFromFiles(t *testing.T) {
 	send(a, "n")
 	write(t, path, "\ufeff-- @conn local\r\nINSERT INTO log VALUES ('⿻');\nSELECT * FROM missing") // the editor refuses it
 	send(a, "r")
-	if got := dialogText(a); got != "Run seed.sql on local? It has 2 statements." {
+	if got := dialogText(a); got != "The @conn comment is for local, but you are connected to other. Run it on other? It has 2 statements." {
 		t.Fatal(got)
 	}
 	send(a, "y")
-	if got := logged(t, a, "local"); got != "1 2 3 ⿻" || logged(t, a, "other") != "" {
+	if got := logged(t, a, "local"); got != "1 2 3" || logged(t, a, "other") != "⿻" {
 		t.Fatal(got)
 	}
-	// "other" is current, so the panels do not show the run.
-	shows(t, a, "│ other (sqlite)", "local: Statement 2, line 3:")
+	shows(t, a, "│ other (sqlite)", "Statement 2, line 3:")
 
-	write(t, path, "-- @conn nope\nSELECT 1")
+	write(t, path, "-- @conn: nope\nSELECT 1")
 	send(a, "r")
-	if a.dialog != nil || !strings.Contains(a.msg, "nope") {
+	if a.dialog != nil || !strings.Contains(a.msg, "not valid") {
 		t.Error(a.msg)
 	}
 	write(t, path, "-- nothing")
@@ -963,10 +908,11 @@ func TestRunFromFiles(t *testing.T) {
 }
 
 func TestQuitAsks(t *testing.T) {
-	a := runApp(t, map[string]string{"l.sql": "BEGIN; INSERT INTO log VALUES ('a')", "o.sql": "-- @conn other\n" + slow}, "l.sql", "o.sql")
+	a := runApp(t, map[string]string{"l.sql": "BEGIN; INSERT INTO log VALUES ('a')", "o.sql": slow}, "l.sql", "o.sql")
 	send(a, "ctrl+pgup", "f5")
 	shows(t, a, "TX open")
 	send(a, "ctrl+pgdown")
+	a.picked = "other"
 	hides(t, a, "TX open")
 	if send(a, "ctrl+q") || !strings.Contains(dialogText(a), "transaction") || !strings.Contains(dialogText(a), "local") {
 		t.Fatal(dialogText(a))
@@ -1134,47 +1080,6 @@ func TestStatusState(t *testing.T) {
 	hides(t, a, "TX open")
 }
 
-// One file can have two paths, for example with a different letter case.
-func TestChoiceOfTwoPaths(t *testing.T) {
-	a := runApp(t, map[string]string{"a.sql": "SELECT 1", "b.sql": "SELECT 2", "c.sql": "SELECT 3"}, "b.sql", "a.sql")
-	send(a, "ctrl+t", "end", "enter", "ctrl+pgup", "ctrl+t", "home", "enter") // a.sql on other, b.sql on local
-	link := func(name string) {
-		t.Helper()
-		path := filepath.Join(a.w.Root, name)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Link(filepath.Join(a.w.Root, "a.sql"), path); err != nil {
-			t.Skip("no hard links:", err)
-		}
-	}
-	question := func(name string) string {
-		t.Helper()
-		send(a, "alt+2", "home")
-		for a.files.rows()[a.files.cursor].path != name {
-			send(a, "down")
-		}
-		send(a, "r")
-		got := dialogText(a)
-		send(a, "n")
-		return got
-	}
-	// b.sql has its own choice, but the open tab of the same file decides.
-	link("b.sql")
-	a.closeTab(a.tabs[0])
-	if got := question("b.sql"); !strings.HasPrefix(got, "Run b.sql on other?") {
-		t.Error(got)
-	}
-	// c.sql has no choice and no tab. It is the same file as a.sql.
-	// b.sql is also that file now, so remove its choice: else one of two wins.
-	delete(a.choices, filepath.Join(a.w.Root, "b.sql"))
-	link("c.sql")
-	a.closeTab(a.tabs[0])
-	if got := question("c.sql"); !strings.HasPrefix(got, "Run c.sql on other?") {
-		t.Error(got)
-	}
-}
-
 func TestCursorLeavesGoneNode(t *testing.T) {
 	for _, c := range []struct{ on, sql, want string }{
 		{"users", "DROP TABLE users", "tables"},
@@ -1210,54 +1115,20 @@ func TestCursorLeavesGoneNode(t *testing.T) {
 	}
 }
 
-func TestStartMessage(t *testing.T) {
-	a := runApp(t, map[string]string{"l.sql": "SELECT 1", "seed.sql": "-- @conn other\nSELECT 2", "slow.sql": "-- @conn other\n" + slow}, "slow.sql", "l.sql")
-	begin := func() tea.Cmd {
-		_, cmd := a.Update(keyMsg("y"))
-		return cmd
-	}
-	send(a, "alt+2", "home", "down", "r")
-	cmd := begin()
-	if a.msg != "Running seed.sql on other" {
-		t.Error(a.msg)
-	}
-	settle(a, cmd)
-	if a.msg != "other: 1 statement done" {
-		t.Error(a.msg)
-	}
-	send(a, "home", "r")
-	cmd = begin()
-	if a.msg != "" { // the status bar shows "running"
-		t.Error(a.msg)
-	}
-	settle(a, cmd)
-
-	// The run ends while a dialog is open. The answer key keeps its message.
-	send(a, "ctrl+pgup", "alt+3")
-	_, cmd = a.Update(keyMsg("f5"))
+// A run ends while the panels show a different connection.
+func TestEndMessage(t *testing.T) {
+	a := runApp(t, map[string]string{"slow.sql": slow}, "slow.sql")
+	a.picked = "other"
+	_, cmd := a.Update(keyMsg("f5"))
 	end := background(cmd)
-	send(a, "ctrl+pgdown", "ctrl+t")
+	a.picked = "local"
+	send(a, "ctrl+t")
 	a.conns["other"].run.cancel()
 	finish(t, a, end)
-	send(a, "down", "esc")
+	send(a, "down", "esc") // the answer key keeps the message
 	shows(t, a, "other: Cancelled")
 	send(a, "right")
 	hides(t, a, "Cancelled")
-
-	// A start message does not replace it.
-	a.w.Connections = append(a.w.Connections, workspace.Connection{Name: "third", Driver: "sqlite", Path: "other.db"})
-	write(t, filepath.Join(a.w.Root, "seed.sql"), "-- @conn third\nSELECT 2")
-	send(a, "ctrl+pgup", "alt+3")
-	_, cmd = a.Update(keyMsg("f5"))
-	end = background(cmd)
-	send(a, "ctrl+pgdown", "alt+2", "home", "down", "r")
-	a.conns["other"].run.cancel()
-	finish(t, a, end)
-	cmd = begin()
-	shows(t, a, "Running seed.sql on third", "other: Cancelled")
-	settle(a, cmd)
-	shows(t, a, "third: 1 statement done", "other: Cancelled")
-	hides(t, a, "Running seed.sql")
 }
 
 // A draw reads the connection from the text of the tab one time.
